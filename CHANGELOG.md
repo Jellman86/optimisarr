@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.28 - 2026-11-29
 
 - Keep inventory and jobs when a library's storage becomes unavailable (#616). Scans leave those entries alone when the library folder is missing, unreadable, or left empty by a dropped share. This also covers a missing episode behind an empty subfolder, even when other parts of the library still scan. The scan says which folders to check. Local jobs and delivered worker results report the outage without counting it towards auto-excluding the file.
 
