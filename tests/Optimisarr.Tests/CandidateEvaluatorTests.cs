@@ -653,13 +653,39 @@ public sealed class CandidateEvaluatorTests
     }
 
     [Fact]
-    public void A_remux_is_still_offered_a_video_with_embedded_cover_art()
+    public void Track_cleanup_skips_a_video_with_embedded_cover_art()
     {
-        // A remux copies every stream, so the artwork check decides it after the fact.
-        var decision = CandidateEvaluator.Evaluate(
-            File(videoCodec: "h264") with { AttachedPictureCount = 1 }, RuleProfileDefaults.For(RuleProfile.RemuxCleanup));
+        // A stream copy drops an MP4's cover art or turns a Matroska cover into an ordinary video
+        // track, so the artwork check would refuse the rewrite (#598).
+        var rules = RuleProfileDefaults.For(RuleProfile.TrackCleanup) with { KeepSubtitleLanguages = new[] { "eng" } };
+        var media = File() with { SubtitleLanguages = new string?[] { "fra" }, AttachedPictureCount = 1 };
 
-        Assert.DoesNotContain("cover art", decision.Reason ?? "");
+        var decision = CandidateEvaluator.Evaluate(media, rules);
+
+        Assert.False(decision.IsEligible);
+        Assert.Contains("cover art", decision.Reason);
+        Assert.DoesNotContain("re-encode", decision.Reason);
+    }
+
+    [Fact]
+    public void A_remux_skips_a_video_with_embedded_cover_art()
+    {
+        var decision = CandidateEvaluator.Evaluate(
+            File(videoCodec: "h264", container: "avi") with { AttachedPictureCount = 1 },
+            RuleProfileDefaults.For(RuleProfile.RemuxCleanup));
+
+        Assert.False(decision.IsEligible);
+        Assert.Contains("cover art", decision.Reason);
+    }
+
+    [Fact]
+    public void A_remux_with_nothing_to_do_keeps_that_reason_for_a_video_with_cover_art()
+    {
+        var decision = CandidateEvaluator.Evaluate(
+            File(videoCodec: "h264", container: "matroska,webm") with { AttachedPictureCount = 1 },
+            RuleProfileDefaults.For(RuleProfile.RemuxCleanup));
+
+        Assert.Contains("Already in the target container", decision.Reason);
     }
 
     [Fact]
