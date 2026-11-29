@@ -287,6 +287,15 @@ public static class CandidateEvaluator
             return CandidateDecision.Skipped(VideoFieldOrder.RefusalFor(media.FieldOrder!));
         }
 
+        // The shipped FFmpeg leaves an MP4's cover art out of a re-encode and copies a Matroska cover
+        // in as an ordinary video track, so the artwork check would refuse every such result (#598).
+        // Skip before encoding, as the Opus rule does, rather than spend an encode and count a failure.
+        if (rules.TargetVideoCodec is not null && media.AttachedPictureCount > 0)
+        {
+            return CandidateDecision.Skipped(
+                "Embedded cover art — a re-encode can't keep it yet, so the file is left untouched (#598)");
+        }
+
         if (media.SizeBytes < rules.MinFileSizeBytes)
         {
             return CandidateDecision.Skipped(

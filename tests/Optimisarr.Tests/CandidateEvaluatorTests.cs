@@ -636,6 +636,32 @@ public sealed class CandidateEvaluatorTests
         Assert.True(decision.IsEligible);
     }
 
+    [Theory]
+    [InlineData(RuleProfile.ConservativeHevc)]
+    [InlineData(RuleProfile.CompatibilityH264)]
+    [InlineData(RuleProfile.ExperimentalAv1)]
+    public void A_video_with_embedded_cover_art_is_not_re_encoded(RuleProfile profile)
+    {
+        // A re-encode drops the cover art or copies it in as an ordinary video track, and the
+        // artwork check then refuses the result (#598). Skipping first saves the encode and keeps
+        // the file out of automatic exclusion.
+        var decision = CandidateEvaluator.Evaluate(
+            File(videoCodec: "h264") with { AttachedPictureCount = 1 }, RuleProfileDefaults.For(profile));
+
+        Assert.False(decision.IsEligible);
+        Assert.Contains("cover art", decision.Reason);
+    }
+
+    [Fact]
+    public void A_remux_is_still_offered_a_video_with_embedded_cover_art()
+    {
+        // A remux copies every stream, so the artwork check decides it after the fact.
+        var decision = CandidateEvaluator.Evaluate(
+            File(videoCodec: "h264") with { AttachedPictureCount = 1 }, RuleProfileDefaults.For(RuleProfile.RemuxCleanup));
+
+        Assert.DoesNotContain("cover art", decision.Reason ?? "");
+    }
+
     [Fact]
     public void File_above_resolution_limit_is_skipped()
     {

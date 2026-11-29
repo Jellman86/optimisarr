@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Skip a video with embedded cover art before re-encoding it (#598). A re-encode can't keep cover art yet, so the new **Embedded artwork** check would refuse every such result after a full encode, and three refusals would exclude the file. A library that re-encodes video now leaves these files untouched with the reason *Embedded cover art — a re-encode can't keep it yet*; a job already queued for one is skipped when it starts. A remux or Track cleanup is still offered. No migration.
+
 - Keep inventory and jobs when a library's storage becomes unavailable (#616). Scans leave those entries alone when the library folder is missing, unreadable, or left empty by a dropped share. This also covers a missing episode behind an empty subfolder, even when other parts of the library still scan. The scan says which folders to check. Local jobs and delivered worker results report the outage without counting it towards auto-excluding the file.
 
 - Recover from an inventory path collision during a replacement or rollback (#589). A scan or import could record the newly moved file before the operation saved its own inventory row, causing the operation and every subsequent startup to hit the same database error. Recovery now reconciles a duplicate row with no history. A path owned by another file with history blocks a new move, or triggers restoration of the original during interrupted replacement recovery. If recovery cannot finish an operation, it logs the pending record and lets the server start.

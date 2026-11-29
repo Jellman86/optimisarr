@@ -571,8 +571,10 @@ attachment, gets an **Embedded artwork** check. It fails, and the original is ke
 has fewer pictures marked as cover art than the original. As Optimisarr runs FFmpeg today, cover art
 does not come through an encode: an MP4, M4V or MOV output leaves it out, a Matroska output copies it
 in as an ordinary one-picture video track, a super-resolution output carries only the upscaled
-picture, and AV1 NVENC encodes leave it out on purpose. Such a file now fails this check instead of
-losing its cover art. An MP4 output also stores the source's iTunes tags, such as the title,
+picture, and AV1 NVENC encodes leave it out on purpose. So a library that re-encodes video skips a
+file with embedded cover art before encoding, with *Embedded cover art — a re-encode can't keep it
+yet*, and leaves it untouched. A remux or Track cleanup is still offered, because it copies the
+picture; if its output still has fewer cover pictures, the check fails and the original is kept. An MP4 output also stores the source's iTunes tags, such as the title,
 description, show and episode, as QuickTime keys. FFmpeg and media servers read their values, but
 Apple's apps and iTunes-style taggers may not ([#598](https://github.com/Jellman86/optimisarr/issues/598)).
 
