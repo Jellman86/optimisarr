@@ -636,6 +636,58 @@ public sealed class CandidateEvaluatorTests
         Assert.True(decision.IsEligible);
     }
 
+    [Theory]
+    [InlineData(RuleProfile.ConservativeHevc)]
+    [InlineData(RuleProfile.CompatibilityH264)]
+    [InlineData(RuleProfile.ExperimentalAv1)]
+    public void A_video_with_embedded_cover_art_is_not_re_encoded(RuleProfile profile)
+    {
+        // A re-encode drops the cover art or copies it in as an ordinary video track, and the
+        // artwork check then refuses the result (#598). Skipping first saves the encode and keeps
+        // the file out of automatic exclusion.
+        var decision = CandidateEvaluator.Evaluate(
+            File(videoCodec: "h264") with { AttachedPictureCount = 1 }, RuleProfileDefaults.For(profile));
+
+        Assert.False(decision.IsEligible);
+        Assert.Contains("cover art", decision.Reason);
+    }
+
+    [Fact]
+    public void Track_cleanup_skips_a_video_with_embedded_cover_art()
+    {
+        // A stream copy drops an MP4's cover art or turns a Matroska cover into an ordinary video
+        // track, so the artwork check would refuse the rewrite (#598).
+        var rules = RuleProfileDefaults.For(RuleProfile.TrackCleanup) with { KeepSubtitleLanguages = new[] { "eng" } };
+        var media = File() with { SubtitleLanguages = new string?[] { "fra" }, AttachedPictureCount = 1 };
+
+        var decision = CandidateEvaluator.Evaluate(media, rules);
+
+        Assert.False(decision.IsEligible);
+        Assert.Contains("cover art", decision.Reason);
+        Assert.DoesNotContain("re-encode", decision.Reason);
+    }
+
+    [Fact]
+    public void A_remux_skips_a_video_with_embedded_cover_art()
+    {
+        var decision = CandidateEvaluator.Evaluate(
+            File(videoCodec: "h264", container: "avi") with { AttachedPictureCount = 1 },
+            RuleProfileDefaults.For(RuleProfile.RemuxCleanup));
+
+        Assert.False(decision.IsEligible);
+        Assert.Contains("cover art", decision.Reason);
+    }
+
+    [Fact]
+    public void A_remux_with_nothing_to_do_keeps_that_reason_for_a_video_with_cover_art()
+    {
+        var decision = CandidateEvaluator.Evaluate(
+            File(videoCodec: "h264", container: "matroska,webm") with { AttachedPictureCount = 1 },
+            RuleProfileDefaults.For(RuleProfile.RemuxCleanup));
+
+        Assert.Contains("Already in the target container", decision.Reason);
+    }
+
     [Fact]
     public void File_above_resolution_limit_is_skipped()
     {
