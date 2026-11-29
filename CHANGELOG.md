@@ -2,6 +2,8 @@
 
 ## 0.2.28 - 2026-11-29
 
+- Skip a video with embedded cover art before rewriting it (#598). Neither a re-encode nor a stream copy can keep cover art yet: MP4 output leaves it out, and Matroska output turns it into an ordinary video track. So the new **Embedded artwork** check would refuse every such result after the work was done, and three refusals would exclude the file. A video library now leaves these files untouched with the reason *Embedded cover art — a re-encode can't keep it yet* (or *copying the file can't keep it yet* for remux and Track cleanup); a job already queued for one is skipped when it starts. No migration.
+
 - Keep inventory and jobs when a library's storage becomes unavailable (#616). Scans leave those entries alone when the library folder is missing, unreadable, or left empty by a dropped share. This also covers a missing episode behind an empty subfolder, even when other parts of the library still scan. The scan says which folders to check. Local jobs and delivered worker results report the outage without counting it towards auto-excluding the file.
 
 - Recover from an inventory path collision during a replacement or rollback (#589). A scan or import could record the newly moved file before the operation saved its own inventory row, causing the operation and every subsequent startup to hit the same database error. Recovery now reconciles a duplicate row with no history. A path owned by another file with history blocks a new move, or triggers restoration of the original during interrupted replacement recovery. If recovery cannot finish an operation, it logs the pending record and lets the server start.
