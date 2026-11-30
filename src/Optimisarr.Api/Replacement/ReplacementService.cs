@@ -550,8 +550,10 @@ public sealed class ReplacementService
 
         await using var sourceGuard = FileContentIdentity.OpenGuard(media.Path);
         await using var outputGuard = FileContentIdentity.OpenGuard(job.WorkOutputPath);
-        if (!await FileContentIdentity.MatchesAsync(media.Path, job.VerifiedSourceSha256, cancellationToken)
-            || !await FileContentIdentity.MatchesAsync(job.WorkOutputPath, job.VerifiedOutputSha256, cancellationToken))
+        // A file proven unchanged since judging is the same bytes; the proof follows a file
+        // that is only renamed below, while a cross-filesystem copy is read in full after its move.
+        if (!await ProvenHashes.MatchesAsync(media.Path, job.VerifiedSourceSha256, cancellationToken)
+            || !await ProvenHashes.MatchesAsync(job.WorkOutputPath, job.VerifiedOutputSha256, cancellationToken))
             return request.AcceptsBelowTarget
                 ? await RefuseChangedBelowTargetAsync(job, cancellationToken)
                 : await RecordVerificationRefusalAsync(job, "File identity",
@@ -633,12 +635,15 @@ public sealed class ReplacementService
 
             // Step 1: preserve the original by quarantining it. From here the original is safe and
             // every ordinary failure restores it; a process crash is handled by Pending recovery.
+            // A rename keeps the file, and its proof comes along; a copy is read in full.
+            var originalProof = ProvenHashes.BeforeRename(media.Path, replacement.OriginalSha256);
             var quarantineMove = _moveFile(media.Path, plan.QuarantinePath);
+            var originalCarried = ProvenHashes.AfterRename(originalProof, plan.QuarantinePath);
 
             // With a staged copy the quarantined original is re-checked in step 3 instead, so reading
             // it does not hold the library path empty; a mismatch then still restores the original.
             if (staged is null
-                && !await FileContentIdentity.MatchesAsync(plan.QuarantinePath, replacement.OriginalSha256, cancellationToken))
+                && !await ProvenHashes.MatchesAsync(plan.QuarantinePath, replacement.OriginalSha256, cancellationToken))
                 throw new IOException("The source changed at the quarantine boundary; the replacement was refused.");
 
             if (File.Exists(plan.OriginalPath))
@@ -647,7 +652,9 @@ public sealed class ReplacementService
             // Step 2: move the verified output into the original's place.
             if (!LibraryPathSafety.IsSafeFile(plan.FinalPath, media.Library?.Path, allowMissingLeaf: true))
                 throw new IOException(LibraryPathSafety.Refusal);
+            var outputProof = ProvenHashes.BeforeRename(staged ?? job.WorkOutputPath, replacement.OutputSha256);
             var move = _moveFile(staged ?? job.WorkOutputPath, plan.FinalPath);
+            var outputCarried = ProvenHashes.AfterRename(outputProof, plan.FinalPath);
             if (staged is not null)
             {
                 // The staged copy now is the replacement; the work output it was made from is spare.
@@ -661,13 +668,18 @@ public sealed class ReplacementService
             replacement.CrossFilesystem = staged is not null || quarantineMove.CrossFilesystem || move.CrossFilesystem;
 
             // Step 3: a final-path integrity check — the placed file must exist and
-            // match the output we verified, or we do not trust the replacement.
+            // match the output we verified, or we do not trust the replacement. A file proven since
+            // its move (carried across rename, or checked after quarantine) is not read again.
             if (!File.Exists(plan.FinalPath) || new FileInfo(plan.FinalPath).Length != outputSize
-                || !await FileContentIdentity.MatchesAsync(plan.FinalPath, replacement.OutputSha256, cancellationToken)
-                || !await FileContentIdentity.MatchesAsync(plan.QuarantinePath, replacement.OriginalSha256, cancellationToken))
+                || !await ProvenHashes.MatchesAsync(plan.FinalPath, replacement.OutputSha256, cancellationToken)
+                || !await ProvenHashes.MatchesAsync(plan.QuarantinePath, replacement.OriginalSha256, cancellationToken))
             {
                 throw new IOException("The replaced file is missing or its size does not match the verified output.");
             }
+            if (originalCarried || outputCarried)
+                _logger.LogInformation(
+                    "Job {JobId}: renamed in place, not read again: original {OriginalCarried}, output {OutputCarried}",
+                    jobId, originalCarried, outputCarried);
 
             finalization = await TryBeginInventoryClaimAsync(media.Id, plan.FinalPath, cancellationToken)
                 ?? throw new IOException($"The inventory already records another file with history at {plan.FinalPath}.");

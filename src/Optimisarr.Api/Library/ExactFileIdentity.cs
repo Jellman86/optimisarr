@@ -73,6 +73,25 @@ internal static class ExactFileIdentity
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return null; }
     }
 
+    /// <summary>
+    /// When the content of the file at this path was last written, to the nanosecond. Unlike
+    /// the change time a rename keeps it, so it can tell that a renamed file was not written. Null
+    /// where it is unavailable.
+    /// </summary>
+    public static (long Seconds, long Nanoseconds)? ModifiedStamp(string path)
+    {
+        try
+        {
+            if (OperatingSystem.IsLinux())
+                return Statx(-100, path, 0, 0x40, out var linux) == 0 && (linux.Mask & 0x40) != 0
+                    ? (linux.ModifiedSeconds, linux.ModifiedNanoseconds) : null;
+            if (OperatingSystem.IsMacOS())
+                return Stat(path, out var mac) == 0 ? (mac.ModifiedSeconds, mac.ModifiedNanoseconds) : null;
+        }
+        catch (Exception e) when (e is DllNotFoundException or EntryPointNotFoundException) { }
+        return null;
+    }
+
     [StructLayout(LayoutKind.Explicit, Size = 256)]
     private struct LinuxStat
     {
@@ -80,6 +99,8 @@ internal static class ExactFileIdentity
         [FieldOffset(32)] public ulong Inode;
         [FieldOffset(96)] public long ChangeSeconds;
         [FieldOffset(104)] public uint ChangeNanoseconds;
+        [FieldOffset(112)] public long ModifiedSeconds;
+        [FieldOffset(120)] public uint ModifiedNanoseconds;
         [FieldOffset(136)] public uint DeviceMajor;
         [FieldOffset(140)] public uint DeviceMinor;
     }
@@ -88,6 +109,8 @@ internal static class ExactFileIdentity
     {
         [FieldOffset(0)] public int Device;
         [FieldOffset(8)] public ulong Inode;
+        [FieldOffset(48)] public long ModifiedSeconds;
+        [FieldOffset(56)] public long ModifiedNanoseconds;
         [FieldOffset(64)] public long ChangeSeconds;
         [FieldOffset(72)] public long ChangeNanoseconds;
     }
