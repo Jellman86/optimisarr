@@ -564,6 +564,21 @@ started: the file is skipped with *Dolby Vision — copying it into an MP4 file 
 Vision information*. This covers Track cleanup of an MP4 file and a remux into MP4. A remux into
 Matroska is still offered.
 
+#### Cover art in video files
+
+A video whose original has embedded cover art, such as an MP4's `covr` picture or a Matroska cover
+attachment, gets an **Embedded artwork** check. It fails, and the original is kept, if the output
+has fewer pictures marked as cover art than the original. As Optimisarr runs FFmpeg today, cover art
+does not come through an encode: an MP4, M4V or MOV output leaves it out, a Matroska output copies it
+in as an ordinary one-picture video track, a super-resolution output carries only the upscaled
+picture, and AV1 NVENC encodes leave it out on purpose. A stream copy loses it too: a remux or Track
+cleanup into MP4 leaves it out, and into Matroska turns it into an ordinary video track. So a file with
+embedded cover art is skipped before any of these start, with *Embedded cover art — a re-encode can't
+keep it yet* or *… copying the file can't keep it yet*, and left untouched. A remux or Track cleanup
+file with nothing to change keeps its usual reason. An MP4 output also stores the source's iTunes tags, such as the title,
+description, show and episode, as QuickTime keys. FFmpeg and media servers read their values, but
+Apple's apps and iTunes-style taggers may not ([#598](https://github.com/Jellman86/optimisarr/issues/598)).
+
 ### Interlaced video
 
 A source that ffprobe reports as interlaced is **left untouched by default**, and the inventory says
@@ -622,7 +637,11 @@ these files usually come out smaller.
 **Keyframe interval** sets the longest gap between keyframes when a library re-encodes video. A
 keyframe is a point a player can seek or resume from. Find it under **Configure → Video →
 Encoder**. It is blank, the **Encoder default**, unless you set it, and the encoder then keeps its
-own interval, as every library did before.
+own interval, as every library did before. The exception is Apple VideoToolbox: FFmpeg would give it
+a keyframe every 12 frames, about two a second, which makes files much larger, so with the Encoder
+default a VideoToolbox encode puts keyframes 250 frames apart, in line with FFmpeg's defaults for
+x264, x265, NVIDIA and AMD. A Mac worker needs protocol 15 for this, so an older one is given only its
+other encoders, and its card says it needs an update.
 
 Set a whole number of seconds from 1 to 20. A longer interval makes the file slightly smaller, but
 seeking and resuming are slower, and a media server that cuts streams at keyframes makes longer
@@ -632,16 +651,19 @@ frames at 24 fps (23.976 fps included). With a frame-rate cap it is counted at t
 A variable-frame-rate file is counted at its average rate, so its keyframes are about that far
 apart. If a file's frame rate can't be read, that job keeps the encoder default.
 
-- The interval is a maximum. Scene cuts still add keyframes, and Optimisarr sets no minimum and
-  leaves scene-cut detection as it is.
+- The interval is a maximum. Optimisarr sets no minimum and leaves scene-cut detection as it is.
+  Most encoders still add a keyframe at a scene cut; VideoToolbox does not, and places keyframes
+  only at the interval.
 - Every supported encoder takes it as its GOP length (FFmpeg's `-g`): x264, x265, SVT-AV1, NVIDIA
-  NVENC, Intel Quick Sync, VA-API and Apple VideoToolbox.
+  NVENC, Intel Quick Sync, VA-API, AMD AMF and Apple VideoToolbox.
 - It applies only when the library re-encodes video. Remux and track cleanup copy the video, so its
   keyframes stay where they are.
 - Every result goes through the same checks. The keyframe spacing is not itself checked.
 - **Optimise this file…** and the library's overview say when it is set, and backups carry it.
 - Remote workers need protocol 15 for these jobs. An older worker is not offered them, and says it
-  needs an update; a library set to **Only on workers** waits for an updated worker.
+  needs an update; a library set to **Only on workers** waits for an updated worker. Because every
+  VideoToolbox encode now sets an interval, a Mac worker older than protocol 15 is not given
+  VideoToolbox work and encodes with its other encoders, if it has any.
 
 ### Assess re-encoded video soundtracks
 

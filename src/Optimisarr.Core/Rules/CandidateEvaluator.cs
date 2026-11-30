@@ -287,6 +287,15 @@ public static class CandidateEvaluator
             return CandidateDecision.Skipped(VideoFieldOrder.RefusalFor(media.FieldOrder!));
         }
 
+        // The shipped FFmpeg leaves an MP4's cover art out of a re-encode and copies a Matroska cover
+        // in as an ordinary video track, so the artwork check would refuse every such result (#598).
+        // Skip before encoding, as the Opus rule does, rather than spend an encode and count a failure.
+        if (rules.TargetVideoCodec is not null && media.AttachedPictureCount > 0)
+        {
+            return CandidateDecision.Skipped(
+                "Embedded cover art — a re-encode can't keep it yet, so the file is left untouched (#598)");
+        }
+
         if (media.SizeBytes < rules.MinFileSizeBytes)
         {
             return CandidateDecision.Skipped(
@@ -329,10 +338,15 @@ public static class CandidateEvaluator
             var copyContainer = rules.TargetContainer is null
                 ? Path.GetExtension(media.RelativePath)
                 : Queue.OutputContainer.For(rules.TargetContainer, media.RelativePath);
-            var dolbyVisionRefusal = media.IsDolbyVision && TranscodeSpecResolver.IsMp4Container(copyContainer)
+            var copyRefusal = media.IsDolbyVision && TranscodeSpecResolver.IsMp4Container(copyContainer)
                 ? CandidateDecision.Skipped(
                     "Dolby Vision — copying it into an MP4 file would drop its Dolby Vision information; left untouched")
-                : null;
+                // A copy drops an MP4's cover art or turns a Matroska cover into an ordinary video
+                // track, and the artwork check would refuse the rewrite (#598).
+                : media.AttachedPictureCount > 0
+                    ? CandidateDecision.Skipped(
+                        "Embedded cover art — copying the file can't keep it yet, so the file is left untouched (#598)")
+                    : null;
 
             var audioRemovals = media.AudioLanguages is null
                 ? (IReadOnlyList<int>)Array.Empty<int>()
@@ -353,7 +367,7 @@ public static class CandidateEvaluator
 
                 if (audioRemovals.Count + subtitleRemovals.Count > 0)
                 {
-                    return dolbyVisionRefusal ?? RemovalDecision(media, rules, audioRemovals, subtitleRemovals);
+                    return copyRefusal ?? RemovalDecision(media, rules, audioRemovals, subtitleRemovals);
                 }
 
                 var languagesUnknown =
@@ -381,13 +395,13 @@ public static class CandidateEvaluator
 
             if (!alreadyClean)
             {
-                return dolbyVisionRefusal ?? CandidateDecision.Eligible($"Remux to {targetContainer} ({media.Container} → {targetContainer})");
+                return copyRefusal ?? CandidateDecision.Eligible($"Remux to {targetContainer} ({media.Container} → {targetContainer})");
             }
 
             // A container-clean file can still carry tracks the kept-languages rules remove;
             // stripping them (a stream copy, no re-encode) is part of this profile's cleanup.
             return audioRemovals.Count + subtitleRemovals.Count > 0
-                ? dolbyVisionRefusal ?? RemovalDecision(media, rules, audioRemovals, subtitleRemovals)
+                ? copyRefusal ?? RemovalDecision(media, rules, audioRemovals, subtitleRemovals)
                 : CandidateDecision.Skipped($"Already in the target container ({targetContainer})");
         }
 
