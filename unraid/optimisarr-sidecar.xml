@@ -1,0 +1,34 @@
+<?xml version="1.0"?>
+<Container version="2">
+  <Name>Optimisarr-Sidecar</Name>
+  <Repository>ghcr.io/jellman86/optimisarr-sidecar:latest</Repository>
+  <Registry>https://github.com/Jellman86/optimisarr/pkgs/container/optimisarr-sidecar</Registry>
+  <Network>bridge</Network>
+  <MyIP/>
+  <Shell>bash</Shell>
+  <Privileged>false</Privileged>
+  <Support>https://github.com/Jellman86/optimisarr/issues</Support>
+  <Project>https://github.com/Jellman86/optimisarr</Project>
+  <Overview>A worker for an Optimisarr server. It takes video jobs from the server, encodes and checks them on this machine, and sends the result back. The server still decides whether a file is replaced, so the worker never touches your library: it downloads its own copy of each job and needs no media folder.&#13;&#13;Install Optimisarr itself first, on this server or another. Then open this worker's page on port 8788 and pair it with a code from the server's Settings → Remote workers → Pair a sidecar. The page has no login, so keep it on a trusted network. Keep /config: it holds the worker's private pairing key. Give /work at least twice the size of the largest file you optimise. Map /dev/dri for Intel or AMD hardware encoding. Only encoders that pass a real test on this machine are offered to the server.</Overview>
+  <Category>MediaApp:Video Tools:Utilities</Category>
+  <WebUI>http://[IP]:[PORT:8788]/</WebUI>
+  <TemplateURL>https://raw.githubusercontent.com/Jellman86/optimisarr/main/unraid/optimisarr-sidecar.xml</TemplateURL>
+  <Icon>https://raw.githubusercontent.com/Jellman86/optimisarr/main/web/public/favicon-192.png</Icon>
+  <ReadMe>https://github.com/Jellman86/optimisarr/blob/main/docs/setup/linux-sidecar.md</ReadMe>
+  <License>https://github.com/Jellman86/optimisarr/blob/main/LICENSE</License>
+  <Screenshot>https://raw.githubusercontent.com/Jellman86/optimisarr/main/docs/images/optimisarr-sidecar-linux-pairing-dark.png</Screenshot>
+  <ExtraSearchTerms>optimisarr sidecar worker remote encode transcode ffmpeg hevc av1 qsv vaapi nvenc vmaf</ExtraSearchTerms>
+  <Description>A worker for an Optimisarr server. It takes video jobs from the server, encodes and checks them on this machine, and sends the result back. The server still decides whether a file is replaced, so the worker never touches your library: it downloads its own copy of each job and needs no media folder.&#13;&#13;Install Optimisarr itself first, on this server or another. Then open this worker's page on port 8788 and pair it with a code from the server's Settings → Remote workers → Pair a sidecar. The page has no login, so keep it on a trusted network. Keep /config: it holds the worker's private pairing key. Give /work at least twice the size of the largest file you optimise. Map /dev/dri for Intel or AMD hardware encoding. Only encoders that pass a real test on this machine are offered to the server.</Description>
+  <Config Name="Worker page port" Target="8788" Default="8788" Mode="tcp" Description="Host port for the worker's page, where you pair it and watch its jobs (the container listens on 8788). It has no login." Type="Port" Display="always" Required="true" Mask="false">8788</Config>
+  <Config Name="Config" Target="/config" Default="/mnt/user/appdata/optimisarr-sidecar" Mode="rw" Description="The worker's private pairing key and state. Keep it, and protect any backup of it." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/optimisarr-sidecar</Config>
+  <Config Name="Work folder" Target="/work" Default="/mnt/user/appdata/optimisarr-sidecar/work" Mode="rw" Description="Temporary copies of the files being worked on. Needs free space of at least twice the largest file you optimise; a fast disk helps. Its contents can be deleted when the worker is stopped." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/optimisarr-sidecar/work</Config>
+  <Config Name="Worker name" Target="OPTIMISARR_WORKER_NAME" Default="Unraid worker" Mode="" Description="The name the server shows for this worker." Type="Variable" Display="always" Required="false" Mask="false">Unraid worker</Config>
+  <Config Name="Jobs at once" Target="OPTIMISARR_CONCURRENCY" Default="1" Mode="" Description="How many jobs this worker runs at once, from 1 to 4. Each job needs its own share of CPU or GPU and work-folder space." Type="Variable" Display="always" Required="false" Mask="false">1</Config>
+  <Config Name="Server address" Target="OPTIMISARR_SERVER" Default="" Mode="" Description="Optional. The Optimisarr server's HTTP(S) address as this container reaches it (not localhost). When set, the worker pairs only with that server, and it must match the server the worker is already paired with." Type="Variable" Display="advanced" Required="false" Mask="false"/>
+  <Config Name="Pairing code" Target="OPTIMISARR_PAIRING_CODE" Default="" Mode="" Description="Optional. Pair without opening the worker page, using a code from the server's Pair a sidecar. A code works once and expires after five minutes; the worker tries it once when it starts unpaired. Needs Server address." Type="Variable" Display="advanced" Required="false" Mask="true"/>
+  <Config Name="Only this encoder" Target="OPTIMISARR_ENCODER" Default="" Mode="" Description="Optional. One FFmpeg encoder name, such as hevc_qsv, to offer only that encoder; if it fails its test, the worker takes no jobs. Leave blank to offer every encoder that passes." Type="Variable" Display="advanced" Required="false" Mask="false"/>
+  <Config Name="Timezone (TZ)" Target="TZ" Default="Europe/London" Mode="" Description="Container timezone, e.g. Europe/London." Type="Variable" Display="always" Required="false" Mask="false">Europe/London</Config>
+  <Config Name="PUID" Target="PUID" Default="99" Mode="" Description="User ID the worker runs as (Unraid 'nobody' is 99)." Type="Variable" Display="advanced" Required="false" Mask="false">99</Config>
+  <Config Name="PGID" Target="PGID" Default="100" Mode="" Description="Group ID the worker runs as (Unraid 'users' is 100)." Type="Variable" Display="advanced" Required="false" Mask="false">100</Config>
+  <Config Name="Intel/AMD GPU (/dev/dri)" Target="/dev/dri" Default="/dev/dri" Mode="" Description="Optional. Map the render node for Intel QSV/VA-API or AMD VA-API hardware encoding. Remove it if the host has no /dev/dri. For NVIDIA, add '--runtime=nvidia' and the NVIDIA_* variables under Extra Parameters instead (see the setup guide)." Type="Device" Display="advanced" Required="false" Mask="false">/dev/dri</Config>
+</Container>

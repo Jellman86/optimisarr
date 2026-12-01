@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add an Unraid template for the Linux worker, `unraid/optimisarr-sidecar.xml`, so a second Unraid server can run one without writing a Compose file. It uses the `:latest` sidecar image, keeps its pairing key in `/config` and its job copies in `/work`, and has fields for the worker name, jobs at once, the optional server address and pairing code (masked, shipped empty), and an encoder restriction. The template check now validates it too, including that every variable it sets is one the worker reads. The Linux worker guide and the Unraid guide explain how to install it. Contributed by [gnolnos](https://github.com/gnolnos) (#617). No migration.
+
 ## 0.2.28 - 2026-11-29
 
 - Skip a video with embedded cover art before rewriting it (#598). Neither a re-encode nor a stream copy can keep cover art yet: MP4 output leaves it out, and Matroska output turns it into an ordinary video track. So the new **Embedded artwork** check would refuse every such result after the work was done, and three refusals would exclude the file. A video library now leaves these files untouched with the reason *Embedded cover art — a re-encode can't keep it yet* (or *copying the file can't keep it yet* for remux and Track cleanup); a job already queued for one is skipped when it starts. No migration.

@@ -30,21 +30,50 @@ class UnraidMetadataTests(unittest.TestCase):
     def test_detects_work_directory_outside_the_storage_mapping(self):
         self.check_mutation("Config[@Target='OPTIMISARR_WORK_DIR']", '/work', 'storage root')
 
-    def check_mutation(self, tag, value, expected, attribute=None):
+    def test_detects_a_sidecar_template_using_the_server_image(self):
+        self.check_mutation('Repository', 'ghcr.io/jellman86/optimisarr:latest', 'sidecar release image',
+                            template='unraid/optimisarr-sidecar.xml')
+
+    def test_detects_a_sidecar_template_pointing_at_another_template_url(self):
+        self.check_mutation('TemplateURL', 'https://example.org/sidecar.xml', 'Sidecar TemplateURL',
+                            template='unraid/optimisarr-sidecar.xml')
+
+    def test_detects_a_sidecar_port_that_breaks_the_pairing_page(self):
+        self.check_mutation("Config[@Type='Port']", None, 'sidecar port', attribute=('Target', '8787'),
+                            template='unraid/optimisarr-sidecar.xml')
+
+    def test_detects_a_sidecar_template_without_persistent_pairing_state(self):
+        self.check_mutation("Config[@Target='/config']", None, 'sidecar config and work', attribute=('Target', '/state'),
+                            template='unraid/optimisarr-sidecar.xml')
+
+    def test_detects_a_shipped_sidecar_pairing_code(self):
+        self.check_mutation("Config[@Target='OPTIMISARR_PAIRING_CODE']", '12345678', 'pairing code',
+                            template='unraid/optimisarr-sidecar.xml')
+
+    def test_detects_a_sidecar_variable_the_worker_does_not_read(self):
+        self.check_mutation("Config[@Target='OPTIMISARR_CONCURRENCY']", None, 'variable the worker reads',
+                            attribute=('Target', 'OPTIMISARR_SIDECAR_CONCURRENCY'),
+                            template='unraid/optimisarr-sidecar.xml')
+
+    def check_mutation(self, tag, value, expected, attribute=None, template='unraid/optimisarr.xml'):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             for name in ['unraid', 'web/public', 'docs/images', 'docs/setup']:
                 (root / name).mkdir(parents=True, exist_ok=True)
-            for name in ['unraid/optimisarr.xml', 'ca_profile.xml', 'web/public/favicon-192.png',
+            for name in ['unraid/optimisarr.xml', 'unraid/optimisarr-sidecar.xml', 'ca_profile.xml',
+                         'web/public/favicon-192.png',
                          'docs/images/optimisarr-dashboard-dark.png', 'docs/images/optimisarr-queue-dark.png',
-                         'docs/setup/unraid.md', 'LICENSE', 'Dockerfile']:
+                         'docs/images/optimisarr-sidecar-linux-pairing-dark.png',
+                         'docs/setup/unraid.md', 'docs/setup/linux-sidecar.md', 'LICENSE', 'Dockerfile']:
                 shutil.copyfile(ROOT / name, root / name)
-            tree = ET.parse(root / 'unraid/optimisarr.xml')
+            shutil.copytree(ROOT / 'sidecars/linux/src', root / 'sidecars/linux/src',
+                            ignore=shutil.ignore_patterns('bin', 'obj'))
+            tree = ET.parse(root / template)
             node = tree.find(tag)
             self.assertIsNotNone(node, tag)
             if attribute:
                 node.set(*attribute)
             else:
                 node.text = value
-            tree.write(root / 'unraid/optimisarr.xml')
+            tree.write(root / template)
             self.assertTrue(any(expected in error for error in validate(root)), validate(root))

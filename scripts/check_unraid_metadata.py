@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Validate the shipped Unraid template against the release/container contract, offline."""
 from pathlib import Path
+import re
 import struct
 import sys
 import xml.etree.ElementTree as ET
@@ -60,6 +61,51 @@ def validate(root: Path) -> list[str]:
     expect(token is not None and token.get('Mask') == 'true' and not (token.text or '').strip(), 'Admin token must be masked and contain no shipped credential')
     for target, value in {'PUID': '99', 'PGID': '100', 'UMASK': '002'}.items():
         expect(target in variables and variables[target].text == value, 'Unraid permission defaults changed: '+target)
+    return errors + validate_sidecar(root)
+
+
+def validate_sidecar(root: Path) -> list[str]:
+    errors = []
+    try:
+        template = ET.parse(root / 'unraid/optimisarr-sidecar.xml').getroot()
+    except (OSError, ET.ParseError) as exc:
+        return [f'Unraid sidecar XML cannot be read: {exc}']
+
+    def expect(condition, message):
+        if not condition:
+            errors.append(message)
+
+    expect(template.tag == 'Container' and template.get('version') == '2', 'Unraid sidecar template must use Container version 2')
+    expect(template.findtext('Repository') == 'ghcr.io/jellman86/optimisarr-sidecar:latest', 'Unraid sidecar must use the sidecar release image')
+    for tag, value in {'Name': 'Optimisarr-Sidecar', 'Project': PROJECT, 'Support': PROJECT+'/issues',
+                       'Registry': PROJECT+'/pkgs/container/optimisarr-sidecar',
+                       'TemplateURL': RAW+'unraid/optimisarr-sidecar.xml', 'WebUI': 'http://[IP]:[PORT:8788]/',
+                       'Network': 'bridge', 'Privileged': 'false', 'ReadMe': PROJECT+'/blob/main/docs/setup/linux-sidecar.md',
+                       'License': PROJECT+'/blob/main/LICENSE', 'Icon': RAW+'web/public/favicon-192.png'}.items():
+        expect(template.findtext(tag) == value, f'Sidecar {tag} does not match the supported contract')
+    expect(bool((template.findtext('Overview') or '').strip()), 'Unraid sidecar overview must be non-empty')
+    for node in template.findall('Screenshot'):
+        name = (node.text or '').removeprefix(RAW)
+        expect(name != node.text and (root / name).exists(), 'Unraid sidecar screenshot is missing: '+(node.text or ''))
+    configs = template.findall('Config')
+    keys = [(c.get('Type'), c.get('Target')) for c in configs]
+    expect(len(keys) == len(set(keys)), 'Unraid sidecar config targets must not be duplicated')
+    port = next((c for c in configs if c.get('Type') == 'Port'), None)
+    expect(port is not None and port.get('Target') == '8788' and port.get('Mode') == 'tcp', 'Unraid sidecar port must map the worker page on TCP 8788')
+    expect('EXPOSE 8788' in (root/'Dockerfile').read_text(), 'Sidecar container no longer exposes the template port')
+    paths = {c.get('Target'): c for c in configs if c.get('Type') == 'Path'}
+    expect(set(paths) == {'/config', '/work'} and all(c.get('Mode') == 'rw' for c in paths.values()), 'Use only the sidecar config and work folders')
+    variables = {c.get('Target'): c for c in configs if c.get('Type') == 'Variable'}
+    read = set()
+    for source in (root / 'sidecars/linux/src').rglob('*.cs'):
+        read.update(re.findall(r'"(OPTIMISARR_[A-Z_]+)"', source.read_text(encoding='utf-8')))
+    for target in variables:
+        expect(not target.startswith('OPTIMISARR_') or target in read, 'Unraid sidecar sets a variable the worker reads nowhere: '+target)
+    code = variables.get('OPTIMISARR_PAIRING_CODE')
+    expect(code is None or (code.get('Mask') == 'true' and not (code.text or '').strip() and not code.get('Default')),
+           'Sidecar pairing code must be masked and ship empty')
+    for target, value in {'PUID': '99', 'PGID': '100'}.items():
+        expect(target in variables and variables[target].text == value, 'Unraid sidecar permission defaults changed: '+target)
     return errors
 
 
