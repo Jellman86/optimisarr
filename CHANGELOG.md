@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Count frames for verification on four decode threads. ffprobe decoded the whole source and output on a single thread, so on a 30-minute 1080p H.264 episode the count took about 21 minutes; with four threads it took about 8 and found the same 42,965 frames. The server and the Windows worker use the same command. The macOS worker is unchanged. No migration.
+- Count frames for verification on four decode threads (#626). ffprobe decoded the whole source and output on a single thread, so on a 30-minute 1080p H.264 episode counting both took about 21 minutes; with four threads it took about 8 and found the same 42,965 frames. The server and the Windows and Linux workers use the same command; the macOS worker is unchanged. Contributed by [ModestoHagney](https://github.com/ModestoHagney). No migration.
 
 ## 0.2.28 - 2026-11-29
 
