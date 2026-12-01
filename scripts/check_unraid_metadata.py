@@ -64,6 +64,11 @@ def validate(root: Path) -> list[str]:
     return errors + validate_sidecar(root)
 
 
+def _sidecar_stage(dockerfile: str) -> str:
+    match = re.search(r'^FROM \S+ AS sidecar-runtime$(.*?)(?=^FROM |\Z)', dockerfile, re.M | re.S)
+    return match.group(1) if match else ''
+
+
 def validate_sidecar(root: Path) -> list[str]:
     errors = []
     try:
@@ -92,9 +97,18 @@ def validate_sidecar(root: Path) -> list[str]:
     expect(len(keys) == len(set(keys)), 'Unraid sidecar config targets must not be duplicated')
     port = next((c for c in configs if c.get('Type') == 'Port'), None)
     expect(port is not None and port.get('Target') == '8788' and port.get('Mode') == 'tcp', 'Unraid sidecar port must map the worker page on TCP 8788')
-    expect('EXPOSE 8788' in (root/'Dockerfile').read_text(), 'Sidecar container no longer exposes the template port')
+    stage = _sidecar_stage((root/'Dockerfile').read_text())
+    expect('EXPOSE 8788' in stage and 'ASPNETCORE_URLS=http://0.0.0.0:8788' in stage,
+           'Sidecar container no longer serves the template port')
+    expect('OPTIMISARR_WEB_ENABLED=true' in stage, 'Sidecar container no longer enables the pairing page')
     paths = {c.get('Target'): c for c in configs if c.get('Type') == 'Path'}
     expect(set(paths) == {'/config', '/work'} and all(c.get('Mode') == 'rw' for c in paths.values()), 'Use only the sidecar config and work folders')
+    for variable, target in {'OPTIMISARR_CONFIG_DIR': '/config', 'OPTIMISARR_SIDECAR_WORK': '/work'}.items():
+        expect(f'{variable}={target}' in stage, f'Sidecar container no longer uses {target} for {variable}')
+    work, config = (paths.get('/work'), paths.get('/config'))
+    if work is not None and config is not None:
+        expect(not (work.get('Default') or '').startswith((config.get('Default') or '').rstrip('/') + '/'),
+               'Sidecar work folder must not sit inside its config folder')
     variables = {c.get('Target'): c for c in configs if c.get('Type') == 'Variable'}
     read = set()
     for source in (root / 'sidecars/linux/src').rglob('*.cs'):

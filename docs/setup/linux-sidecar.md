@@ -69,8 +69,8 @@ The worker has its own Unraid template,
 [`unraid/optimisarr-sidecar.xml`](../../unraid/optimisarr-sidecar.xml). Save its
 [raw XML](https://raw.githubusercontent.com/Jellman86/optimisarr/main/unraid/optimisarr-sidecar.xml)
 to `/boot/config/plugins/dockerMan/templates-user/my-optimisarr-sidecar.xml`, then choose it under
-**Docker → Add Container → Template**. It uses the `:latest` image, keeps `/config` and `/work` under
-`appdata`, and maps `/dev/dri` (remove that if the host has none). Once it is running, open its
+**Docker → Add Container → Template**. It uses the `:latest` image, keeps `/config` and `/work` in separate
+`appdata` folders (so a backup of the config leaves job copies out), and maps `/dev/dri` (remove that if the host has none). Once it is running, open its
 **WebUI** and pair it as in step 3 above. You don't need it on the server that runs Optimisarr:
 that server encodes its own jobs.
 
