@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Update the pinned VMAF FFmpeg image to 9.1 (#622). It still embeds libvmaf 3.2.1, so VMAF scores and thresholds are unchanged; its AV1 decoder (dav1d) moves from 1.5.4 to 1.5.5. Also updates Microsoft.OpenApi to 2.13.1 (#561), and Svelte, Vite and other web build tools to their latest minor or patch releases (#623). No migration.
+- Update the FFmpeg that measures VMAF, in the server and Linux worker images, to 9.1 (#622). It still embeds libvmaf 3.2.1 and the thresholds are unchanged, but decoding and scaling before the measurement now come from FFmpeg 9.1 (dav1d 1.5.5 for AV1), so a score can differ very slightly; the acceptance VMAF check passed with it. Also updates Microsoft.OpenApi to 2.13.1 (#561), and Svelte, Vite and other web build tools to their latest minor or patch releases (#623). No migration.
 
 ## 0.2.28 - 2026-11-29
 
