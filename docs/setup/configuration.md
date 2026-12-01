@@ -417,7 +417,7 @@ format, name, bitrate, tags and cover art:
 | Format | How it is trimmed |
 | --- | --- |
 | FLAC (`.flac`), PCM WAV (`.wav`) | Decoded, cut to the exact sample, and written again with the same lossless codec, bit depth and sample rate. FLAC uses FFmpeg's strongest setting. |
-| MP3 (`.mp3`) | The audio frames are copied without re-encoding. The cut falls on a frame, starting up to 50 ms before the planned start, and FFmpeg writes the new file's own encoder delay in a fresh LAME header. FFmpeg writes no tags; Optimisarr then puts the source's own ID3v2 tag (or tags, when there are two in a row) in front of the audio and its ID3v1 tag behind it, byte for byte, in the source's ID3 version and with its padding. Only the `TLEN` length and the iTunes `iTunSMPB` gapless figures are left out, because they describe the original length, and Optimisarr's marker is added. |
+| MP3 (`.mp3`) | The audio frames are copied without re-encoding. The cut falls on a frame, starting up to 50 ms before the planned start, and FFmpeg writes the new file's own encoder delay in a fresh LAME header. FFmpeg writes no tags; Optimisarr then puts the source's own ID3v2 tag (or tags, when there are two in a row) in front of the audio and its ID3v1 tag behind it. Each kept frame is copied exactly, in the source's ID3 version, and the tag keeps its size when its padding has room. Only the `TLEN` length and the iTunes `iTunSMPB` gapless figures are left out, because they describe the original length, and Optimisarr's marker is added. |
 | Opus (`.opus`, `.ogg`) | The audio frames are copied without re-encoding. Ogg cannot carry an embedded picture through FFmpeg, so an Opus file with cover art is left alone. |
 
 Everything else is left alone, with the reason in Candidates: M4A (AAC or ALAC), Vorbis, WMA, APE,
@@ -438,7 +438,7 @@ the same. A file is left alone, with the reason in Candidates, when it has:
   (`ASPI`), or a pointer to a later tag (`SEEK`, `RBUF`). Also an ID3v2 extended header with a
   checksum or tag restrictions, which leaving out `TLEN` or adding the marker would break; an APE,
   Lyrics3 or enhanced ID3v1 (`TAG+`) tag; an ID3v2.2 tag; and a compressed, encrypted or grouped frame.
-  An MP3 refused before Optimisarr kept MP3 tags byte for byte keeps its old reason until the file
+  An MP3 refused before Optimisarr kept MP3 tags this way keeps its old reason until the file
   changes or you **Re-probe** it.
 - FLAC and Opus: a field with more than one value (FFmpeg joins two `ARTIST` fields into one
   `A;B`), `COMMENT` (written back as `DESCRIPTION`), chapter fields, FLAC `APPLICATION` and
