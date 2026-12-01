@@ -283,8 +283,8 @@ HDR; preserving or tone-mapping it is an explicit library-profile choice.
 
 Encoder quality values are not assumed to be portable between implementations. Software uses the
 profile CRF directly; QSV ICQ, NVENC CQ and VA-API QP receive conservative family-specific headroom.
-VA-API AV1 has no QP option, so its effective value is multiplied by four onto AV1's 0–255
-quantiser index, the scale SVT-AV1 uses for its own CRF.
+VA-API AV1 has no QP option, so its effective value, shown as AV1-Q, is multiplied by four onto
+AV1's 0–255 quantiser index, the same mapping SVT-AV1 uses to turn its 0–63 CRF into that index.
 The requested and effective values are stored with each job. Adaptive mode persists its selected
 encoder-specific value on the job so a crash, ordinary retry, or higher-quality recovery cannot
 silently revert to the library baseline; the selection is not shared with another title. Candidate

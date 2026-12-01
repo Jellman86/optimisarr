@@ -499,7 +499,7 @@ public static class FfmpegCommandBuilder
             args.Add(limited ? "h264_metadata=video_full_range_flag=0" : "h264_metadata=video_full_range_flag=1");
         }
 
-        AppendQualityArguments(args, encoder, spec.Crf);
+        AppendQualityArguments(args, encoder!, spec.Crf);
 
         // The dispatcher has already resolved the portable effort onto this exact encoder's
         // vocabulary. VAAPI and VideoToolbox have no cross-codec equivalent and receive no preset.
