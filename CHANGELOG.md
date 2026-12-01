@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Update the pinned VMAF FFmpeg image to 9.1 (#622). It still embeds libvmaf 3.2.1, so VMAF scores and thresholds are unchanged; its AV1 decoder (dav1d) moves from 1.5.4 to 1.5.5. Also updates Microsoft.OpenApi to 2.13.1 (#561), and Svelte, Vite and other web build tools to their latest minor or patch releases (#623). No migration.
+
 ## 0.2.28 - 2026-11-29
 
 - Skip a video with embedded cover art before rewriting it (#598). Neither a re-encode nor a stream copy can keep cover art yet: MP4 output leaves it out, and Matroska output turns it into an ordinary video track. So the new **Embedded artwork** check would refuse every such result after the work was done, and three refusals would exclude the file. A video library now leaves these files untouched with the reason *Embedded cover art — a re-encode can't keep it yet* (or *copying the file can't keep it yet* for remux and Track cleanup); a job already queued for one is skipped when it starts. No migration.

@@ -38,7 +38,7 @@ RUN dotnet publish src/Optimisarr.Api/Optimisarr.Api.csproj \
 
 # Dedicated, dependency-free VMAF measurement binary. This image is multi-architecture
 # (linux/amd64 + linux/arm64), includes libvmaf, and is pinned by manifest digest so an upstream
-# tag change cannot silently alter Optimisarr's verification toolchain. 9.0.2 embeds libvmaf 3.2.1,
+# tag change cannot silently alter Optimisarr's verification toolchain. 9.1 embeds libvmaf 3.2.1,
 # including the thread-pool backpressure fix required for bounded v1 measurement.
 FROM mwader/static-ffmpeg:9.1@sha256:dd09509d8c2152bfa601c8c20e3dd166bde906d37951b9f7e8bbd922267f5ac9 AS vmaf-ffmpeg
 
