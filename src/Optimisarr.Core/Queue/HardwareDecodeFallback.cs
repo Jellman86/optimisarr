@@ -98,6 +98,17 @@ public static class HardwareDecodeFallback
             }
         }
 
-        return false;
+        return IsCopiedAudioTimestampAbort(ffmpegStderr);
     }
+
+    // QSV/VA-API hardware decode passes -xerror so a GPU decode failure stops immediately.
+    // That flag also turns a single backward DTS packet in a copied audio stream ([aost#.../copy])
+    // into a fatal muxer abort instead of FFmpeg's normal timestamp repair. Software decode omits
+    // -xerror while keeping the hardware encoder, and verification still checks the output.
+    private static bool IsCopiedAudioTimestampAbort(string ffmpegStderr) =>
+        ffmpegStderr.Split('\n').Any(line =>
+            line.Contains("aost#", StringComparison.OrdinalIgnoreCase)
+            && line.Contains("/copy", StringComparison.OrdinalIgnoreCase)
+            && line.Contains("Non-monotonic DTS", StringComparison.OrdinalIgnoreCase)
+            && line.Contains("Error submitting a packet to the muxer", StringComparison.OrdinalIgnoreCase));
 }

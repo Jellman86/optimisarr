@@ -137,4 +137,25 @@ public sealed class HardwareDecodeFallbackTests
     {
         Assert.True(HardwareDecodeFallback.ShouldRetryInSoftware("FAILED SETUP FOR FORMAT QSV"));
     }
+
+    [Fact]
+    public void Retries_without_xerror_when_copied_audio_hits_non_monotonic_dts()
+    {
+        const string tail =
+            "[aost#0:1/copy @ 0x5615c2439f80] Non-monotonic DTS; previous: 259707, current: 259669; Error submitting a packet to the muxer: Invalid argument\n" +
+            "[out#0/matroska @ 0x5615c1724540] Error muxing a packet\n" +
+            "Conversion failed!";
+
+        Assert.True(HardwareDecodeFallback.ShouldRetryInSoftware(tail));
+    }
+
+    [Fact]
+    public void Does_not_treat_qsv_video_non_monotonic_dts_as_copied_audio_abort()
+    {
+        const string tail =
+            "[vost#0:0/hevc_qsv @ 0x5615c2439f80] Non-monotonic DTS; previous: 259707, current: 259669; Error submitting a packet to the muxer: Invalid argument\n" +
+            "Conversion failed!";
+
+        Assert.False(HardwareDecodeFallback.ShouldRetryInSoftware(tail));
+    }
 }
