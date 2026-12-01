@@ -6,6 +6,8 @@
 
 - Update the FFmpeg that measures VMAF, in the server and Linux worker images, to 9.1 (#622). It still embeds libvmaf 3.2.1 and the thresholds are unchanged, but decoding and scaling before the measurement now come from FFmpeg 9.1 (dav1d 1.5.5 for AV1), so a score can differ very slightly; the acceptance VMAF check passed with it. Also updates Microsoft.OpenApi to 2.13.1 (#561), and Svelte, Vite and other web build tools to their latest minor or patch releases (#623). No migration.
 
+- Count frames for verification on four decode threads (#626). ffprobe decoded the whole source and output on a single thread, so on a 30-minute 1080p H.264 episode counting both took about 21 minutes; with four threads it took about 8 and found the same 42,965 frames. The server and the Windows and Linux workers use the same command; the macOS worker is unchanged. Contributed by [ModestoHagney](https://github.com/ModestoHagney). No migration.
+
 ## 0.2.28 - 2026-11-29
 
 - Skip a video with embedded cover art before rewriting it (#598). Neither a re-encode nor a stream copy can keep cover art yet: MP4 output leaves it out, and Matroska output turns it into an ordinary video track. So the new **Embedded artwork** check would refuse every such result after the work was done, and three refusals would exclude the file. A video library now leaves these files untouched with the reason *Embedded cover art — a re-encode can't keep it yet* (or *copying the file can't keep it yet* for remux and Track cleanup); a job already queued for one is skipped when it starts. No migration.
