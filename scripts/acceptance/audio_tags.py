@@ -77,26 +77,46 @@ def prepend_id3(path, frames, version=4):
     _replace(path, id3_tag(frames, version) + path.read_bytes())
 
 
-def read_id3(path):
-    """Every frame of an ID3v2.3/2.4 tag as (id, sha256 of its payload), in order."""
+def append_id3v1(path, title, artist, track, genre):
+    """Adds an ID3v1.1 tag after the audio; title and artist are raw bytes, as a code page leaves them."""
+    tag = bytearray(128)
+    tag[0:3] = b"TAG"
+    tag[3:3 + len(title)] = title
+    tag[33:33 + len(artist)] = artist
+    tag[126], tag[127] = track, genre
+    path = Path(path)
+    _replace(path, path.read_bytes() + bytes(tag))
+
+
+def id3v1(path):
+    """The ID3v1 tag's 128 bytes, or None."""
     data = Path(path).read_bytes()
-    if data[:3] != b"ID3":
-        return []
-    version, flags = data[3], data[5]
-    end = 10 + _unsyncsafe(data[6:10])
-    if flags & 0x80 and version == 3:
-        data = data[:10] + data[10:end].replace(b"\xff\x00", b"\xff")
-        end = len(data)
-    position = 10
-    frames = []
-    while position + 10 <= end and data[position] != 0:
-        frame_id = data[position:position + 4].decode("latin-1")
-        raw = data[position + 4:position + 8]
-        size = _unsyncsafe(raw) if version == 4 else struct.unpack(">I", raw)[0]
-        payload = data[position + 10:position + 10 + size]
-        frames.append((frame_id, payload))
-        position += 10 + size
+    return data[-128:] if len(data) >= 128 and data[-128:-125] == b"TAG" else None
+
+
+def read_id3_frames(path):
+    """Every frame of every ID3v2.3/2.4 tag at the start, in order, as (id, header and payload as stored)."""
+    data = Path(path).read_bytes()
+    start, frames = 0, []
+    while data[start:start + 3] == b"ID3":
+        version, flags = data[start + 3], data[start + 5]
+        size = _unsyncsafe(data[start + 6:start + 10])
+        body = data[start + 10:start + 10 + size]
+        if flags & 0x80 and version == 3:
+            body = body.replace(b"\xff\x00", b"\xff")
+        position = 0
+        while position + 10 <= len(body) and body[position] != 0:
+            raw = body[position + 4:position + 8]
+            frame_size = _unsyncsafe(raw) if version == 4 else struct.unpack(">I", raw)[0]
+            frames.append((body[position:position + 4].decode("latin-1"), body[position:position + 10 + frame_size]))
+            position += 10 + frame_size
+        start += 10 + size + (10 if version == 4 and flags & 0x10 else 0)
     return frames
+
+
+def read_id3(path):
+    """Every frame of the ID3v2.3/2.4 tags at the start as (id, payload), in order."""
+    return [(frame_id, stored[10:]) for frame_id, stored in read_id3_frames(path)]
 
 
 def frame_ids(path):
@@ -240,9 +260,22 @@ def comment_entries(path):
     return [(key, tuple(values)) for key, values in fields.items()] + extra
 
 
-# Written again for the trimmed file on purpose: the encoder, the length and gapless figures of the
-# untrimmed file, and Optimisarr's marker.
-REGENERATED = {"TSSE", "TLEN", "TXXX:iTunSMPB", "TXXX:optimisarr", "ENCODER", "OPTIMISARR"}
+# Written again for the trimmed file on purpose: the length and gapless figures of the untrimmed
+# file, Optimisarr's marker, and the encoder name FFmpeg writes into a FLAC or Opus file. An MP3
+# keeps its own encoder frame (TSSE).
+REGENERATED = {"TLEN", "TXXX:iTunSMPB", "COMM:eng:iTunSMPB", "TXXX:optimisarr", "ENCODER", "OPTIMISARR"}
+
+
+def left_out_of_trim(frame_id, stored):
+    """Frames a trimmed MP3 leaves out of its source's tags: TLEN, iTunSMPB and an old marker."""
+    if frame_id == "TLEN":
+        return True
+    if frame_id not in ("TXXX", "COMM"):
+        return False
+    payload = stored[10:]
+    offset = 1 if frame_id == "TXXX" else 4
+    description, _ = _split(payload[0], payload[offset:])
+    return description.lower() in ("itunsmpb", "optimisarr")
 
 
 def lost_or_changed(source_entries, output_entries):
@@ -366,6 +399,7 @@ def write_mp4_items(path, items):
     _replace(path, bytes(out))
 
 
-__all__ = ["id3_text", "id3_frame", "popm", "ufid", "uslt", "write_id3", "prepend_id3", "read_id3", "frame_ids",
+__all__ = ["id3_text", "id3_frame", "popm", "ufid", "uslt", "write_id3", "prepend_id3", "append_id3v1", "id3v1",
+           "read_id3", "read_id3_frames", "left_out_of_trim", "frame_ids",
            "write_flac", "read_flac", "id3_entries", "comment_entries", "lost_or_changed",
            "mp4_tags", "mp4_text", "mp4_freeform", "mp4_data_item", "write_mp4_items"]
