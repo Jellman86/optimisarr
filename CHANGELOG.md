@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add an Unraid template for the Linux worker, `unraid/optimisarr-sidecar.xml`, so a second Unraid server can run one without writing a Compose file. It uses the `:latest` sidecar image, keeps its pairing key in `/config` and its job copies in `/work`, in separate `appdata` folders so a backup of the config leaves job copies out, and has fields for the worker name, jobs at once, the optional server address and pairing code (masked, shipped empty), and an encoder restriction. The template check now validates it too, including that every variable it sets is one the worker reads and that the sidecar image still uses the template's port, folders and pairing page. The Linux worker guide and the Unraid guide explain how to install it. Contributed by [gnolnos](https://github.com/gnolnos) (#617). No migration.
+
 - Update the FFmpeg that measures VMAF, in the server and Linux worker images, to 9.1 (#622). It still embeds libvmaf 3.2.1 and the thresholds are unchanged, but decoding and scaling before the measurement now come from FFmpeg 9.1 (dav1d 1.5.5 for AV1), so a score can differ very slightly; the acceptance VMAF check passed with it. Also updates Microsoft.OpenApi to 2.13.1 (#561), and Svelte, Vite and other web build tools to their latest minor or patch releases (#623). No migration.
 
 ## 0.2.28 - 2026-11-29
