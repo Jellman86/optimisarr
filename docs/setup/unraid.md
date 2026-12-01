@@ -95,6 +95,11 @@ worker service for the deployment. An unset variable now leaves the service avai
 also disable new worker activity in **Settings → Files & safety** without deleting pairings.
 See [Remote workers and sidecars](remote-workers.md) for placement, strict verification and updates.
 
+To run a Linux worker on another Unraid server, install it from
+[`unraid/optimisarr-sidecar.xml`](../../unraid/optimisarr-sidecar.xml) the same way as the manual
+installation above, saving it as `my-optimisarr-sidecar.xml`. Then follow
+[pairing on Unraid](linux-sidecar.md#on-unraid).
+
 ## Updates and installation checks
 
 The template uses `:latest`, the released channel. `:dev` is a development build and is not the

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add an Unraid template for the Linux worker, `unraid/optimisarr-sidecar.xml`, so a second Unraid server can run one without writing a Compose file. It uses the `:latest` sidecar image, keeps its pairing key in `/config` and its job copies in `/work`, in separate `appdata` folders so a backup of the config leaves job copies out, and has fields for the worker name, jobs at once, the optional server address and pairing code (masked, shipped empty), and an encoder restriction. The template check now validates it too, including that every variable it sets is one the worker reads and that the sidecar image still uses the template's port, folders and pairing page. The Linux worker guide and the Unraid guide explain how to install it. Contributed by [gnolnos](https://github.com/gnolnos) (#617). No migration.
+
 - Count frames for verification on four decode threads (#626). ffprobe decoded the whole source and output on a single thread, so on a 30-minute 1080p H.264 episode counting both took about 21 minutes; with four threads it took about 8 and found the same 42,965 frames. The server and the Windows and Linux workers use the same command; the macOS worker is unchanged. Contributed by [ModestoHagney](https://github.com/ModestoHagney). No migration.
 
 ## 0.2.28 - 2026-11-29

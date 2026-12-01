@@ -17,18 +17,18 @@
     "build:sidecar": "vite build --config vite.sidecar.config.ts && node -e \"require('fs').renameSync('../sidecars/linux/src/Optimisarr.Sidecar.Linux/wwwroot/sidecar.html', '../sidecars/linux/src/Optimisarr.Sidecar.Linux/wwwroot/index.html')\""
   },
   "devDependencies": {
-    "@axe-core/playwright": "4.14.0",
-    "@napi-rs/canvas": "1.1.1",
+    "@axe-core/playwright": "4.14.1",
+    "@napi-rs/canvas": "1.2.1",
     "@playwright/test": "^1.65.1",
-    "@sveltejs/vite-plugin-svelte": "^7.3.1",
+    "@sveltejs/vite-plugin-svelte": "^7.3.2",
     "@tailwindcss/vite": "^4.3.5",
     "@tsconfig/svelte": "^5.0.9",
-    "@types/node": "^26.6.6",
-    "svelte": "^5.58.0",
+    "@types/node": "^26.6.11",
+    "svelte": "^5.59.2",
     "svelte-check": "^4.7.8",
     "tailwindcss": "^4.3.1",
     "typescript": "~6.0.2",
-    "vite": "^8.3.8"
+    "vite": "^8.4.0"
   },
   "dependencies": {
     "@microsoft/signalr": "^11.0.0"
