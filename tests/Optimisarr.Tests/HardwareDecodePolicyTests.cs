@@ -37,6 +37,25 @@ public sealed class HardwareDecodePolicyTests
             clipSeconds: null));
     }
 
+    // An XviD/MPEG-4 Part 2 source has no QSV/VA-API decoder, so frames stay in system memory
+    // and hardware-only filters (scale_qsv) fail before writing any output.
+    [Theory]
+    [InlineData("mpeg4", false)]
+    [InlineData("msmpeg4v3", false)]
+    [InlineData("h264", true)]
+    [InlineData("mpeg2video", true)]
+    [InlineData(null, true)]
+    public void This_server_decodes_on_its_igpu_only_what_the_igpu_can_decode(string? sourceCodec, bool expected)
+    {
+        Assert.Equal(expected, HardwareDecodePolicy.ShouldUse(
+            configured: true,
+            isDisposable: false,
+            MediaKind.Video,
+            videoCodec: "hevc",
+            clipSeconds: null,
+            sourceDecodableHere: HardwareDecodePolicy.LocalHardwareDecodes(sourceCodec)));
+    }
+
     [Theory]
     [InlineData(MediaKind.Audio)]
     [InlineData(MediaKind.Image)]
