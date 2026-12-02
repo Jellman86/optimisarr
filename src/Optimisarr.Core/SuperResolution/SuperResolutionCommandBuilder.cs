@@ -138,7 +138,7 @@ public static class SuperResolutionCommandBuilder
             args.AddRange(["-c:a", "copy", "-c:s", IsMp4Family(spec.OutputPath) ? "mov_text" : "copy"]);
         }
 
-        AppendMarker(args, spec.OutputPath, optimisedMarker);
+        if (!FfmpegCommandBuilder.CopiesSourceMp4TagsAfterEncode(spec)) AppendMarker(args, spec.OutputPath, optimisedMarker);
         args.Add(encodeTo ?? spec.OutputPath);
         return args;
     }

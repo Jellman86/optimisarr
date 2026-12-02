@@ -79,6 +79,13 @@ public sealed class MediaFile
     /// </summary>
     public string? TrimOnlyTagRefusal { get; set; }
 
+    /// <summary>
+    /// Why this MP4-family video's own tags and cover art could not be copied into an optimised file,
+    /// read from the file when it was probed or when a job was planned. Null when they can be, or have
+    /// not been read; cleared with the other probe results when the file changes.
+    /// </summary>
+    public string? Mp4TagRefusal { get; set; }
+
     /// <summary>Comma-separated summary of audio codecs, e.g. "eac3, aac".</summary>
     public string? AudioCodecs { get; set; }
 

@@ -36,6 +36,17 @@ public sealed class SuperResolutionCommandBuilderTests
         SuperResolutionCommandBuilder.BuildEncoder(spec, "libx265", frameRate, threads: 4, optimisedMarker: "optimisarr-1", videoStart, bitDepth, colour ?? Hd);
 
     [Fact]
+    public void An_mp4_from_an_mp4_source_has_its_tags_written_after_the_encode()
+    {
+        var copied = Encoder(Spec("/work/1/candidate.mp4", "/media/source.mp4") with { CopiesSourceMp4Tags = true });
+        var keys = Encoder(Spec("/work/1/candidate.mp4"));
+
+        Assert.DoesNotContain("-movflags", copied);
+        Assert.DoesNotContain("optimisarr=optimisarr-1", copied);
+        Assert.Equal("use_metadata_tags", After(keys, "-movflags"));
+    }
+
+    [Fact]
     public void An_anamorphic_source_keeps_its_pixel_shape_on_the_output()
     {
         // The engine writes plain pictures with no pixel shape, so the encoder must restore it or

@@ -1501,6 +1501,10 @@ namespace Optimisarr.Data.Migrations
                     b.Property<DateTimeOffset>("ModifiedAt")
                         .HasColumnType("TEXT");
 
+                    b.Property<string>("Mp4TagRefusal")
+                        .HasMaxLength(512)
+                        .HasColumnType("TEXT");
+
                     b.Property<string>("OptimisedMarker")
                         .HasColumnType("TEXT");
 

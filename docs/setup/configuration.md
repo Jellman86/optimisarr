@@ -561,20 +561,49 @@ started: the file is skipped with *Dolby Vision — copying it into an MP4 file 
 Vision information*. This covers Track cleanup of an MP4 file and a remux into MP4. A remux into
 Matroska is still offered.
 
-#### Cover art in video files
+#### Cover art and tags in video files
 
 A video whose original has embedded cover art, such as an MP4's `covr` picture or a Matroska cover
 attachment, gets an **Embedded artwork** check. It fails, and the original is kept, if the output
-has fewer pictures marked as cover art than the original. As Optimisarr runs FFmpeg today, cover art
-does not come through an encode: an MP4, M4V or MOV output leaves it out, a Matroska output copies it
-in as an ordinary one-picture video track, a super-resolution output carries only the upscaled
-picture, and AV1 NVENC encodes leave it out on purpose. A stream copy loses it too: a remux or Track
-cleanup into MP4 leaves it out, and into Matroska turns it into an ordinary video track. So a file with
-embedded cover art is skipped before any of these start, with *Embedded cover art — a re-encode can't
-keep it yet* or *… copying the file can't keep it yet*, and left untouched. A remux or Track cleanup
-file with nothing to change keeps its usual reason. An MP4 output also stores the source's iTunes tags, such as the title,
-description, show and episode, as QuickTime keys. FFmpeg and media servers read their values, but
-Apple's apps and iTunes-style taggers may not ([#598](https://github.com/Jellman86/optimisarr/issues/598)).
+has fewer pictures marked as cover art than the original.
+
+An MP4, M4V or MOV written into MP4 or MOV, by a re-encode, a remux or Track cleanup, keeps its own
+tags exactly ([#598](https://github.com/Jellman86/optimisarr/issues/598)). FFmpeg is not asked to
+write them: it would store an MP4's tags as the iTunes atoms it knows and drop the rest, store a
+MOV's as a few QuickTime text tags, and leave the cover art out of a MOV. Instead, once the new file
+is written, the server copies the original's tags into it: every iTunes item, such as the title,
+description, show, season, episode, media kind and HD flag, freeform items from other taggers, and the
+cover art, as the same bytes, plus Apple camera tags (QuickTime keys, such as the make, model and
+location) and the rest of the file's user data as it is: QuickTime text tags, a Windows `Xtra` box,
+3GPP tags, XMP and a camera's own boxes. Only the encoder name and Optimisarr's marker are written
+new; chapters come from the encode as before. This happens on the server for work done on a worker
+too, before the result is checked. A **Movie tags** check then compares both files' tags box by box
+and fails, keeping the original, if any was lost, changed or added.
+
+The file's tags are read when it is probed, and again just before a job starts, so a file whose tags
+can't be copied is decided before any work:
+
+- tags the server can't read exactly, such as a `meta` box of a kind it doesn't know or two iTunes
+  tag lists;
+- more pictures marked as cover art than its tags hold, such as a chapter track of pictures, which
+  FFmpeg reads as cover art but an encode leaves out;
+- cover art stored ahead of the video, which FFmpeg reads as the first video stream, so the checks
+  would compare the picture instead of the film.
+
+A file like that **with** cover art is skipped with *Embedded cover art —* and the reason, and left
+untouched. A file like that **without** cover art is still optimised, with its tags written by FFmpeg
+as before: as QuickTime keys in an MP4 or MOV output, which FFmpeg and media servers read but Apple's
+apps and iTunes-style taggers may not.
+
+Cover art does not come through into Matroska: a Matroska output copies it in as an ordinary
+one-picture video track, a super-resolution output into Matroska carries only the upscaled picture,
+and AV1 NVENC encodes leave it out on purpose. So a file with embedded cover art that would be
+written into Matroska, including an MP4 whose copied TrueHD or LPCM audio or picture subtitles move
+the output into Matroska, or a Matroska or other non-MP4 file going into MP4, is skipped before any
+work starts, with *Embedded cover art — only an MP4, M4V or MOV re-encoded into MP4 or MOV can keep
+it* or *… copied into MP4 or MOV can keep it*, and left untouched. A remux or Track cleanup file with
+nothing to change keeps its usual reason. A Matroska file's own tags are copied by FFmpeg as before,
+and a non-MP4 file going into MP4 still has its tags stored as QuickTime keys.
 
 ### Interlaced video
 
