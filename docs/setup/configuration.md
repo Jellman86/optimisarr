@@ -419,7 +419,7 @@ format, name, bitrate, tags and cover art:
 | Format | How it is trimmed |
 | --- | --- |
 | FLAC (`.flac`), PCM WAV (`.wav`) | Decoded, cut to the exact sample, and written again with the same lossless codec, bit depth and sample rate. FLAC uses FFmpeg's strongest setting. |
-| MP3 (`.mp3`) | The audio frames are copied without re-encoding. The cut falls on a frame, starting up to 50 ms before the planned start, and FFmpeg writes the new file's own encoder delay in a fresh LAME header. The tags are written in the source's ID3 version (2.3 stays 2.3), with an ID3v1 tag again when the source has one. The iTunes `iTunSMPB` gapless figures and the `TLEN` length are removed, because they describe the original length. |
+| MP3 (`.mp3`) | The audio frames are copied without re-encoding. The cut falls on a frame, starting up to 50 ms before the planned start, and FFmpeg writes the new file's own encoder delay in a fresh LAME header. FFmpeg writes no tags; Optimisarr then puts the source's own ID3v2 tag (or tags, when there are two in a row) in front of the audio and its ID3v1 tag behind it. Each kept frame is copied exactly, in the source's ID3 version, and the tag keeps its size when its padding has room. Only the `TLEN` length and the iTunes `iTunSMPB` gapless figures are left out, because they describe the original length, and Optimisarr's marker is added. |
 | Opus (`.opus`, `.ogg`) | The audio frames are copied without re-encoding. Ogg cannot carry an embedded picture through FFmpeg, so an Opus file with cover art is left alone. |
 
 Everything else is left alone, with the reason in Candidates: M4A (AAC or ALAC), Vorbis, WMA, APE,
@@ -427,26 +427,21 @@ AIFF, raw ADTS `.aac` (which records no encoder delay and only estimates its len
 with embedded cover art, and any codec in a container it is not normally found in. M4A is left alone
 because it has not yet been proved that its audio and its tags come through a trim unchanged.
 
-**Tags must survive unchanged.** FFmpeg reads a file's tags into its own list and writes them again,
-and some do not come back the same. Optimisarr reads every tag itself, byte for byte, when it probes a
-file and again just before a job starts, and leaves alone, naming the tags in Candidates, any file
-that has one FFmpeg is known to lose or change:
+**Tags must survive unchanged.** Optimisarr reads every tag itself, byte for byte, when it probes a
+file and again just before a job starts. An MP3 keeps its own tag bytes, so comments, lyrics,
+ratings, play counts, MusicBrainz IDs, URL frames, numeric genres such as `(17)`, repeated frames,
+text in an old code page such as CP1251, and an ID3v1 tag alongside the ID3v2 tag all come through
+untouched. FLAC, Opus and WAV tags are read and written again by FFmpeg, and some do not come back
+the same. A file is left alone, with the reason in Candidates, when it has:
 
-- MP3: comments (`COMM`), unsynchronised and synchronised lyrics (`USLT`, `SYLT`), ratings and play
-  counts (`POPM`, `PCNT`), MusicBrainz and other unique IDs (`UFID`), URL frames, chapters
-  (`CHAP`, `CTOC`), and any other frame outside the plain text frames, `TXXX`, `APIC` and `PRIV`. Also
-  a text frame with more than one value, a genre that starts with a number or a bracket such as
-  `(17)` or `80s Rock`, an ID3v2.3 `TCMP` or `TSOP`, an ID3v2.4 `TDRL`, a frame that appears twice
-  (or two `TXXX` descriptions that differ only in case), a picture whose MIME type FFmpeg respells
-  (`image/jpg` becomes `image/jpeg`), a second ID3v2 tag straight after the first, an APE, Lyrics3 or
-  enhanced ID3v1 (`TAG+`) tag, an ID3v1 genre number FFmpeg has no name for (192 to 254, written
-  back as "none"), and a compressed or encrypted frame.
-- An MP3 with both an ID3v2 and an ID3v1 tag: FFmpeg ignores the source's ID3v1 tag and writes a new
-  one from the ID3v2 frames, so fields only the ID3v1 tag held would be lost.
-- MP3 text in a legacy character set: ID3 text marked as ISO-8859-1 but holding non-ASCII bytes, in a
-  frame, a description or the ID3v1 tag. Old taggers often wrote CP1251, GBK or Shift-JIS that way,
-  and FFmpeg would write it again as Unicode that says something else. Genuine Latin-1 accents
-  written that way are left alone too, because the two cannot be told apart.
+- MP3: a frame that points at moments or byte positions in the audio, which cutting the start would
+  move: synchronised lyrics (`SYLT`), event timing (`ETCO`), tempo codes (`SYTC`), an MPEG lookup
+  table (`MLLT`), a position marker (`POSS`), chapters (`CHAP`, `CTOC`), a seek point index
+  (`ASPI`), or a pointer to a later tag (`SEEK`, `RBUF`). Also an ID3v2 extended header with a
+  checksum or tag restrictions, which leaving out `TLEN` or adding the marker would break; an APE,
+  Lyrics3 or enhanced ID3v1 (`TAG+`) tag; an ID3v2.2 tag; and a compressed, encrypted or grouped frame.
+  An MP3 refused before Optimisarr kept MP3 tags this way keeps its old reason until the file
+  changes or you **Re-probe** it.
 - FLAC and Opus: a field with more than one value (FFmpeg joins two `ARTIST` fields into one
   `A;B`), `COMMENT` (written back as `DESCRIPTION`), chapter fields, FLAC `APPLICATION` and
   `CUESHEET` blocks, a picture whose MIME type FFmpeg respells, any tag after a FLAC stream, and a
@@ -457,10 +452,10 @@ that has one FFmpeg is known to lose or change:
 A tag Optimisarr cannot read in full counts as one it cannot keep. Each trimmed file then gets one
 more check, **Tags kept unchanged**: the output's tags are read the same way and must hold every one
 of the source's, with the same values, as many times, and no tag the source lacks. An MP3 must keep
-its ID3v2 version and its ID3v1 tag. Only the encoder name, Optimisarr's marker and the length tags
-above may differ, FLAC's padding and seek table are written again, and an MP3 with only an ID3v1 tag
-gains the same fields as ID3v2 frames. Anything else lost, changed or added fails the job and the
-original is not replaced.
+its ID3v2 version and its ID3v1 tag, and one without an ID3v2 tag gains one holding only the marker.
+Only Optimisarr's marker and the length tags above may differ (and, for FLAC, Opus and WAV, the
+encoder name FFmpeg writes); FLAC's padding and seek table are written again. Anything else lost,
+changed or added fails the job and the original is not replaced.
 
 A lossy file is never re-encoded to trim it: that would lose quality to save nothing. A copy can
 only start on an audio frame (about 26 ms for MP3 and 20 ms for Opus), and a decoder starting

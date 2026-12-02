@@ -127,7 +127,7 @@ public sealed class TrimOnlyVerificationWiringTests : IDisposable
 
     private static TranscodeSpec TrimOnlySpec() =>
         TranscodeSpecResolver.Resolve(Rules, "/music/Track.mp3", "Track.mp3", "/work", sourceIsHdr: false, crf: null, preset: null,
-            MediaKind.Audio, sourceMaxAudioChannels: 2, audioTrimOnly: Copy) with { SilenceTrim = Trim, TrimOnlyId3 = new(4, false) };
+            MediaKind.Audio, sourceMaxAudioChannels: 2, audioTrimOnly: Copy) with { SilenceTrim = Trim };
 
     [Fact]
     public void The_dispatchers_snapshot_of_a_trim_only_job_expects_its_own_codec_and_carries_the_trim()

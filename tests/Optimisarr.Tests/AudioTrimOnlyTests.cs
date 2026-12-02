@@ -126,10 +126,10 @@ public sealed class AudioTrimOnlyTests
     // 2.75 s off the start and 2.75 s off the end of a 16 s track at 44.1 kHz.
     private static readonly AudioTrimPlan Trim = new(121_275, 584_325, 44_100, 16, -60);
 
-    private static TranscodeSpec Spec(string relativePath, AudioTrimOnlyPlan plan, AudioTrimPlan? trim, Id3Layout? id3 = null) =>
+    private static TranscodeSpec Spec(string relativePath, AudioTrimOnlyPlan plan, AudioTrimPlan? trim) =>
         TranscodeSpecResolver.Resolve(Rules, "/music/" + relativePath, relativePath, "/work", sourceIsHdr: false,
             crf: null, preset: null, MediaKind.Audio, sourceMaxAudioChannels: 2, audioTrimOnly: plan)
-            with { SilenceTrim = trim, TrimOnlyId3 = id3 ?? (relativePath.EndsWith(".mp3") ? new(4, false) : null) };
+            with { SilenceTrim = trim };
 
     private static readonly AudioTrimOnlyPlan Flac = new(AudioTrimOnlyMethod.LosslessReencode, "flac", "flac");
     private static readonly AudioTrimOnlyPlan Copy = new(AudioTrimOnlyMethod.StreamCopy, "mp3", null);
@@ -165,38 +165,20 @@ public sealed class AudioTrimOnlyTests
     }
 
     [Fact]
-    public void An_mp3_copy_seeks_its_audio_and_takes_the_cover_art_from_a_second_unseeked_read()
+    public void An_mp3_copy_seeks_its_audio_and_writes_it_with_no_tags_for_the_sources_own_to_go_around()
     {
-        // Cut by the output instead, FFmpeg drops an attached picture, which sits at the very start.
-        var args = FfmpegCommandBuilder.Build(Spec("Album/Track.mp3", Copy, AudioTrimOnly.ForStreamCopy(Trim)));
+        // The cover art is an APIC frame, so it comes back with the rest of the source's tag (#595).
+        var args = FfmpegCommandBuilder.Build(Spec("Album/Track.mp3", Copy, AudioTrimOnly.ForStreamCopy(Trim)), optimisedMarker: "v1");
 
         Assert.Equal(["-y", "-progress", "pipe:1", "-nostats", "-ss", "2.700000", "-i", "/music/Album/Track.mp3",
-            "-i", "/music/Album/Track.mp3", "-map_metadata", "0", "-map", "1:v?", "-c:v", "copy", "-map", "0:a", "-c:a", "copy",
-            // The source's iTunes gapless figures and length describe the whole file, not the cut.
-            "-metadata", "iTunSMPB=", "-metadata", "TLEN=", "-t", "10.550000", "/work/Album/Track.mp3"], args);
+            "-map_metadata", "-1", "-map", "0:a", "-c:a", "copy", "-id3v2_version", "0", "-write_id3v1", "0",
+            "-t", "10.550000", "/work/Album/Track.mp3"], args);
+        Assert.True(FfmpegCommandBuilder.WritesId3AfterEncode(Spec("Album/Track.mp3", Copy, Trim)));
+        Assert.False(FfmpegCommandBuilder.WritesId3AfterEncode(Spec("Album/Track.flac", Flac, Trim)));
         Assert.DoesNotContain("-af", args);
         // The job records the filter it ran, and a copy runs none.
         Assert.Null(FfmpegCommandBuilder.AudioFilterChain(Spec("Album/Track.mp3", Copy, Trim)));
         Assert.StartsWith("atrim=", FfmpegCommandBuilder.AudioFilterChain(Spec("Album/Track.flac", Flac, Trim)));
-    }
-
-    [Fact]
-    public void An_mp3_copy_keeps_the_sources_id3_version_and_its_id3v1_tag()
-    {
-        var args = FfmpegCommandBuilder.Build(Spec("Album/Track.mp3", Copy, Trim, new Id3Layout(3, HasId3v1: true)));
-
-        // 2.3 frames such as TYER, TDAT and TORY stay as they are only in a 2.3 tag.
-        Assert.Equal(["-id3v2_version", "3"], args.SkipWhile(arg => arg != "-id3v2_version").Take(2));
-        Assert.Equal(["-write_id3v1", "1"], args.SkipWhile(arg => arg != "-write_id3v1").Take(2));
-        Assert.DoesNotContain("-id3v2_version", FfmpegCommandBuilder.Build(Spec("Album/Track.mp3", Copy, Trim, new Id3Layout(4, false))));
-    }
-
-    [Fact]
-    public void An_mp3_copy_is_never_written_without_reading_the_sources_tags_first()
-    {
-        var spec = Spec("Album/Track.mp3", Copy, Trim) with { TrimOnlyId3 = null };
-
-        Assert.Throws<InvalidOperationException>(() => FfmpegCommandBuilder.Build(spec));
     }
 
     [Fact]
@@ -207,8 +189,8 @@ public sealed class AudioTrimOnlyTests
         var args = FfmpegCommandBuilder.Build(Spec("Album/Track.mp3", Copy, endOnly));
 
         Assert.Equal(["-y", "-progress", "pipe:1", "-nostats", "-i", "/music/Album/Track.mp3",
-            "-map_metadata", "0", "-map", "0:v?", "-c:v", "copy", "-map", "0:a", "-c:a", "copy",
-            "-metadata", "iTunSMPB=", "-metadata", "TLEN=", "-t", "13.250000", "/work/Album/Track.mp3"], args);
+            "-map_metadata", "-1", "-map", "0:a", "-c:a", "copy", "-id3v2_version", "0", "-write_id3v1", "0",
+            "-t", "13.250000", "/work/Album/Track.mp3"], args);
     }
 
     [Fact]

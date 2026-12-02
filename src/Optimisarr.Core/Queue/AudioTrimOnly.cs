@@ -21,10 +21,6 @@ public enum AudioTrimOnlyMethod
 /// <param name="Encoder">The lossless encoder that writes it again; null for a stream copy.</param>
 public sealed record AudioTrimOnlyPlan(AudioTrimOnlyMethod Method, string Codec, string? Encoder);
 
-/// <param name="Version">The ID3v2 version, 3 or 4; null when the file has no ID3v2 tag.</param>
-/// <param name="HasId3v1">The file also ends with an ID3v1 tag.</param>
-public sealed record Id3Layout(int? Version, bool HasId3v1);
-
 /// <summary>A way to trim a file without converting it, or why there is none.</summary>
 public sealed record AudioTrimOnlyDecision(AudioTrimOnlyPlan? Plan, string Reason);
 
@@ -64,7 +60,7 @@ public static class AudioTrimOnly
         {
             ("flac", ".flac") => Lossless("flac"),
             (_, ".wav") when normalised is not null && WavPcmCodecs.Contains(normalised) => Lossless(normalised),
-            // MP3 records its encoder delay, which FFmpeg writes again for the cut.
+            // MP3 records its encoder delay, which FFmpeg writes again for the cut; its own ID3 tags go back around it.
             ("mp3", ".mp3") => Copy(normalised),
             // Ogg Opus records its pre-skip and its end in the page granule positions.
             ("opus", ".opus" or ".ogg") => Copy(normalised),

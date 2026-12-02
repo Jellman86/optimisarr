@@ -86,9 +86,6 @@ public sealed record TranscodeSpec(
     /// </summary>
     public AudioTrimOnlyPlan? AudioTrimOnly { get; init; }
 
-    /// <summary>The ID3 tags a trim-only MP3's source has, which its output is written to match.</summary>
-    public Id3Layout? TrimOnlyId3 { get; init; }
-
     /// <summary>
     /// Per-output-track rates chosen by soundtrack quality-first, in output order. Null keeps the
     /// single library bitrate for every re-encoded track.
@@ -251,14 +248,6 @@ public static class FfmpegCommandBuilder
         args.Add("-i");
         args.Add(spec.InputPath);
 
-        // A seek moves every stream of its input, and an attached picture only exists at the start,
-        // so the cover art is read again from an input that is not seeked.
-        if (copyCut is { PictureInput: 1 })
-        {
-            args.Add("-i");
-            args.Add(spec.InputPath);
-        }
-
         if (clipSeek.OutputStartSeconds is { } outputStart)
         {
             args.Add("-ss");
@@ -291,8 +280,9 @@ public static class FfmpegCommandBuilder
 
         // FFmpeg can write a music file's tags to MP4 either as iTunes atoms, without any tag it has no
         // atom for, or with use_metadata_tags as QuickTime keys most music software cannot read. An M4A
-        // gets the iTunes atoms here, and the marker and the other tags after the encode (#593).
-        if (!string.IsNullOrWhiteSpace(optimisedMarker) && !WritesTagsAfterEncode(spec))
+        // gets the iTunes atoms here, and the marker and the other tags after the encode (#593). A
+        // trim-only MP3 is written with no tags, and gets its source's own and the marker after (#595).
+        if (!string.IsNullOrWhiteSpace(optimisedMarker) && !WritesTagsAfterEncode(spec) && !WritesId3AfterEncode(spec))
         {
             args.Add("-metadata");
             args.Add($"{OptimisationMarker.MetadataKey}={optimisedMarker}");
@@ -744,13 +734,13 @@ public static class FfmpegCommandBuilder
     }
 
     /// <summary>
-    /// How a stream copy cuts its window. MP3 and MP4 seek their input, which lands on a frame at or
-    /// just before the target (MP4 writes an edit list for the rest). An Ogg seek lands hundreds of
-    /// milliseconds early and the copy would keep all of it, so Ogg drops the frames before the
-    /// window on the way out instead; it has no attached picture for that to lose. Lengths are
-    /// durations from the first kept frame, since a seek restarts the output timeline at zero.
+    /// How a stream copy cuts its window. MP3 seeks its input, which lands on a frame at or just
+    /// before the target; its cover art is in the ID3 tag put back after the copy, so the seek loses
+    /// no picture. An Ogg seek lands hundreds of milliseconds early and the copy would keep all of it,
+    /// so Ogg drops the frames before the window on the way out instead. Lengths are durations from
+    /// the first kept frame, since a seek restarts the output timeline at zero.
     /// </summary>
-    private sealed record TrimOnlyCopyCut(string? InputSeekSeconds, string? OutputSeekSeconds, string? DurationSeconds, int PictureInput);
+    private sealed record TrimOnlyCopyCut(string? InputSeekSeconds, string? OutputSeekSeconds, string? DurationSeconds);
 
     private static TrimOnlyCopyCut? ResolveTrimOnlyCopyCut(TranscodeSpec spec)
     {
@@ -764,8 +754,8 @@ public static class FfmpegCommandBuilder
         var duration = trim.EndSample is { } end ? Seconds(end - trim.StartSample, trim.SampleRate) : null;
         var seeksInput = Path.GetExtension(spec.OutputPath).Equals(".mp3", StringComparison.OrdinalIgnoreCase);
         return seeksInput
-            ? new(trim.TrimsStart ? start : null, null, duration, trim.TrimsStart ? 1 : 0)
-            : new(null, trim.TrimsStart ? start : null, duration, 0);
+            ? new(trim.TrimsStart ? start : null, null, duration)
+            : new(null, trim.TrimsStart ? start : null, duration);
     }
 
     private static string Seconds(long samples, int sampleRate) =>
@@ -774,15 +764,16 @@ public static class FfmpegCommandBuilder
     private static void AppendTrimOnlyAudioArguments(List<string> args, TranscodeSpec spec, TrimOnlyCopyCut? copyCut)
     {
         var extension = Path.GetExtension(spec.OutputPath).ToLowerInvariant();
+        var writesId3After = WritesId3AfterEncode(spec);
         args.Add("-map_metadata");
-        args.Add("0");
+        args.Add(writesId3After ? "-1" : "0");
 
-        // Cover art is copied as it is. Ogg and WAV cannot carry it, so such files are never trimmed
-        // without converting (see AudioTrimOnly).
-        if (extension is not (".opus" or ".ogg" or ".wav"))
+        // Cover art is copied as it is; an MP3's goes back with the rest of its ID3 tag. Ogg and WAV
+        // cannot carry it, so such files are never trimmed without converting (see AudioTrimOnly).
+        if (!writesId3After && extension is not (".opus" or ".ogg" or ".wav"))
         {
             args.Add("-map");
-            args.Add($"{copyCut?.PictureInput ?? 0}:v?");
+            args.Add("0:v?");
             args.Add("-c:v");
             args.Add("copy");
         }
@@ -805,7 +796,9 @@ public static class FfmpegCommandBuilder
             return;
         }
 
-        if (extension == ".mp3") AppendTrimOnlyId3Arguments(args, spec);
+        // No ID3v2 or ID3v1 tag at all: the source's own go around the audio after the copy. FFmpeg
+        // still writes the LAME header frame, which is audio, and carries the cut's encoder delay.
+        if (writesId3After) args.AddRange(["-id3v2_version", "0", "-write_id3v1", "0"]);
 
         if (copyCut.OutputSeekSeconds is { } outputSeek)
         {
@@ -818,22 +811,6 @@ public static class FfmpegCommandBuilder
             args.Add("-t");
             args.Add(duration);
         }
-    }
-
-    /// <summary>
-    /// An MP3's tags are written in the source's own ID3 version, so 2.3 frames stay 2.3 frames, with
-    /// an ID3v1 tag again when the source has one. Its iTunes gapless figures (iTunSMPB) and length
-    /// (TLEN) describe the whole file, not the cut, so they go; FFmpeg writes the cut's own encoder
-    /// delay in a new LAME header.
-    /// </summary>
-    private static void AppendTrimOnlyId3Arguments(List<string> args, TranscodeSpec spec)
-    {
-        // Read from the source when the job was planned; never written blind.
-        if (spec.TrimOnlyId3 is not { } id3)
-            throw new InvalidOperationException("A trim-only MP3 job needs the source's ID3 layout.");
-        args.AddRange(["-metadata", "iTunSMPB=", "-metadata", "TLEN="]);
-        if (id3.Version == 3) args.AddRange(["-id3v2_version", "3"]);
-        if (id3.HasId3v1) args.AddRange(["-write_id3v1", "1"]);
     }
 
     private static void AppendImageArguments(List<string> args, TranscodeSpec spec)
@@ -904,6 +881,15 @@ public static class FfmpegCommandBuilder
     /// written into its tag list after the encode (see <see cref="Mp4TagCarryOver"/>).
     /// </summary>
     public static bool WritesTagsAfterEncode(TranscodeSpec spec) => spec.Kind == MediaKind.Audio && IsMp4Family(spec.OutputPath);
+
+    /// <summary>
+    /// A trim-only MP3 copy is written with no tags, and its source's own ID3 tags and the marker are
+    /// put around it before it is verified (see <see cref="Id3TagSplice"/>).
+    /// </summary>
+    public static bool WritesId3AfterEncode(TranscodeSpec spec) =>
+        spec.Kind == MediaKind.Audio
+        && spec.AudioTrimOnly is { Method: AudioTrimOnlyMethod.StreamCopy }
+        && Path.GetExtension(spec.OutputPath).Equals(".mp3", StringComparison.OrdinalIgnoreCase);
 
     // The hardware family is inferred from the resolved encoder name, so quality and device
     // arguments stay correct whatever codec was selected (e.g. h264_vaapi vs hevc_vaapi).
