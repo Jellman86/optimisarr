@@ -1348,6 +1348,38 @@ public sealed class FfmpegCommandBuilderTests
         Assert.Equal("use_metadata_tags", args[flagsIndex + 1]);
     }
 
+    // FFmpeg writes an MP4 video's tags as the iTunes atoms it knows, a MOV's as a few QuickTime text
+    // atoms, and with use_metadata_tags all as QuickTime keys without the cover art. The source's own
+    // tags and cover art are written into the new file after the encode instead (#598).
+    [Theory]
+    [InlineData("hevc", ".mp4")]
+    [InlineData(null, ".mov")]
+    public void Leaves_the_tags_of_an_mp4_video_from_an_mp4_source_to_be_written_after_the_encode(string? codec, string extension)
+    {
+        var spec = Reencode(videoCodec: codec) with
+        {
+            InputPath = "/data/films/Movie" + extension, OutputPath = "/work/Movie" + extension, CopiesSourceMp4Tags = true,
+        };
+
+        var args = FfmpegCommandBuilder.Build(spec, optimisedMarker: "0.4.2");
+
+        Assert.True(FfmpegCommandBuilder.CopiesSourceMp4TagsAfterEncode(spec));
+        Assert.DoesNotContain("-movflags", args);
+        Assert.DoesNotContain("optimisarr=0.4.2", args);
+        // The cover art is copied with the tags, so it never reaches the encoder as the first video stream.
+        Assert.Equal("-0:v:disp:attached_pic", args[IndexOf(args, "-0:d") + 2]);
+        Assert.Single(args, arg => arg == "-0:v:disp:attached_pic");
+    }
+
+    [Fact]
+    public void A_picture_only_comparison_keeps_its_own_mapping_and_no_tags_are_copied_into_it()
+    {
+        var spec = Reencode() with { OutputPath = "/work/Movie.mp4", CopiesSourceMp4Tags = true, VideoOnly = true };
+
+        Assert.False(FfmpegCommandBuilder.CopiesSourceMp4TagsAfterEncode(spec));
+        Assert.DoesNotContain("-0:v:disp:attached_pic", FfmpegCommandBuilder.Build(spec));
+    }
+
     // With use_metadata_tags FFmpeg writes every tag of an M4A as QuickTime keys, which most music
     // software cannot read, and drops its cover art; Optimisarr writes the marker after the encode (#593).
     [Theory]

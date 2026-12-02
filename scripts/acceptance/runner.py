@@ -199,7 +199,7 @@ class Harness:
 
     def output(self, case):
         directory = inside(self.root / "work", self.root / "work" / str(case["mediaId"]))
-        files = [p for p in directory.rglob("*") if p.is_file() and p.suffix.lower() in (".mkv", ".mp4", ".webm", ".m4a", ".mp3", ".opus", ".flac", ".webp", ".jpg", ".avif")]
+        files = [p for p in directory.rglob("*") if p.is_file() and p.suffix.lower() in (".mkv", ".mp4", ".m4v", ".mov", ".webm", ".m4a", ".mp3", ".opus", ".flac", ".webp", ".jpg", ".avif")]
         require(len(files) == 1, f"Expected exactly one delivered candidate, found {files}")
         return inside(self.root / "work", files[0])
 
@@ -676,6 +676,59 @@ class Harness:
         save(self.report.root / name / "independent-audio.json", {"source": before, "candidate": after, "probe": probe})
         self.replace_restore(case, candidate)
         return {"original": before, "encoded": after, "restoredOriginal": True}
+
+    def video_itunes(self, extension=".mp4"):
+        """An iTunes-tagged MP4 or MOV re-encoded into MP4 keeps its tags and cover art exactly, as its
+        own atoms (#598)."""
+        name = f"video-itunes-{extension.lstrip('.')}"
+        fixtures = self.root / "fixtures"
+        cover = fixtures / "video-cover.jpg"
+        if not cover.exists():
+            self.tools.encode(["-f", "lavfi", "-i", "testsrc2=size=128x128:rate=1", "-frames:v", "1", self.tools.path(cover)])
+        fixture = fixtures / f"{name}{extension}"
+        # Written by FFmpeg's MP4 muxer even for .mov, so there is an iTunes list to fill without FFmpeg.
+        self.tools.encode(["-f", "lavfi", "-i", "testsrc2=size=640x360:rate=25:duration=8",
+            "-f", "lavfi", "-i", "sine=frequency=440:duration=8:sample_rate=48000", "-map", "0:v", "-map", "1:a",
+            "-c:v", "libx264", "-crf", "12", "-preset", "veryfast", "-c:a", "aac", "-b:a", "128k", "-f", "mp4", self.tools.path(fixture)])
+        audio_tags.write_mp4_items(fixture, [
+            audio_tags.mp4_text("©nam", "Video fixture é"), audio_tags.mp4_text("©day", "2024-05-01T00:00:00Z"),
+            audio_tags.mp4_text("desc", "Short description"), audio_tags.mp4_text("ldes", "A longer description"),
+            audio_tags.mp4_text("tvsh", "Fixture Show"), audio_tags.mp4_data_item("tvsn", 21, bytes([0, 0, 0, 2])),
+            audio_tags.mp4_data_item("tves", 21, bytes([0, 0, 0, 5])), audio_tags.mp4_text("tven", "S02E05"),
+            audio_tags.mp4_data_item("stik", 21, bytes([10])), audio_tags.mp4_data_item("hdvd", 21, bytes([0])),
+            audio_tags.mp4_text("©too", "HandBrake 1.7.3"),
+            audio_tags.mp4_freeform("com.apple.iTunes", "iTunEXTC", "mpaa|PG-13|300|"),
+            audio_tags.mp4_data_item("covr", 13, cover.read_bytes())])
+        source_layout, source_items = audio_tags.mp4_tags(fixture)
+        require(source_layout == "itunes", "The fixture was not written as iTunes atoms")
+        # A kept container keeps an MP4 as MP4 and turns a MOV into MP4, which can hold every target codec.
+        case = self.create_job(name, fixture, overrides={"targetContainer": "source"})
+        job = self.wait_job(case)
+        save(self.report.root / name / "job.json", job)
+        require(job["status"] == "ReadyToReplace", f"Tagged video re-encode failed: {job['errorMessage']}")
+        require("use_metadata_tags" not in job["ffmpegArguments"], "The encode asked FFmpeg for QuickTime keys")
+        checks = {check["name"]: check for check in json.loads(job["verificationReportJson"])["checks"]}
+        for check in ("Movie tags", "Embedded artwork"):
+            require(checks.get(check, {}).get("outcome") == "Passed", f"No passing {check} check: {checks.get(check)}")
+        candidate = self.output(case)
+        require(candidate.suffix.lower() == ".mp4", f"The candidate is {candidate.suffix}, not .mp4")
+        # Independently of the server and of ffprobe, which reads FFmpeg's rewritten tags as readily.
+        layout, items = audio_tags.mp4_tags(candidate)
+        save(self.report.root / name / "tags.json", {"layout": layout, "keys": [key for key, _ in items]})
+        require(layout == "itunes", f"The video's tags are {layout}, not iTunes atoms")
+        regenerated = {"©too", "----:com.optimisarr:optimisarr"}
+        kept = sorted((key, values) for key, values in items if key not in regenerated)
+        expected = sorted((key, values) for key, values in source_items if key not in regenerated)
+        require(kept == expected, f"The iTunes items changed: {sorted(set(kept) ^ set(expected))}")
+        marker = next((values[0][1].decode() for key, values in items if key == "----:com.optimisarr:optimisarr"), None)
+        require(marker, "The video has no Optimisarr marker item")
+        probe = self.tools.probe(candidate)
+        require(probe["format"].get("tags", {}).get("optimisarr") == marker, "ffprobe does not read the marker")
+        pictures = [s for s in probe["streams"] if s.get("disposition", {}).get("attached_pic") == 1]
+        require(len(pictures) == 1, f"Expected one cover picture, found {len(pictures)}")
+        self.tools.run(self.tools.ffmpeg, ["-v", "error", "-xerror", "-i", self.tools.path(candidate), "-f", "null", "-"])
+        self.replace_restore(case, candidate)
+        return {"keptItems": len(kept), "restoredOriginal": True}
 
     # Tags a FLAC or an iTunes-tagged ALAC file carries, and what an M4A must hold for each (#593).
     ITUNES_FLAC_TAGS = [("TITLE", "iTunes fixture"), ("ARTIST", "Optimisarr acceptance"), ("ALBUMARTIST", "Fixture Album Artist"),
@@ -1476,6 +1529,10 @@ class Harness:
                 from .super_resolution import run
                 return run(self, local_encoders, variants, fixture_seconds,
                            *getattr(self, "super_resolution_paths", (None, None)))
+            if regression == "video-tags":
+                for extension in (".mp4", ".mov"):
+                    self.report.case(f"local-video-itunes-{extension[1:]}", lambda e=extension: self.video_itunes(e))
+                return self.report.exit_code
             if regression == "house-corpus":
                 require(corpus, "house-corpus regression requires --corpus")
                 manifest = json.loads(Path(corpus).read_text())
@@ -1720,6 +1777,8 @@ class Harness:
                     self.report.case(f"local-{encoder}-decode-retry-rejection",
                                      lambda e=encoder: self.hardware_decode_rejection(e, primary))
             self.report.case("local-mov-text-to-mkv", lambda: self.subtitle_mux("local-mov-text-to-mkv", primary))
+            for extension in (".mp4", ".mov"):
+                self.report.case(f"local-video-itunes-{extension[1:]}", lambda e=extension: self.video_itunes(e))
             self.report.case("local-vmaf-rejection", lambda: self.video("local-vmaf-rejection", primary, reject=True))
             self.report.case("queued-cancellation", lambda: self.cancel(primary))
             self.report.case("running-cancellation", self.cancel_running)

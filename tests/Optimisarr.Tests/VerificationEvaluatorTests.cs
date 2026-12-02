@@ -1,5 +1,5 @@
-using Optimisarr.Core.Library;
 using Optimisarr.Core.Domain;
+using Optimisarr.Core.Library;
 using Optimisarr.Core.Queue;
 using Optimisarr.Core.Verification;
 
@@ -504,6 +504,32 @@ public sealed class VerificationEvaluatorTests
         Assert.Equal(CheckOutcome.Passed, Outcome(report, "Embedded artwork"));
         Assert.True(report.Passed);
     }
+
+    // ffprobe reads FFmpeg's rewritten or QuickTime-key copy of an MP4's tags as readily as the
+    // source's own, so the copied tags are compared as boxes (#598).
+    [Fact]
+    public void A_video_whose_mp4_tags_were_copied_must_hold_the_sources_own()
+    {
+        var source = Mp4MovieTagReader.Read(new MusicTagBytes(Mp4TagFixtures.Video(Mp4TagFixtures.Box("udta",
+            Mp4TagFixtures.ItunesMeta(Mp4TagFixtures.Text("©nam", "Film"), Mp4TagFixtures.Text("ldes", "Long"))))));
+        var kept = Mp4MovieTagReader.Read(new MusicTagBytes(Mp4TagFixtures.Video(Mp4TagFixtures.Box("udta",
+            Mp4TagFixtures.ItunesMeta(Mp4TagFixtures.Text("©nam", "Film"), Mp4TagFixtures.Text("ldes", "Long"),
+                Mp4TagFixtures.Freeform("com.optimisarr", "optimisarr", "1.2.3"))))));
+        var rewritten = Mp4MovieTagReader.Read(new MusicTagBytes(Mp4TagFixtures.Video(Mp4TagFixtures.Box("udta",
+            Mp4TagFixtures.ItunesMeta(Mp4TagFixtures.Text("©nam", "Film"))))));
+
+        var passed = VerificationEvaluator.Evaluate(Healthy() with { MovieTags = new Mp4MovieTagEvidence(source, kept) }, VerificationPolicy.Default);
+        var failed = VerificationEvaluator.Evaluate(Healthy() with { MovieTags = new Mp4MovieTagEvidence(source, rewritten) }, VerificationPolicy.Default);
+
+        Assert.Equal(CheckOutcome.Passed, Outcome(passed, "Movie tags"));
+        Assert.Equal(CheckOutcome.Failed, Outcome(failed, "Movie tags"));
+        Assert.Equal("The file's tags lost ldes.", failed.Checks.Single(c => c.Name == "Movie tags").Detail);
+        Assert.False(failed.Passed);
+    }
+
+    [Fact]
+    public void A_video_whose_tags_were_not_copied_gets_no_movie_tag_check() =>
+        Assert.DoesNotContain(VerificationEvaluator.Evaluate(Healthy(), VerificationPolicy.Default).Checks, c => c.Name == "Movie tags");
 
     [Fact]
     public void A_video_without_cover_art_gets_no_artwork_check()

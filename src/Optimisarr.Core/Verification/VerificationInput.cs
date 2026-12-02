@@ -151,6 +151,9 @@ public sealed record VerificationInput(
     // natively. ffprobe reads QuickTime keys and iTunes atoms alike, while most music software reads
     // only iTunes atoms. Null for every other job.
     Mp4TagEvidence? Mp4Tags = null,
+    // An MP4-family video's tags and the source's, read natively, when the source's own were copied
+    // into it after the encode. Null for every other job.
+    Mp4MovieTagEvidence? MovieTags = null,
     // Whether the source is Dolby Vision, by its own probe or by the library's record of it, and the
     // configuration record each file carries. A copied video stream must keep the source's record.
     bool OriginalIsDolbyVision = false,

@@ -66,7 +66,10 @@ public sealed record OriginalSnapshot(
     Optimisarr.Core.Queue.AudioTrimOnlyPlan? AudioTrimOnly = null,
     // The library recorded the original as Dolby Vision, so a copied video stream must keep its
     // configuration even if a fresh probe of the original no longer shows one.
-    bool IsDolbyVision = false);
+    bool IsDolbyVision = false,
+    // The source's own tags and cover art were copied into the output on this server after the encode
+    // (#598), so verification reads both files' tags as boxes, and probes a worker's output itself.
+    bool SourceMp4TagsCopied = false);
 
 /// <summary>A completed verification: the report plus the measured output size.</summary>
 public sealed record VerificationOutcome(
@@ -168,7 +171,8 @@ public sealed class VerificationService(
             var timestampResult = (reference.Kind == MediaKind.Audio ? remoteEvidence?.CandidateAudio : remoteEvidence?.CandidateVideo) ?? (!inspectFullFile || reference.Kind != MediaKind.Video
                 ? TimestampCheckResult.NotMeasured
                 : await timestamps.CheckAsync(outputPath, cancellationToken));
-            var outputProbe = remoteEvidence is null
+            // A worker probed the file it delivered; this server has since changed its tags and cover art.
+            var outputProbe = remoteEvidence is null || original.SourceMp4TagsCopied
                 ? await probe.ProbeAsync(outputPath, cancellationToken)
                 : MediaProbeService.Parse(remoteEvidence.CandidateProbe!);
             var outputSize = TryGetSize(outputPath);
@@ -385,6 +389,15 @@ public sealed class VerificationService(
                         originalProbe.TagLanguage)
                 : null;
 
+            // ffprobe reads FFmpeg's rewritten copy of a video's tags as readily as the source's own.
+            var movieTagEvidence = original.SourceMp4TagsCopied && clip is null
+                ? musicTags is null
+                    ? new Mp4MovieTagEvidence(null, null)
+                    : new Mp4MovieTagEvidence(
+                        await musicTags.ReadMovieTagsAsync(original.Path, cancellationToken),
+                        await musicTags.ReadMovieTagsAsync(outputPath, cancellationToken))
+                : null;
+
             var input = new VerificationInput(
                 DecodeSucceeded: decodeResult.Healthy,
                 DecodeError: decodeResult.Error,
@@ -459,6 +472,7 @@ public sealed class VerificationService(
                 KeptAudio: keptAudioEvidence,
                 TagsKept: tagsKeptEvidence,
                 Mp4Tags: mp4TagEvidence,
+                MovieTags: movieTagEvidence,
                 RequirePixelShapeRetained: reference.PixelShapeMustMatch,
                 OriginalPixelAspect: originalProbe.PixelAspect,
                 OutputPixelAspect: outputProbe.PixelAspect,

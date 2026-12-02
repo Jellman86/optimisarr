@@ -652,6 +652,40 @@ public sealed class CandidateEvaluatorTests
         Assert.Contains("cover art", decision.Reason);
     }
 
+    [Theory]
+    [InlineData("Movies/Example.mp4", RuleProfile.ConservativeHevc)]
+    [InlineData("Movies/Example.mov", RuleProfile.CompatibilityH264)]
+    public void An_mp4_family_video_with_cover_art_is_re_encoded_into_mp4(string relativePath, RuleProfile profile)
+    {
+        // Its tags and cover art are copied in as the source's own boxes, and verified as those (#598).
+        var decision = CandidateEvaluator.Evaluate(
+            File(videoCodec: "mpeg4", container: "mov,mp4,m4a,3gp,3g2,mj2", relativePath: relativePath) with { AttachedPictureCount = 1 },
+            RuleProfileDefaults.For(profile));
+
+        Assert.True(decision.IsEligible, decision.Reason);
+    }
+
+    [Fact]
+    public void An_mp4_video_with_cover_art_is_not_re_encoded_into_matroska()
+    {
+        var decision = CandidateEvaluator.Evaluate(
+            File(videoCodec: "h264", container: "mov,mp4,m4a,3gp,3g2,mj2", relativePath: "Movies/Example.mp4") with { AttachedPictureCount = 1 },
+            RuleProfileDefaults.For(RuleProfile.ExperimentalAv1));
+
+        Assert.False(decision.IsEligible);
+        Assert.Contains("cover art", decision.Reason);
+    }
+
+    [Fact]
+    public void Track_cleanup_keeps_the_cover_art_of_an_mp4()
+    {
+        var rules = RuleProfileDefaults.For(RuleProfile.TrackCleanup) with { KeepSubtitleLanguages = new[] { "eng" } };
+        var media = File(container: "mov,mp4,m4a,3gp,3g2,mj2", relativePath: "Movies/Example.m4v")
+            with { SubtitleLanguages = new string?[] { "fra" }, AttachedPictureCount = 2 };
+
+        Assert.True(CandidateEvaluator.Evaluate(media, rules).IsEligible);
+    }
+
     [Fact]
     public void Track_cleanup_skips_a_video_with_embedded_cover_art()
     {

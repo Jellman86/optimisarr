@@ -74,23 +74,31 @@ public static class Mp4TagReader
 
     private static Mp4TagRead ReadBoxes(IMusicTagBytes file)
     {
+        var (moov, offset, isLast) = ReadMovieBox(file);
+        var (layout, items) = ReadMoov(moov);
+        return Mp4TagRead.Read(new Mp4Tags(layout, items, offset, isLast));
+    }
+
+    /// <summary>The file's one movie box, where it starts, and whether nothing follows it.</summary>
+    internal static (byte[] Moov, long Offset, bool IsLast) ReadMovieBox(IMusicTagBytes file)
+    {
         long? moovOffset = null;
         var moovLength = 0L;
         var position = 0L;
         for (var count = 0; position < file.Length; count++)
         {
-            if (count == MaximumTopLevelBoxes) return Mp4TagRead.Unreadable("too many boxes");
+            if (count == MaximumTopLevelBoxes) throw new Mp4BoxException("too many boxes");
             var header = file.Read(position, 16);
-            if (header.Length < 8) return Mp4TagRead.Unreadable("a box header cut short by the end of the file");
+            if (header.Length < 8) throw new Mp4BoxException("a box header cut short by the end of the file");
             var type = Encoding.Latin1.GetString(header, 4, 4);
-            if (count == 0 && type != "ftyp") return Mp4TagRead.Unreadable("it does not start as an MP4 file");
+            if (count == 0 && type != "ftyp") throw new Mp4BoxException("it does not start as an MP4 file");
             var size = (long)BinaryPrimitives.ReadUInt32BigEndian(header);
             var headerLength = 8;
             if (size == 1)
             {
-                if (header.Length < 16) return Mp4TagRead.Unreadable("a box header cut short by the end of the file");
+                if (header.Length < 16) throw new Mp4BoxException("a box header cut short by the end of the file");
                 var large = BinaryPrimitives.ReadUInt64BigEndian(header.AsSpan(8));
-                if (large > long.MaxValue) return Mp4TagRead.Unreadable("a box too large to read");
+                if (large > long.MaxValue) throw new Mp4BoxException("a box too large to read");
                 size = (long)large;
                 headerLength = 16;
             }
@@ -98,23 +106,22 @@ public static class Mp4TagReader
             {
                 size = file.Length - position;
             }
-            if (size < headerLength) return Mp4TagRead.Unreadable($"a {Printable(type)} box with an invalid size");
-            if (size > file.Length - position) return Mp4TagRead.Unreadable($"a {Printable(type)} box cut short by the end of the file");
+            if (size < headerLength) throw new Mp4BoxException($"a {Printable(type)} box with an invalid size");
+            if (size > file.Length - position) throw new Mp4BoxException($"a {Printable(type)} box cut short by the end of the file");
             if (type == "moov")
             {
-                if (moovOffset is not null) return Mp4TagRead.Unreadable("more than one movie box");
+                if (moovOffset is not null) throw new Mp4BoxException("more than one movie box");
                 moovOffset = position;
                 moovLength = size;
             }
             position += size;
         }
 
-        if (moovOffset is not { } offset) return Mp4TagRead.Unreadable("no movie box");
-        if (moovLength > MusicTagReader.MaximumReadBytes) return Mp4TagRead.Unreadable("a movie box too large to read");
+        if (moovOffset is not { } offset) throw new Mp4BoxException("no movie box");
+        if (moovLength > MusicTagReader.MaximumReadBytes) throw new Mp4BoxException("a movie box too large to read");
         var moov = file.Read(offset, (int)moovLength);
-        if (moov.Length != moovLength) return Mp4TagRead.Unreadable("a movie box cut short by the end of the file");
-        var (layout, items) = ReadMoov(moov);
-        return Mp4TagRead.Read(new Mp4Tags(layout, items, offset, offset + moovLength == file.Length));
+        if (moov.Length != moovLength) throw new Mp4BoxException("a movie box cut short by the end of the file");
+        return (moov, offset, offset + moovLength == file.Length);
     }
 
     private static (Mp4TagLayout Layout, IReadOnlyList<Mp4TagItem> Items) ReadMoov(byte[] moov)
@@ -147,7 +154,7 @@ public static class Mp4TagReader
         return false;
     }
 
-    private static Mp4TagItem ReadItem(byte[] moov, Mp4Box item)
+    internal static Mp4TagItem ReadItem(byte[] moov, Mp4Box item)
     {
         var parts = Mp4Box.Children(moov, item.Body).ToList();
         var key = item.Type;

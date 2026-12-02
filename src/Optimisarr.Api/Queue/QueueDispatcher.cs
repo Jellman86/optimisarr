@@ -812,6 +812,8 @@ public sealed partial class QueueDispatcher(
             }
             await FileContentIdentity.RequireMatchAsync(candidatePath, deliveredLease.DeliveredSha256,
                 "The delivered candidate changed or became unavailable after upload.", cancellationToken);
+            // The worker's measurements stay bound to the bytes it delivered; only the movie box's tags change.
+            await CopyMovieTagsAsync(work.Value, candidatePath, cancellationToken);
             var disposition = await VerifyAndFinishAsync(
                 jobId, executionAttempt, candidatePath, work.Value, cancellationToken,
                 // A worker's hardware decode can corrupt frames as a local one can; the retry
@@ -1304,6 +1306,7 @@ public sealed partial class QueueDispatcher(
                         minCandidateBytes: minCandidateBytes);
                     if (run.ExitCode == 0)
                     {
+                        await PrepareOutputForVerificationAsync(jobId, retriedWork, cancellationToken);
                         await VerifyAndFinishAsync(jobId, executionAttempt, spec.OutputPath, retriedWork, cancellationToken);
                     }
                     else if (StoppedOnQsvTimestamps(preparedWork.VideoEncoder, run))
@@ -1475,12 +1478,14 @@ public sealed partial class QueueDispatcher(
 
     /// <summary>
     /// Finishes a successful encode's file before it is verified, so the file verified is the file
-    /// kept: an M4A's tags and marker (#593), and an image's metadata and marker.
+    /// kept: an M4A's tags and marker (#593), an MP4-family video's own tags and cover art (#598), and
+    /// an image's metadata and marker.
     /// </summary>
     internal async Task PrepareOutputForVerificationAsync(int jobId, JobWork work, CancellationToken cancellationToken)
     {
         if (FfmpegCommandBuilder.WritesTagsAfterEncode(work.Spec))
             await WriteMp4TagsAsync(jobId, work.Original.Path, work.Spec.OutputPath, cancellationToken);
+        await CopyMovieTagsAsync(work, work.Spec.OutputPath, cancellationToken);
 
         // Stamp the portable marker on an image *before* verification, so the file that is
         // verified and replaced is the final, marked file. ffmpeg drops -metadata for
@@ -1549,6 +1554,21 @@ public sealed partial class QueueDispatcher(
                 sourcePath, outputPath, source.FormatTags, output.FormatTags, source.TagLanguage, OptimisedMarkerValue, cancellationToken);
         if (problem is not null)
             logger.LogWarning("Job {JobId}: could not write the M4A's tags and marker: {Problem}", jobId, problem);
+    }
+
+    /// <summary>
+    /// Puts an MP4-family video's own tags and cover art into the MP4-family file written from it, here
+    /// or by a worker, in place of FFmpeg's (#598). Unlike an M4A's, FFmpeg wrote none worth keeping,
+    /// so without them the job stops here with the reason, rather than at verification.
+    /// </summary>
+    private async Task CopyMovieTagsAsync(JobWork work, string outputPath, CancellationToken cancellationToken)
+    {
+        if (!FfmpegCommandBuilder.CopiesSourceMp4TagsAfterEncode(work.Spec)) return;
+        await using var scope = scopeFactory.CreateAsyncScope();
+        var problem = await scope.ServiceProvider.GetRequiredService<MusicTagService>().CopyMovieTagsAsync(
+            work.Original.Path, outputPath, OptimisedMarkerValue, cancellationToken);
+        if (problem is not null)
+            throw new InvalidOperationException($"The original's tags and cover art could not be put into the new file: {problem}.");
     }
 
     /// <summary>
@@ -2333,6 +2353,7 @@ public sealed partial class QueueDispatcher(
             // would add a full decode pass without providing another safety signal.
             VideoReencoded: spec.VideoCodec is not null,
             IsDolbyVision: media.IsDolbyVision,
+            SourceMp4TagsCopied: FfmpegCommandBuilder.CopiesSourceMp4TagsAfterEncode(spec),
             // ffprobe describes a still's encoded picture as a video stream too. Freeze its
             // codec so a readable file under the requested suffix cannot bypass format checks.
             ExpectedVideoCodec: spec.Kind == MediaKind.Image ? spec.ImageEncoder switch

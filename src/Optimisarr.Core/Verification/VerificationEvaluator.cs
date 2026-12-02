@@ -15,6 +15,7 @@ public static class VerificationEvaluator
     public const string SourceVideoTimelineCheckName = "Source video timeline";
     public const string DolbyVisionKeptCheckName = "Dolby Vision kept";
     public const string EmbeddedArtworkCheckName = "Embedded artwork";
+    public const string MovieTagsCheckName = "Movie tags";
     // Half a percent covers the rounding between a planned rate (59.94 / 2) and ffprobe's rational
     // for the same cadence (30000/1001), while staying far under the factor of two a missed
     // decimation would show.
@@ -133,6 +134,15 @@ public static class VerificationEvaluator
             if (input.OriginalAttachedPictureCount > 0)
             {
                 checks.Add(VideoArtworkPreserved(input));
+            }
+
+            // ffprobe reads FFmpeg's rewritten copy of an MP4's tags as readily as the source's own,
+            // so tags copied in as the source's boxes are compared as boxes.
+            if (input.MovieTags is { } movieTags)
+            {
+                checks.Add(Mp4MovieTagCarryOver.Problem(movieTags.Source, movieTags.Output) is { } problem
+                    ? Fail(MovieTagsCheckName, problem)
+                    : Pass(MovieTagsCheckName, "The original's iTunes tags, cover art and QuickTime tags are in the output unchanged."));
             }
         }
 

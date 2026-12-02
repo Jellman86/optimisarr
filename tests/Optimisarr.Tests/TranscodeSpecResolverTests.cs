@@ -34,6 +34,31 @@ public sealed class TranscodeSpecResolverTests
         Assert.DoesNotContain("-c:s:1", args);
     }
 
+    [Theory]
+    [InlineData("film.mp4", null, true)]
+    [InlineData("film.m4v", "source", true)]
+    [InlineData("film.mov", null, true)]
+    [InlineData("film.mov", "mp4", true)]
+    [InlineData("film.mkv", "mp4", false)]
+    [InlineData("film.mp4", "mkv", false)]
+    [InlineData("film.avi", "source", false)]
+    public void Copies_the_source_tags_only_from_one_mp4_family_file_into_another(string relativePath, string? container, bool copies)
+    {
+        var spec = TranscodeSpecResolver.Resolve(Hevc with { TargetContainer = container }, "/data/" + relativePath, relativePath, "/work",
+            false, 23, "medium");
+
+        Assert.Equal(copies, spec.CopiesSourceMp4Tags);
+    }
+
+    [Fact]
+    public void A_source_whose_subtitles_force_matroska_does_not_copy_mp4_tags()
+    {
+        var spec = TranscodeSpecResolver.Resolve(Hevc, "/data/film.mp4", "film.mp4", "/work", false, 23, "medium", sourceHasImageSubtitles: true);
+
+        Assert.EndsWith(".mkv", spec.OutputPath);
+        Assert.False(spec.CopiesSourceMp4Tags);
+    }
+
     [Fact]
     public void Carries_the_source_channel_layout_into_an_opus_encode()
     {

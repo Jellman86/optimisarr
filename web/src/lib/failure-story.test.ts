@@ -30,6 +30,10 @@ test('a video that dropped its cover art reads as lost content', () => {
   assert.equal(primaryFailureCause([pass('Decode health'), fail('Embedded artwork')]), 'lost_content')
 })
 
+test('a video that lost or rewrote its tags reads as lost content', () => {
+  assert.equal(primaryFailureCause([pass('Decode health'), fail('Movie tags')]), 'lost_content')
+})
+
 test('a copy that dropped Dolby Vision reads as lost content', () => {
   assert.equal(primaryFailureCause([pass('Decode health'), fail('Dolby Vision kept')]), 'lost_content')
 })

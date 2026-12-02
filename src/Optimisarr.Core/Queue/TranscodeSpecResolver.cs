@@ -183,6 +183,8 @@ public static class TranscodeSpecResolver
             SourceAudioChannelLayout: sourceAudioChannelLayout,
             NormalizeOpusChannelLayout: rules.NormalizeOpusChannelLayout)
         {
+            // An MP4-family file's tags are boxes FFmpeg cannot copy exactly into another (#598).
+            CopiesSourceMp4Tags = IsMp4Container(Path.GetExtension(relativePath)) && IsMp4Container(container),
             SourceSubtitleCodecs = sourceSubtitleCodecs,
             // Counted in the frames the encode produces, so a capped encode keeps the same seconds.
             KeyframeIntervalFrames = rules.TargetVideoCodec is null

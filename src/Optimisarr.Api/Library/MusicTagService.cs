@@ -93,6 +93,61 @@ public class MusicTagService
         }
     }
 
+    /// <summary>An MP4-family video's tags, read natively; unreadable rather than an exception on any failure.</summary>
+    public virtual async Task<Mp4MovieTagRead> ReadMovieTagsAsync(string path, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await Task.Run(() =>
+            {
+                using var handle = File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+                return Mp4MovieTagReader.Read(new FileBytes(handle, cancellationToken));
+            }, cancellationToken);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            return Mp4MovieTagRead.Unreadable($"the file could not be read: {error.Message}");
+        }
+    }
+
+    /// <summary>
+    /// Puts an MP4-family video's own tags and cover art, and Optimisarr's marker, into the MP4-family
+    /// file FFmpeg has just written from it, in place of FFmpeg's tags (see <see cref="Mp4MovieTagCarryOver"/>).
+    /// Only the new file changes, and only its movie box. Null when done, or why not.
+    /// </summary>
+    public virtual async Task<string?> CopyMovieTagsAsync(string sourcePath, string outputPath, string marker, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await Task.Run(() =>
+            {
+                Mp4MovieTagRead sourceRead;
+                using (var sourceHandle = File.OpenHandle(sourcePath, FileMode.Open, FileAccess.Read, FileShare.Read))
+                    sourceRead = Mp4MovieTagReader.Read(new FileBytes(sourceHandle, cancellationToken));
+                if (sourceRead.Tags is not { } source) return $"the original's tags could not be read: {sourceRead.Problem}";
+
+                using var handle = File.OpenHandle(outputPath, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+                var file = new FileBytes(handle, cancellationToken);
+                var read = Mp4MovieTagReader.Read(file);
+                if (read.Tags is not { } output) return $"the new file's tags could not be read: {read.Problem}";
+                // The sample offsets in the movie box point before it, so it can change size in place only at the end.
+                if (!output.MoovIsLast) return "the new file's movie box is not at the end of the file";
+
+                var items = Mp4MovieTagCarryOver.Plan(output, source, marker);
+                var moov = file.Read(output.MoovOffset, (int)(file.Length - output.MoovOffset));
+                var rebuilt = Mp4MovieTagWriter.Rebuild(moov, source.KeptBoxes, items, out var problem);
+                if (rebuilt is null) return $"the new file's movie box could not be rebuilt: {problem}";
+                RandomAccess.Write(handle, rebuilt, output.MoovOffset);
+                RandomAccess.SetLength(handle, output.MoovOffset + rebuilt.Length);
+                return null;
+            }, cancellationToken);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            return $"the file could not be written: {error.Message}";
+        }
+    }
+
     private sealed class FileBytes(Microsoft.Win32.SafeHandles.SafeFileHandle handle, CancellationToken cancellationToken) : IMusicTagBytes
     {
         public long Length { get; } = RandomAccess.GetLength(handle);

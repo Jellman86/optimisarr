@@ -86,6 +86,12 @@ public sealed record TranscodeSpec(
     /// </summary>
     public AudioTrimOnlyPlan? AudioTrimOnly { get; init; }
 
+    /// <summary>
+    /// A video written from an MP4-family file into another, whose tags and cover art are the source's
+    /// own boxes copied in after the encode (see <see cref="Mp4MovieTagCarryOver"/>), not FFmpeg's.
+    /// </summary>
+    public bool CopiesSourceMp4Tags { get; init; }
+
     /// <summary>The ID3 tags a trim-only MP3's source has, which its output is written to match.</summary>
     public Id3Layout? TrimOnlyId3 { get; init; }
 
@@ -291,8 +297,9 @@ public static class FfmpegCommandBuilder
 
         // FFmpeg can write a music file's tags to MP4 either as iTunes atoms, without any tag it has no
         // atom for, or with use_metadata_tags as QuickTime keys most music software cannot read. An M4A
-        // gets the iTunes atoms here, and the marker and the other tags after the encode (#593).
-        if (!string.IsNullOrWhiteSpace(optimisedMarker) && !WritesTagsAfterEncode(spec))
+        // gets the iTunes atoms here, and the marker and the other tags after the encode (#593). An
+        // MP4-family video from an MP4-family source gets its source's own tags after the encode (#598).
+        if (!string.IsNullOrWhiteSpace(optimisedMarker) && !WritesTagsAfterEncode(spec) && !CopiesSourceMp4TagsAfterEncode(spec))
         {
             args.Add("-metadata");
             args.Add($"{OptimisationMarker.MetadataKey}={optimisedMarker}");
@@ -363,11 +370,14 @@ public static class FfmpegCommandBuilder
             args.Add("-0:d");
         }
 
-        if (!spec.VideoOnly && encoder == "av1_nvenc")
+        if (!spec.VideoOnly && (encoder == "av1_nvenc" || CopiesSourceMp4TagsAfterEncode(spec)))
         {
             // Attached pictures are additional video streams. Copying one beside an AV1 NVENC
             // encode has produced an output whose primary AV1 stream libdav1d cannot parse.
             // Keep the real video and other mapped tracks, but drop only disposition-marked art.
+            // Cover art whose tags are copied after the encode goes in with them, unchanged; mapped,
+            // it is the first video stream of a file tagged with its user data before its tracks,
+            // and the encoder is handed the picture instead of the film.
             args.Add("-map");
             args.Add("-0:v:disp:attached_pic");
         }
@@ -904,6 +914,14 @@ public static class FfmpegCommandBuilder
     /// written into its tag list after the encode (see <see cref="Mp4TagCarryOver"/>).
     /// </summary>
     public static bool WritesTagsAfterEncode(TranscodeSpec spec) => spec.Kind == MediaKind.Audio && IsMp4Family(spec.OutputPath);
+
+    /// <summary>
+    /// A video whose source's own tags and cover art are written into it after the encode, on this
+    /// server, in place of the tags FFmpeg would write (see <see cref="TranscodeSpec.CopiesSourceMp4Tags"/>).
+    /// A picture-only comparison carries no tags.
+    /// </summary>
+    public static bool CopiesSourceMp4TagsAfterEncode(TranscodeSpec spec) =>
+        spec.CopiesSourceMp4Tags && !spec.VideoOnly && spec.Kind is not (MediaKind.Audio or MediaKind.Image) && IsMp4Family(spec.OutputPath);
 
     // The hardware family is inferred from the resolved encoder name, so quality and device
     // arguments stay correct whatever codec was selected (e.g. h264_vaapi vs hevc_vaapi).

@@ -610,6 +610,24 @@ ignoring edit lists would endanger other streams' valid priming and offsets. Con
 preserves the copied samples instead. This is a planning safeguard for the evidenced Matroska
 copy path, not a new general PCM-equality production gate or a certification of every ALAC container.
 
+## Video tags and cover art
+
+Use `--regression video-tags` to check that an iTunes-tagged MP4 and MOV keep their tags and cover
+art through an HEVC re-encode with the library keeping each file's container, which writes both
+into MP4 (#598). The fixture carries a title, date,
+short and long descriptions, show, season and episode numbers, media kind, HD flag, a freeform
+rating item and a JPEG cover, written by the harness's own box writer. The case requires passing
+**Movie tags** and **Embedded artwork** checks, reads the candidate's atoms with the harness's box
+reader, and requires every source item byte for byte apart from `©too`, one cover picture, and the
+marker, which ffprobe must read too. It then decodes the whole candidate, replaces, and rolls back.
+The smoke tier runs the same two cases. The MOV fixture is written by FFmpeg's MP4 muxer under a
+`.mov` name, because its MOV muxer writes no iTunes list to fill.
+
+```sh
+python3 scripts/media_acceptance.py --image optimisarr:acceptance \
+  --root /tmp/optimisarr-video-tags-run --regression video-tags
+```
+
 ## Focused standalone audio matrix
 
 Use `--regression audio` on a fresh isolated instance. It tests local AAC, Opus,

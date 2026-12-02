@@ -287,13 +287,14 @@ public static class CandidateEvaluator
             return CandidateDecision.Skipped(VideoFieldOrder.RefusalFor(media.FieldOrder!));
         }
 
-        // The shipped FFmpeg leaves an MP4's cover art out of a re-encode and copies a Matroska cover
-        // in as an ordinary video track, so the artwork check would refuse every such result (#598).
-        // Skip before encoding, as the Opus rule does, rather than spend an encode and count a failure.
-        if (rules.TargetVideoCodec is not null && media.AttachedPictureCount > 0)
+        // The shipped FFmpeg copies a Matroska cover in as an ordinary video track, and cannot write an
+        // MP4's cover art into a file of another kind, so the artwork check would refuse every such
+        // result (#598). Skip before encoding, as the Opus rule does, rather than spend an encode and
+        // count a failure. From one MP4-family file into another, the source's own boxes are copied.
+        if (rules.TargetVideoCodec is not null && media.AttachedPictureCount > 0 && !CopiesMp4CoverArt(media, rules))
         {
             return CandidateDecision.Skipped(
-                "Embedded cover art — a re-encode can't keep it yet, so the file is left untouched (#598)");
+                "Embedded cover art — only an MP4, M4V or MOV re-encoded into MP4 or MOV can keep it, so the file is left untouched (#598)");
         }
 
         if (media.SizeBytes < rules.MinFileSizeBytes)
@@ -341,11 +342,11 @@ public static class CandidateEvaluator
             var copyRefusal = media.IsDolbyVision && TranscodeSpecResolver.IsMp4Container(copyContainer)
                 ? CandidateDecision.Skipped(
                     "Dolby Vision — copying it into an MP4 file would drop its Dolby Vision information; left untouched")
-                // A copy drops an MP4's cover art or turns a Matroska cover into an ordinary video
-                // track, and the artwork check would refuse the rewrite (#598).
-                : media.AttachedPictureCount > 0
+                // A copy turns a Matroska cover into an ordinary video track, or loses an MP4's cover
+                // art in a file of another kind, and the artwork check would refuse the rewrite (#598).
+                : media.AttachedPictureCount > 0 && !CopiesMp4CoverArt(media, rules)
                     ? CandidateDecision.Skipped(
-                        "Embedded cover art — copying the file can't keep it yet, so the file is left untouched (#598)")
+                        "Embedded cover art — only an MP4, M4V or MOV copied into MP4 or MOV can keep it, so the file is left untouched (#598)")
                     : null;
 
             var audioRemovals = media.AudioLanguages is null
@@ -549,5 +550,16 @@ public static class CandidateEvaluator
         return bytes >= gigabyte
             ? $"{(bytes / (double)gigabyte).ToString("0.#", CultureInfo.InvariantCulture)} GB"
             : $"{(bytes / (double)megabyte).ToString("0.#", CultureInfo.InvariantCulture)} MB";
+    }
+
+    /// <summary>
+    /// From one MP4-family file into another, the source's cover art and tags are copied in as its
+    /// own boxes (see <see cref="Queue.Mp4MovieTagCarryOver"/>).
+    /// </summary>
+    private static bool CopiesMp4CoverArt(MediaProperties media, RuleSettings rules)
+    {
+        var source = Path.GetExtension(media.RelativePath);
+        return TranscodeSpecResolver.IsMp4Container(source)
+            && TranscodeSpecResolver.IsMp4Container(Queue.OutputContainer.For(rules.TargetContainer, media.RelativePath) ?? source);
     }
 }

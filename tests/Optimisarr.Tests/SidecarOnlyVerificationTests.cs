@@ -120,6 +120,25 @@ public sealed class SidecarOnlyVerificationTests : IDisposable
         Assert.True(outcome.Report.Passed, string.Join("; ", outcome.Report.Checks.Select(c => c.Detail)));
     }
 
+    // The server changed the delivered file's tags and cover art after the worker probed it (#598), so
+    // the worker's probe no longer describes it: this server probes the file and reads its tags itself.
+    [Fact]
+    public async Task A_worker_output_whose_tags_this_server_copied_is_probed_and_read_here()
+    {
+        Directory.CreateDirectory(_root);
+        var output = Path.Combine(_root, "candidate.mp4");
+        await File.WriteAllTextAsync(output, "candidate");
+        var original = new OriginalSnapshot(Path.Combine(_root, "unread-source.mp4"), 1000, 8, 0, 0, false, false,
+            ExpectedVideoCodec: "hevc", SourceMp4TagsCopied: true);
+
+        var outcome = await Service().VerifyAsync(original, output, VerificationPolicy.Default,
+            CancellationToken.None, remoteEvidence: Evidence());
+
+        Assert.False(outcome.Report.Passed);
+        Assert.Contains(outcome.Report.Checks, c => c.Name == "Output readable" && c.Outcome == CheckOutcome.Failed);
+        Assert.Contains(outcome.Report.Checks, c => c.Name == VerificationEvaluator.MovieTagsCheckName && c.Outcome == CheckOutcome.Failed);
+    }
+
     [Fact]
     public async Task Missing_remote_VMAF_is_a_hard_failure_instead_of_local_measurement()
     {

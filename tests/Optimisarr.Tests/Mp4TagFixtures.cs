@@ -51,4 +51,27 @@ internal static class Mp4TagFixtures
     public static byte[] M4a(params byte[][] items) => [.. Ftyp, .. Box("free"), .. Mdat, .. Moov(Box("udta", ItunesMeta(items)))];
 
     public static readonly byte[] Png = [0x89, (byte)'P', (byte)'N', (byte)'G', 1, 2, 3];
+
+    public static readonly byte[] Jpeg = [0xFF, 0xD8, 0xFF, 0xE0, 4, 5, 6];
+
+    /// <summary>A QuickTime user-data text atom, such as <c>©nam</c> directly in <c>udta</c>: length, language, text.</summary>
+    public static byte[] QuickTimeText(string atom, string value)
+    {
+        var text = Encoding.UTF8.GetBytes(value);
+        return Box(atom, [(byte)(text.Length >> 8), (byte)text.Length, 0x55, 0xC4], text);
+    }
+
+    /// <summary>Keys as an Apple camera writes them: directly in the movie box, in a meta box without version and flags.</summary>
+    public static byte[] AppleKeysMeta(params (string Key, int Type, byte[] Value)[] tags) =>
+        Box("meta", Handler("mdta"),
+            FullBox("keys", [[0, 0, 0, (byte)tags.Length], .. tags.Select(tag => Box("mdta", Encoding.UTF8.GetBytes(tag.Key)))]),
+            Box("ilst", [.. tags.Select((tag, index) => Box(Encoding.Latin1.GetString([0, 0, 0, (byte)(index + 1)]), DataBox(tag.Type, tag.Value)))]));
+
+    /// <summary>A Nero chapter list, which FFmpeg writes into <c>udta</c> for a file with chapters.</summary>
+    public static readonly byte[] Chapters = FullBox("chpl", [0, 0, 0, 0, 1], new byte[8], [5], "Start"u8.ToArray());
+
+    public static readonly byte[] VideoFtyp = Box("ftyp", "isom"u8.ToArray(), [0, 0, 2, 0], "isomiso2avc1mp41"u8.ToArray());
+
+    /// <summary>A video as FFmpeg writes it without faststart: the samples, then the movie box with these children after the track.</summary>
+    public static byte[] Video(params byte[][] moovChildren) => [.. VideoFtyp, .. Box("free"), .. Mdat, .. Moov(moovChildren)];
 }
