@@ -89,6 +89,16 @@ public sealed class Mp4MovieTagTests
     }
 
     [Fact]
+    public void Only_pictures_ffmpeg_shows_as_cover_art_are_counted()
+    {
+        // FFmpeg exposes JPEG, PNG and BMP covers only; counting another would hide a chapter picture.
+        var tags = Tags(Video(Box("udta", ItunesMeta(Box("covr", DataBox(13, Jpeg), DataBox(0, Png), DataBox(27, Jpeg)))),
+            AppleKeysMeta(("com.apple.quicktime.artwork", 1, Jpeg))));
+
+        Assert.Equal(2, tags.Pictures);
+    }
+
+    [Fact]
     public void Cover_art_written_before_the_tracks_is_noticed()
     {
         // FFmpeg then makes the cover the first video stream, which every 0:v:0 and [1:v] would read.

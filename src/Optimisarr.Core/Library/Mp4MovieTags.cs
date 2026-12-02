@@ -89,7 +89,13 @@ public static class Mp4MovieTagReader
         }
     }
 
-    private static int CoverCount(List<Mp4TagItem> items) => items.Where(item => item.Key == "covr").Sum(item => item.Values.Count);
+    // FFmpeg shows only JPEG (13), PNG (14) and BMP (27) covers as attached pictures and skips the rest,
+    // so counting another type could hide a chapter picture that the probe does count.
+    private static bool IsShownPicture(uint dataType) => dataType is 13 or 14 or 27;
+
+    private static int CoverCount(List<Mp4TagItem> items) => items.Where(item => item.Key == "covr")
+        .Sum(item => item.Values.Count(value => uint.TryParse(value.AsSpan(0, value.IndexOf(':')),
+            System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var type) && IsShownPicture(type)));
 
     /// <summary>Reads one meta box: QuickTime keys are kept whole, iTunes items are read. Returns the iTunes lists it held.</summary>
     private static int ReadMeta(byte[] moov, Mp4Box meta, string parent, List<Mp4TagItem> items, List<Mp4TagBox> kept, ref int pictures)
@@ -133,7 +139,9 @@ public static class Mp4MovieTagReader
             {
                 var index = BinaryPrimitives.ReadUInt32BigEndian(moov.AsSpan(item.Start + 4));
                 if (index == 0 || index > names.Count) throw new Mp4BoxException("a QuickTime key item without its key");
-                if (names[(int)index - 1] == AppleArtworkKey) pictures += Mp4Box.Children(moov, item.Body).Count(box => box.Type == "data");
+                if (names[(int)index - 1] == AppleArtworkKey)
+                    pictures += Mp4Box.Children(moov, item.Body).Count(box => box.Type == "data" && moov.AsSpan(box.Body).Length >= 4
+                        && IsShownPicture(BinaryPrimitives.ReadUInt32BigEndian(moov.AsSpan(box.Body)) & 0xFFFFFF));
             }
         }
         return pictures;
