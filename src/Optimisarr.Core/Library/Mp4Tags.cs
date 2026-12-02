@@ -308,6 +308,8 @@ internal readonly record struct Mp4Box(string Type, int Start, int Length, Range
         var boxes = new List<Mp4Box>();
         while (position < end)
         {
+            // QuickTime may end a list of boxes with a zero terminator, which FFmpeg skips too.
+            if (end - position < 8 && bytes.AsSpan(position, end - position).IndexOfAnyExcept((byte)0) < 0) break;
             if (end - position < 8) throw new Mp4BoxException("a box cut short inside the movie box");
             var size = (long)BinaryPrimitives.ReadUInt32BigEndian(bytes.AsSpan(position));
             var type = Encoding.Latin1.GetString(bytes, position + 4, 4);

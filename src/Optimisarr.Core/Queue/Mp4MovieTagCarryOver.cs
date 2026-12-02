@@ -24,6 +24,24 @@ public static class Mp4MovieTagCarryOver
     ];
 
     /// <summary>
+    /// Why the source's tags cannot be copied into a new file, or null: tags that cannot be read
+    /// exactly, pictures ffprobe marks as cover art that are not in the tags (such as a chapter
+    /// track of pictures, which an encode leaves out), or cover art stored ahead of the video, which
+    /// FFmpeg reads as the first video stream. Decided before any work, so the job never starts.
+    /// </summary>
+    /// <param name="probedPictures">The pictures ffprobe marks as cover art.</param>
+    public static string? Refusal(Mp4MovieTagRead source, int probedPictures)
+    {
+        if (source.Tags is not { } tags)
+            return $"its tags can't be read exactly ({(source.Problem is { Length: > 300 } problem ? problem[..300] + "…" : source.Problem)})";
+        if (probedPictures > tags.Pictures)
+            return $"it has {probedPictures} pictures marked as cover art but only {tags.Pictures} in its tags, such as chapter pictures, and only those can be kept";
+        if (tags.PicturesBeforeTracks)
+            return "its cover art is stored ahead of its video, so the checks would compare the picture instead of the film";
+        return null;
+    }
+
+    /// <summary>
     /// Why the output does not hold the source's tags, or null: the source's items apart from those
     /// written again, unchanged and with none gained, and the source's QuickTime boxes byte for byte.
     /// </summary>
@@ -52,7 +70,7 @@ public static class Mp4MovieTagCarryOver
             string.Join(", ", keys.Take(8).Select(key => key.Length > 40 ? key[..40] + "…" : key)) + (keys.Count > 8 ? $" and {keys.Count - 8} more" : "");
     }
 
-    private static string Name(Mp4TagBox box) => box.Type == "meta" ? $"QuickTime keys in {box.Parent}" : box.Type;
+    private static string Name(Mp4TagBox box) => box.Type == "meta" ? $"QuickTime keys in {box.Parent}" : Mp4TagReader.Printable(box.Type);
 
     private static bool Same<T>(IEnumerable<T> source, IEnumerable<T> output)
     {

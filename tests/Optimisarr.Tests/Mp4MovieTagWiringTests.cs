@@ -128,4 +128,20 @@ public sealed class Mp4MovieTagWiringTests(AdminTokenAuthEndpointTests.TokenedAp
 
         Assert.Contains("the original's tags could not be read: x", error.Message);
     }
+
+    // Decided once the container is final and the tags have been read, before any work (#598 review).
+    [Fact]
+    public void Cover_art_that_would_not_come_through_stops_the_job_before_any_work()
+    {
+        var copied = Spec(copies: true);
+        var matroska = copied with { OutputPath = "/work/7/Film.mkv" };
+
+        Assert.Null(QueueDispatcher.CoverArtRefusal(copied, sourcePictures: 1, mp4TagRefusal: null));
+        Assert.Null(QueueDispatcher.CoverArtRefusal(Spec(copies: false), sourcePictures: 0, mp4TagRefusal: "x"));
+        Assert.Equal("Embedded cover art — its tags can't be read exactly (x), so the file is left untouched (#598)",
+            QueueDispatcher.CoverArtRefusal(Spec(copies: false), sourcePictures: 1, mp4TagRefusal: "its tags can't be read exactly (x)"));
+        // A subtitle timeline or copied audio moved the output into Matroska after the tags were read.
+        Assert.Equal("Embedded cover art — only an MP4, M4V or MOV written into MP4 or MOV can keep it, so the file is left untouched (#598)",
+            QueueDispatcher.CoverArtRefusal(matroska, sourcePictures: 1, mp4TagRefusal: null));
+    }
 }

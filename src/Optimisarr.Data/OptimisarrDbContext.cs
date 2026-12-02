@@ -280,6 +280,7 @@ public sealed class OptimisarrDbContext(DbContextOptions<OptimisarrDbContext> op
             entity.Property(file => file.AudioTrackBytes).HasMaxLength(Optimisarr.Core.Queue.TrackSizes.MaxStoredLength);
             entity.Property(file => file.SubtitleTrackBytes).HasMaxLength(Optimisarr.Core.Queue.TrackSizes.MaxStoredLength);
             entity.Property(file => file.TrimOnlyTagRefusal).HasMaxLength(512);
+            entity.Property(file => file.Mp4TagRefusal).HasMaxLength(512);
 
             // Removing a library removes its inventory; orphan media files make no sense.
             entity.HasOne(file => file.Library)

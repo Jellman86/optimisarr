@@ -5,8 +5,9 @@ namespace Optimisarr.Core.Library;
 
 /// <summary>
 /// A tag box copied into another file as it is: a QuickTime key list (a <c>meta</c> box with an
-/// <c>mdta</c> handler, as Apple cameras write) or a QuickTime text atom such as <c>©xyz</c> in
-/// <c>udta</c>. Two are the same when they sit in the same box and hold the same bytes.
+/// <c>mdta</c> handler, as Apple cameras write), or any other user data, such as a QuickTime text
+/// atom (<c>©xyz</c>), a Windows <c>Xtra</c> box, 3GPP tags or a camera's own boxes. Two are the
+/// same when they sit in the same box and hold the same bytes.
 /// </summary>
 /// <param name="Parent">Where the box sits: <c>moov</c> or <c>moov/udta</c>.</param>
 public sealed record Mp4TagBox(string Parent, string Type, string Sha256, ReadOnlyMemory<byte> Bytes)
@@ -18,12 +19,18 @@ public sealed record Mp4TagBox(string Parent, string Type, string Sha256, ReadOn
 }
 
 /// <summary>
-/// The tags of an MP4-family video's movie box: its iTunes items, and the QuickTime boxes kept whole.
-/// The encoder's own QuickTime name (<c>©swr</c>), chapters and any other user data are not tags.
+/// The tags of an MP4-family video's movie box: its iTunes items, and the boxes kept whole. The
+/// encoder's own QuickTime name (<c>©swr</c>), chapters, padding and hint-track details are not tags.
 /// </summary>
 /// <param name="Items">The iTunes items in file order.</param>
-/// <param name="KeptBoxes">The QuickTime key lists and text atoms, in file order.</param>
-public sealed record Mp4MovieTags(IReadOnlyList<Mp4TagItem> Items, IReadOnlyList<Mp4TagBox> KeptBoxes, long MoovOffset, bool MoovIsLast);
+/// <param name="KeptBoxes">The QuickTime key lists and other user data, in file order.</param>
+/// <param name="Pictures">The pictures the tags hold: each <c>covr</c> value and each Apple artwork key's.</param>
+/// <param name="PicturesBeforeTracks">
+/// Some of them come before the first track, so FFmpeg reads them as the first video streams.
+/// </param>
+public sealed record Mp4MovieTags(
+    IReadOnlyList<Mp4TagItem> Items, IReadOnlyList<Mp4TagBox> KeptBoxes, long MoovOffset, bool MoovIsLast,
+    int Pictures = 0, bool PicturesBeforeTracks = false);
 
 /// <summary>A video's tags, or why they cannot be read: unreadable tags cannot be proved kept.</summary>
 public sealed record Mp4MovieTagRead(Mp4MovieTags? Tags, string? Problem)
@@ -41,6 +48,11 @@ public static class Mp4MovieTagReader
     /// <summary>The encoder's QuickTime name, true only of the encode that wrote it.</summary>
     internal const string EncoderText = "©swr";
 
+    /// <summary>User data that is not a tag: written again for the new file, or describing only the old one.</summary>
+    private static readonly HashSet<string> NotTags = new(StringComparer.Ordinal) { "chpl", EncoderText, "free", "skip", "hnti", "hinf" };
+
+    internal const string AppleArtworkKey = "com.apple.quicktime.artwork";
+
     public static Mp4MovieTagRead Read(IMusicTagBytes file)
     {
         try
@@ -49,18 +61,26 @@ public static class Mp4MovieTagReader
             var items = new List<Mp4TagItem>();
             var kept = new List<Mp4TagBox>();
             var lists = 0;
+            var pictures = 0;
+            var picturesBeforeTracks = false;
+            var seenTrack = false;
             foreach (var child in Mp4Box.Children(moov, Mp4Box.Whole(moov, "moov")))
             {
-                if (child.Type == "meta") lists += ReadMeta(moov, child, MovieParent, items, kept);
-                if (child.Type != "udta") continue;
-                foreach (var data in Mp4Box.Children(moov, child.Body))
+                var before = pictures + CoverCount(items);
+                seenTrack |= child.Type == "trak";
+                if (child.Type == "meta") lists += ReadMeta(moov, child, MovieParent, items, kept, ref pictures);
+                if (child.Type == "udta")
                 {
-                    if (data.Type == "meta") lists += ReadMeta(moov, data, UserDataParent, items, kept);
-                    else if (IsQuickTimeText(data.Type) && data.Type != EncoderText) kept.Add(Whole(moov, data, UserDataParent));
+                    foreach (var data in Mp4Box.Children(moov, child.Body))
+                    {
+                        if (data.Type == "meta") lists += ReadMeta(moov, data, UserDataParent, items, kept, ref pictures);
+                        else if (!NotTags.Contains(data.Type)) kept.Add(Whole(moov, data, UserDataParent));
+                    }
                 }
+                picturesBeforeTracks |= !seenTrack && pictures + CoverCount(items) > before;
             }
             if (lists > 1) throw new Mp4BoxException("more than one iTunes tag list");
-            return Mp4MovieTagRead.Read(new Mp4MovieTags(items, kept, offset, isLast));
+            return Mp4MovieTagRead.Read(new Mp4MovieTags(items, kept, offset, isLast, pictures + CoverCount(items), picturesBeforeTracks));
         }
         // As for music tags: whatever goes wrong inside a box, the caller sees unreadable tags.
         catch (Exception error) when (error is not OperationCanceledException)
@@ -69,16 +89,16 @@ public static class Mp4MovieTagReader
         }
     }
 
-    /// <summary>QuickTime's user-data text atoms are the ones named with a leading ©.</summary>
-    internal static bool IsQuickTimeText(string type) => type.Length == 4 && type[0] == '©';
+    private static int CoverCount(List<Mp4TagItem> items) => items.Where(item => item.Key == "covr").Sum(item => item.Values.Count);
 
     /// <summary>Reads one meta box: QuickTime keys are kept whole, iTunes items are read. Returns the iTunes lists it held.</summary>
-    private static int ReadMeta(byte[] moov, Mp4Box meta, string parent, List<Mp4TagItem> items, List<Mp4TagBox> kept)
+    private static int ReadMeta(byte[] moov, Mp4Box meta, string parent, List<Mp4TagItem> items, List<Mp4TagBox> kept, ref int pictures)
     {
         var children = Mp4Box.Children(moov, Mp4Box.MetaChildren(moov, meta)).ToList();
         var handler = children.Where(box => box.Type == "hdlr").Select(box => Mp4Box.Handler(moov, box)).ToList();
         if (handler is ["mdta"])
         {
+            pictures += AppleArtwork(moov, children);
             kept.Add(Whole(moov, meta, parent));
             return 0;
         }
@@ -88,6 +108,35 @@ public static class Mp4MovieTagReader
         foreach (var list in lists)
             items.AddRange(Mp4Box.Children(moov, list.Body).Select(item => Mp4TagReader.ReadItem(moov, item)));
         return lists.Count;
+    }
+
+    /// <summary>How many pictures a QuickTime key list holds under Apple's artwork key, which FFmpeg reads as cover art.</summary>
+    private static int AppleArtwork(byte[] moov, List<Mp4Box> children)
+    {
+        if (children.Where(box => box.Type == "keys").ToList() is not [var keys]) throw new Mp4BoxException("a QuickTime key list without one key table");
+        var body = moov.AsSpan(keys.Body);
+        if (body.Length < 8) throw new Mp4BoxException("a QuickTime key table cut short");
+        var count = BinaryPrimitives.ReadUInt32BigEndian(body[4..]);
+        var names = new List<string>();
+        for (var position = 8; names.Count < count; )
+        {
+            if (body.Length - position < 8) throw new Mp4BoxException("a QuickTime key table cut short");
+            var size = (int)Math.Min(BinaryPrimitives.ReadUInt32BigEndian(body[position..]), int.MaxValue);
+            if (size < 8 || size > body.Length - position) throw new Mp4BoxException("a QuickTime key table cut short");
+            names.Add(Encoding.UTF8.GetString(body.Slice(position + 8, size - 8)));
+            position += size;
+        }
+        var pictures = 0;
+        foreach (var list in children.Where(box => box.Type == "ilst"))
+        {
+            foreach (var item in Mp4Box.Children(moov, list.Body))
+            {
+                var index = BinaryPrimitives.ReadUInt32BigEndian(moov.AsSpan(item.Start + 4));
+                if (index == 0 || index > names.Count) throw new Mp4BoxException("a QuickTime key item without its key");
+                if (names[(int)index - 1] == AppleArtworkKey) pictures += Mp4Box.Children(moov, item.Body).Count(box => box.Type == "data");
+            }
+        }
+        return pictures;
     }
 
     private static Mp4TagBox Whole(byte[] moov, Mp4Box box, string parent)

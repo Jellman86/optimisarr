@@ -50,6 +50,77 @@ public sealed class Mp4MovieTagTests
     }
 
     [Fact]
+    public void Quicktimes_zero_terminator_after_the_last_user_data_box_is_read()
+    {
+        // QuickTime may end udta with four zero bytes, and ffprobe reads such a file (#598 review).
+        var tags = Tags(Video(Box("udta", ItunesMeta(Text("©nam", "Film")), QuickTimeText("©xyz", "+51.5-000.1/"), [0, 0, 0, 0])));
+
+        Assert.Equal(["©nam"], tags.Items.Select(item => item.Key));
+        Assert.Equal(["©xyz"], tags.KeptBoxes.Select(box => box.Type));
+    }
+
+    [Fact]
+    public void Trailing_bytes_that_are_not_zero_are_still_a_box_cut_short()
+    {
+        var read = Mp4MovieTagReader.Read(new MusicTagBytes(Video(Box("udta", ItunesMeta(Text("©nam", "Film")), [0, 0, 0, 1]))));
+
+        Assert.Null(read.Tags);
+    }
+
+    [Fact]
+    public void Other_user_data_is_kept_whole_but_chapters_padding_and_the_encoder_name_are_not()
+    {
+        byte[] xtra = Box("Xtra", [0, 0, 0, 1, 2, 3]), title = FullBox("titl", [0x15, 0xC7], "Film"u8.ToArray()), gopro = Box("FIRM", "HD9.01"u8.ToArray());
+
+        var tags = Tags(Video(Box("udta", xtra, Chapters, title, Box("free", [0, 0]), QuickTimeText("©swr", "Old"), gopro)));
+
+        Assert.Equal(["Xtra", "titl", "FIRM"], tags.KeptBoxes.Select(box => box.Type));
+        Assert.Equal(xtra, tags.KeptBoxes[0].Bytes.ToArray());
+    }
+
+    [Fact]
+    public void The_pictures_are_the_cover_items_and_apple_artwork()
+    {
+        var tags = Tags(Video(Box("udta", ItunesMeta(Box("covr", DataBox(13, Jpeg), DataBox(14, Png)))),
+            AppleKeysMeta(("com.apple.quicktime.make", 1, "Apple"u8.ToArray()), ("com.apple.quicktime.artwork", 13, Jpeg))));
+
+        Assert.Equal(3, tags.Pictures);
+        Assert.False(tags.PicturesBeforeTracks);
+    }
+
+    [Fact]
+    public void Cover_art_written_before_the_tracks_is_noticed()
+    {
+        // FFmpeg then makes the cover the first video stream, which every 0:v:0 and [1:v] would read.
+        var file = (byte[])[.. VideoFtyp, .. Mdat, .. Box("moov", Box("mvhd", new byte[100]),
+            Box("udta", ItunesMeta(Box("covr", DataBox(13, Jpeg)))), Track)];
+
+        Assert.True(Tags(file).PicturesBeforeTracks);
+        Assert.False(Tags(Video(Box("udta", ItunesMeta(Text("©nam", "Film"))))).PicturesBeforeTracks);
+    }
+
+    [Fact]
+    public void Tags_that_can_be_copied_have_no_refusal()
+    {
+        Assert.Null(Mp4MovieTagCarryOver.Refusal(Read(Source()), probedPictures: 2));
+        Assert.Null(Mp4MovieTagCarryOver.Refusal(Read(Video()), probedPictures: 0));
+    }
+
+    [Fact]
+    public void Tags_that_cannot_be_copied_say_why()
+    {
+        Assert.Equal("its tags can't be read exactly (a meta box with a ID32 handler)",
+            Mp4MovieTagCarryOver.Refusal(Read(Video(FullBox("meta", Handler("ID32")))), probedPictures: 0));
+        // A chapter track of pictures is marked as cover art too, and it is not in the tags.
+        Assert.Equal("it has 3 pictures marked as cover art but only 2 in its tags, such as chapter pictures, and only those can be kept",
+            Mp4MovieTagCarryOver.Refusal(Read(Source()), probedPictures: 3));
+        var first = (byte[])[.. VideoFtyp, .. Mdat, .. Box("moov", Box("mvhd", new byte[100]),
+            Box("udta", ItunesMeta(Box("covr", DataBox(13, Jpeg)))), Track)];
+        Assert.Equal("its cover art is stored ahead of its video, so the checks would compare the picture instead of the film",
+            Mp4MovieTagCarryOver.Refusal(Read(first), probedPictures: 1));
+    }
+
+    [Fact]
     public void A_file_without_tags_has_none()
     {
         var tags = Tags(Video());
@@ -123,6 +194,17 @@ public sealed class Mp4MovieTagTests
         Assert.Equal(Tags(Source()).KeptBoxes, Tags(rebuilt).KeptBoxes);
         Assert.Equal(["©nam", "ldes", "tvsn", "stik", "covr", "----:com.apple.iTunes:iTunEXTC", "----:com.optimisarr:optimisarr"],
             Tags(rebuilt).Items.Select(item => item.Key));
+    }
+
+    [Fact]
+    public void Other_user_data_comes_through_byte_for_byte()
+    {
+        var source = Video(Box("udta", Box("Xtra", [0, 0, 0, 1, 2, 3]), FullBox("titl", [0x15, 0xC7], "Film"u8.ToArray())));
+
+        var rebuilt = Rebuild(Video(Box("udta", ItunesMeta(Text("©too", "Lavf61.7.103")))), source);
+
+        Assert.Contains(Box("Xtra", [0, 0, 0, 1, 2, 3]), Children(rebuilt, "udta"), ByteArrays);
+        Assert.Null(Mp4MovieTagCarryOver.Problem(Read(source), Read(rebuilt)));
     }
 
     [Fact]

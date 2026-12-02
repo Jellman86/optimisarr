@@ -1583,6 +1583,18 @@ public sealed partial class QueueDispatcher(
     }
 
     /// <summary>
+    /// Why a video's cover art would not come through the planned job, or null. It comes through only
+    /// as the source's own tags copied into an MP4-family file (#598).
+    /// </summary>
+    /// <param name="sourcePictures">The pictures ffprobe marks as cover art in the source.</param>
+    /// <param name="mp4TagRefusal">Why the source's tags cannot be copied, from reading them; see <see cref="Mp4MovieTagCarryOver.Refusal"/>.</param>
+    internal static string? CoverArtRefusal(TranscodeSpec spec, int sourcePictures, string? mp4TagRefusal) =>
+        sourcePictures == 0 || FfmpegCommandBuilder.CopiesSourceMp4TagsAfterEncode(spec) ? null
+        : mp4TagRefusal is not null && TranscodeSpecResolver.IsMp4Container(Path.GetExtension(spec.OutputPath))
+            ? $"Embedded cover art — {mp4TagRefusal}, so the file is left untouched (#598)"
+            : "Embedded cover art — only an MP4, M4V or MOV written into MP4 or MOV can keep it, so the file is left untouched (#598)";
+
+    /// <summary>
     /// Why a job's own spec keeps it on this server, or null. Each of these is measured against, or
     /// checked with, something only this server has: the reference it would be judged against, or
     /// a trim's measured window and the native comparison of the trimmed file with its source.
@@ -2149,6 +2161,24 @@ public sealed partial class QueueDispatcher(
             }
         }
 
+        // An MP4-family video's own tags are copied into its new file only when reading them now shows
+        // they can be, and the answer stays with the file so Candidates shows it until the file changes.
+        // Without that, FFmpeg writes the tags as it did before #598.
+        var sourcePictures = freshSourceProbe is { Success: true } ? freshSourceProbe.AttachedPictureCount : media.AttachedPictureCount;
+        string? mp4TagRefusal = null;
+        if (isVideoJob && TranscodeSpecResolver.IsMp4Container(Path.GetExtension(media.Path)))
+        {
+            var movieTags = await scope.ServiceProvider.GetRequiredService<MusicTagService>().ReadMovieTagsAsync(media.Path, cancellationToken);
+            mp4TagRefusal = Mp4MovieTagCarryOver.Refusal(movieTags, sourcePictures);
+            if (mp4TagRefusal != media.Mp4TagRefusal)
+                await db.MediaFiles.Where(file => file.Id == media.Id)
+                    .ExecuteUpdateAsync(set => set.SetProperty(file => file.Mp4TagRefusal, mp4TagRefusal), cancellationToken);
+            // FFmpeg reads cover art stored ahead of the video as the first video stream, which every
+            // comparison, picture-only encode and super-resolution pass would take for the film.
+            if (sourcePictures > 0 && movieTags.Tags is { PicturesBeforeTracks: true })
+                throw new JobNoLongerEligibleException($"Embedded cover art — {mp4TagRefusal}, so the file is left untouched (#598)");
+        }
+
         var spec = TranscodeSpecResolver.Resolve(
             rules,
             media.Path,
@@ -2179,7 +2209,8 @@ public sealed partial class QueueDispatcher(
             sourceAudioCodecs: freshSourceProbe?.Success == true ? freshSourceProbe.AudioCodecs : null,
             adaptiveImageQuality: !isDisposable && library?.AdaptiveImageQuality == true,
             sourceAudioChannelLayout: sourceAudioChannelLayout,
-            audioTrimOnly: audioTrimOnly);
+            audioTrimOnly: audioTrimOnly,
+            sourceMp4TagsCopyable: mp4TagRefusal is null);
         if (spec.VideoCodec is not null && rules.KeyframeIntervalSeconds is { } keyframeSeconds && spec.KeyframeIntervalFrames is null)
         {
             logger.LogInformation(
@@ -2278,6 +2309,12 @@ public sealed partial class QueueDispatcher(
                 logger.LogInformation("Job {JobId} uses Matroska to preserve kept subtitle cue timelines that MP4 cannot safely represent", job.Id);
             }
         }
+
+        // Cover art comes through only as the source's own tags copied into an MP4-family file (#598).
+        // The container is now final, and the tags have just been read, so a file whose cover would be
+        // lost stops here, before any work, rather than failing the artwork check after it.
+        if (isVideoJob && !isDisposable && CoverArtRefusal(spec, sourcePictures, mp4TagRefusal) is { } coverArt)
+            throw new JobNoLongerEligibleException(coverArt);
 
         // The inventory made the job eligible, but the mandatory fresh probe is authoritative.
         // If its current track set has nothing to remove, cancel cleanly instead of producing a

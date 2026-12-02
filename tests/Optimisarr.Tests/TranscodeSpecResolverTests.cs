@@ -51,6 +51,16 @@ public sealed class TranscodeSpecResolverTests
     }
 
     [Fact]
+    public void Tags_that_cannot_be_copied_are_left_to_ffmpeg_as_before()
+    {
+        var spec = TranscodeSpecResolver.Resolve(Hevc with { TargetContainer = null }, "/data/film.mp4", "film.mp4", "/work", false, 23, "medium",
+            sourceMp4TagsCopyable: false);
+
+        Assert.False(spec.CopiesSourceMp4Tags);
+        Assert.Equal("use_metadata_tags", FfmpegCommandBuilder.Build(spec, optimisedMarker: "1.2.3")[^2]);
+    }
+
+    [Fact]
     public void A_source_whose_subtitles_force_matroska_does_not_copy_mp4_tags()
     {
         var spec = TranscodeSpecResolver.Resolve(Hevc, "/data/film.mp4", "film.mp4", "/work", false, 23, "medium", sourceHasImageSubtitles: true);
