@@ -499,7 +499,7 @@ public static class FfmpegCommandBuilder
             args.Add(limited ? "h264_metadata=video_full_range_flag=0" : "h264_metadata=video_full_range_flag=1");
         }
 
-        AppendQualityArguments(args, family, spec.Crf);
+        AppendQualityArguments(args, encoder!, spec.Crf);
 
         // The dispatcher has already resolved the portable effort onto this exact encoder's
         // vocabulary. VAAPI and VideoToolbox have no cross-codec equivalent and receive no preset.
@@ -1013,10 +1013,7 @@ public static class FfmpegCommandBuilder
 
     // A single 0-51-ish quality knob per encoder family. Software x264/x265/SVT-AV1 take -crf;
     // the hardware encoders each name constant quality differently and reject -crf.
-    internal static void AppendQualityArguments(List<string> args, string encoder, int? crf) =>
-        AppendQualityArguments(args, FamilyOf(encoder), crf);
-
-    private static void AppendQualityArguments(List<string> args, EncoderFamily family, int? crf)
+    internal static void AppendQualityArguments(List<string> args, string encoder, int? crf)
     {
         if (crf is not { } quality)
         {
@@ -1024,7 +1021,7 @@ public static class FfmpegCommandBuilder
         }
 
         var q = quality.ToString();
-        switch (family)
+        switch (FamilyOf(encoder))
         {
             case EncoderFamily.Nvenc:
                 // Constant-quality VBR with no target bitrate cap.
@@ -1032,6 +1029,12 @@ public static class FfmpegCommandBuilder
                 break;
             case EncoderFamily.Qsv:
                 args.AddRange(["-global_quality", q]);
+                break;
+            case EncoderFamily.Vaapi when string.Equals(encoder, "av1_vaapi", StringComparison.OrdinalIgnoreCase):
+                // av1_vaapi has no -qp option, so FFmpeg would ignore it and encode at its own default
+                // whatever the library asked for (#605). It reads constant quality from
+                // -global_quality on AV1's 0-255 quantiser index instead.
+                args.AddRange(["-rc_mode", "CQP", "-global_quality", Av1QuantiserIndex(quality)]);
                 break;
             case EncoderFamily.Vaapi:
                 args.AddRange(["-rc_mode", "CQP", "-qp", q]);
@@ -1049,6 +1052,12 @@ public static class FfmpegCommandBuilder
                 break;
         }
     }
+
+    // Four index steps per quality step: SVT-AV1 maps its own 0-63 CRF onto the AV1 index the same
+    // way, and Intel VA-API output measured at 4x tracked SVT-AV1's size and VMAF at equal numbers.
+    // FFmpeg treats 0 as "unset" and falls back to its default, so the floor is 1.
+    private static string Av1QuantiserIndex(int quality) =>
+        Math.Clamp(quality * 4, 1, 255).ToString(System.Globalization.CultureInfo.InvariantCulture);
 
     private static string EncoderFor(string videoCodec) => videoCodec.Trim().ToLowerInvariant() switch
     {
