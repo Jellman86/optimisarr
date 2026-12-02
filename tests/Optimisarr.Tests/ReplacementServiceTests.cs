@@ -525,6 +525,90 @@ public sealed class ReplacementServiceTests : IDisposable
         Assert.Equal("NEW-SMALLER".Length, media.SizeBytes);
     }
 
+    // Across filesystems the slow copy happens while the original is still in place, so the
+    // library path is empty only for the instant of two renames (Plex and Sonarr never see it missing).
+
+    [Fact]
+    public async Task Across_filesystems_the_output_is_staged_beside_the_original_before_it_moves()
+    {
+        var (originalPath, outputPath) = WriteFiles("Staged.mkv", "Staged.mkv", "ORIGINAL", "NEW");
+        var jobId = await SeedReadyJobAsync(originalPath, outputPath, verificationPassed: true);
+        var staged = ReplacementService.StagingPathFor(originalPath, jobId);
+        var moves = new List<(string From, string To)>();
+        string? stagedAtQuarantine = null;
+        await SetCrossFilesystemReplacementAsync(allowed: true);
+
+        var result = await ReplaceAsync(jobId, canMoveAtomically: (_, _) => false, moveFile: (from, to) =>
+        {
+            if (moves.Count == 0) stagedAtQuarantine = File.Exists(staged) ? File.ReadAllText(staged) : null;
+            moves.Add((from, to));
+            return FileMover.Move(from, to);
+        });
+
+        Assert.Equal(ReplacementResultKind.Success, result.Kind);
+        Assert.Equal("NEW", stagedAtQuarantine);
+        Assert.Equal(originalPath, moves[0].From);
+        Assert.Equal((staged, originalPath), moves[1]);
+        Assert.Equal("NEW", File.ReadAllText(originalPath));
+        Assert.False(File.Exists(staged));
+        Assert.False(File.Exists(outputPath));
+        Assert.True(result.Replacement!.CrossFilesystem);
+        Assert.StartsWith(".", Path.GetFileName(staged)); // hidden from Plex, Sonarr and the library scan
+    }
+
+    [Fact]
+    public async Task A_failure_before_the_swap_removes_the_staged_copy_and_keeps_the_output()
+    {
+        var (originalPath, outputPath) = WriteFiles("Busy.mkv", "Busy.mkv", "ORIGINAL", "NEW");
+        var jobId = await SeedReadyJobAsync(originalPath, outputPath, verificationPassed: true);
+        var staged = ReplacementService.StagingPathFor(originalPath, jobId);
+        await SetCrossFilesystemReplacementAsync(allowed: true);
+
+        var result = await ReplaceAsync(jobId, canMoveAtomically: (_, _) => false,
+            moveFile: (_, _) => throw new IOException("disk busy"));
+
+        Assert.Equal(ReplacementResultKind.Failed, result.Kind);
+        Assert.Equal("ORIGINAL", File.ReadAllText(originalPath));
+        Assert.Equal("NEW", File.ReadAllText(outputPath));
+        Assert.False(File.Exists(staged));
+    }
+
+    [Fact]
+    public async Task Without_a_filesystem_boundary_nothing_is_staged()
+    {
+        var (originalPath, outputPath) = WriteFiles("Same.mkv", "Same.mkv", "ORIGINAL", "NEW");
+        var jobId = await SeedReadyJobAsync(originalPath, outputPath, verificationPassed: true);
+        var moves = new List<(string From, string To)>();
+        await SetCrossFilesystemReplacementAsync(allowed: true);
+
+        var result = await ReplaceAsync(jobId, canMoveAtomically: (_, _) => true, moveFile: (from, to) =>
+        {
+            moves.Add((from, to));
+            return FileMover.Move(from, to);
+        });
+
+        Assert.Equal(ReplacementResultKind.Success, result.Kind);
+        Assert.Equal((outputPath, originalPath), moves[1]);
+    }
+
+    [Fact]
+    public async Task Recovery_discards_a_staged_copy_left_by_an_interrupted_replacement()
+    {
+        var (originalPath, outputPath) = WriteFiles("Movie.avi", "Movie.mkv", "ORIGINAL", "NEW");
+        var jobId = await SeedReadyJobAsync(originalPath, outputPath, verificationPassed: true);
+        var finalPath = Path.Combine(_dataDir, "Movie.mkv");
+        var staged = ReplacementService.StagingPathFor(finalPath, jobId);
+        File.WriteAllText(staged, "NE"); // the copy was cut short
+        await SeedPendingReplacementAsync(jobId, originalPath, finalPath, Path.Combine(_trashDir, "pending-job", "Movie.avi"));
+
+        await using var db = new OptimisarrDbContext(_options);
+        Assert.Equal(1, await NewService(db).RecoverPendingAsync(CancellationToken.None));
+
+        Assert.Equal("ORIGINAL", File.ReadAllText(originalPath));
+        Assert.Equal("NEW", File.ReadAllText(outputPath));
+        Assert.False(File.Exists(staged));
+    }
+
     [Fact]
     public async Task Replace_ready_replaces_every_verified_ready_job_and_skips_unverified_jobs()
     {

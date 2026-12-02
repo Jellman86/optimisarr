@@ -80,6 +80,24 @@ public static class FileMover
         };
     }
 
+    /// <summary>
+    /// A copy proved identical to its source, which stays in place. An unproved copy is removed.
+    /// </summary>
+    internal static void CopyVerified(string source, string destination)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
+        File.Copy(source, destination, overwrite: false);
+        try
+        {
+            VerifyCopiedContent(source, destination);
+        }
+        catch
+        {
+            TryDelete(destination);
+            throw;
+        }
+    }
+
     /// <summary>The source is deleted only after the copy is proved identical to it.</summary>
     internal static FileMoveResult CopyVerifyDelete(string source, string destination, Action<string, string>? verify = null)
     {

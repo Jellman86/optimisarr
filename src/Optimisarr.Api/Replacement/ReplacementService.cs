@@ -249,6 +249,26 @@ public sealed class ReplacementService
         }
     }
 
+    /// <summary>
+    /// Where a cross-filesystem replacement stages its verified output, beside the destination.
+    /// A dot keeps it hidden from Plex, Sonarr and Radarr, the extension from every library scan,
+    /// and the job id makes it ours alone, so a leftover can always be discarded.
+    /// </summary>
+    public static string StagingPathFor(string finalPath, int jobId) =>
+        Path.Combine(Path.GetDirectoryName(finalPath) ?? string.Empty, $".optimisarr-incoming-{jobId}.partial");
+
+    private void DiscardStagedOutput(string staged)
+    {
+        try
+        {
+            if (File.Exists(staged)) File.Delete(staged);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            _logger.LogWarning(ex, "Could not remove the staged replacement copy {Path}", staged);
+        }
+    }
+
     private async Task<ReplacementActionResult> RecordVerificationRefusalAsync(
         Job job, string checkName, string message, bool countFailure, CancellationToken token)
     {
@@ -509,6 +529,14 @@ public sealed class ReplacementService
             }
         }
 
+        // When the verified output cannot simply be renamed into the library, copy it there
+        // first while the original still sits at its path. The swap itself is then two renames, so
+        // Plex and Sonarr never see the title missing (Plex would otherwise drop and re-add it).
+        var stageOutput = settings.ReplacementAllowCrossFilesystem
+            && !_canMoveAtomically(
+                Path.GetDirectoryName(job.WorkOutputPath) ?? string.Empty,
+                Path.GetDirectoryName(plan.FinalPath) ?? string.Empty);
+
         if (!LibraryPathSafety.IsSafeFile(media.Path, media.Library?.Path))
             return ReplacementActionResult.Deferred(LibraryPathSafety.Refusal);
 
@@ -587,15 +615,30 @@ public sealed class ReplacementService
         await intent.CommitAsync(cancellationToken);
 
         DiagnosticWriteScope finalization;
+        var staged = stageOutput ? StagingPathFor(plan.FinalPath, job.Id) : null;
         try
         {
             if (!LibraryPathSafety.IsSafeFile(media.Path, media.Library?.Path))
                 throw new IOException(LibraryPathSafety.Refusal);
+
+            // Step 0: the slow, verified copy across filesystems, beside the destination. The
+            // work output stays where it is until the copy has taken the original's place.
+            if (staged is not null)
+            {
+                if (!LibraryPathSafety.IsSafeFile(staged, media.Library?.Path, allowMissingLeaf: true))
+                    throw new IOException(LibraryPathSafety.Refusal);
+                DiscardStagedOutput(staged);
+                FileMover.CopyVerified(job.WorkOutputPath, staged);
+            }
+
             // Step 1: preserve the original by quarantining it. From here the original is safe and
             // every ordinary failure restores it; a process crash is handled by Pending recovery.
             var quarantineMove = _moveFile(media.Path, plan.QuarantinePath);
 
-            if (!await FileContentIdentity.MatchesAsync(plan.QuarantinePath, replacement.OriginalSha256, cancellationToken))
+            // With a staged copy the quarantined original is re-checked in step 3 instead, so reading
+            // it does not hold the library path empty; a mismatch then still restores the original.
+            if (staged is null
+                && !await FileContentIdentity.MatchesAsync(plan.QuarantinePath, replacement.OriginalSha256, cancellationToken))
                 throw new IOException("The source changed at the quarantine boundary; the replacement was refused.");
 
             if (File.Exists(plan.OriginalPath))
@@ -604,8 +647,18 @@ public sealed class ReplacementService
             // Step 2: move the verified output into the original's place.
             if (!LibraryPathSafety.IsSafeFile(plan.FinalPath, media.Library?.Path, allowMissingLeaf: true))
                 throw new IOException(LibraryPathSafety.Refusal);
-            var move = _moveFile(job.WorkOutputPath, plan.FinalPath);
-            replacement.CrossFilesystem = quarantineMove.CrossFilesystem || move.CrossFilesystem;
+            var move = _moveFile(staged ?? job.WorkOutputPath, plan.FinalPath);
+            if (staged is not null)
+            {
+                // The staged copy now is the replacement; the work output it was made from is spare.
+                // Best effort: a leftover in the work folder is tidied by the usual work cleanup.
+                try { File.Delete(job.WorkOutputPath); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    _logger.LogWarning(ex, "Job {JobId}: could not delete the spare work output {Path}", jobId, job.WorkOutputPath);
+                }
+            }
+            replacement.CrossFilesystem = staged is not null || quarantineMove.CrossFilesystem || move.CrossFilesystem;
 
             // Step 3: a final-path integrity check — the placed file must exist and
             // match the output we verified, or we do not trust the replacement.
@@ -621,6 +674,13 @@ public sealed class ReplacementService
         }
         catch (Exception ex)
         {
+            // A staged copy that never took the original's place is a spare; the work output
+            // it came from is still there for the next attempt.
+            if (staged is not null)
+            {
+                DiscardStagedOutput(staged);
+            }
+
             var restored = await RestoreFromQuarantineAsync(plan, media.Path, replacement.OutputSha256, replacement.OriginalSha256, media.Id);
             if (restored)
             {
@@ -715,9 +775,16 @@ public sealed class ReplacementService
             try
             {
                 if (await DedupeJournalStore.IsReservedAsync(_db, keys, cancellationToken)) continue;
-                recovered += replacement.Status == ReplacementStatus.RollbackPending
-                    ? await RecoverPendingRollbackAsync(replacement, cancellationToken) ? 1 : 0
-                    : await RecoverPendingReplacementAsync(replacement, cancellationToken) ? 1 : 0;
+                if (replacement.Status == ReplacementStatus.RollbackPending)
+                {
+                    recovered += await RecoverPendingRollbackAsync(replacement, cancellationToken) ? 1 : 0;
+                }
+                else if (await RecoverPendingReplacementAsync(replacement, cancellationToken))
+                {
+                    recovered++;
+                    // A staged copy still present never took the original's place.
+                    DiscardStagedOutput(StagingPathFor(replacement.FinalPath, replacement.JobId));
+                }
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
