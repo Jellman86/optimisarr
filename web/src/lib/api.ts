@@ -1745,7 +1745,10 @@ export const api = {
   testConnection: (body: { type: ActivityWatcherType; baseUrl: string; token?: string; id?: number }) =>
     request<ConnectionTestResult>('/api/connect/test', { method: 'POST', body: JSON.stringify(body) }),
 
+  /** Waiting, finished and cancelled rows come without their report, arguments and attempt history. */
   jobs: () => request<Job[]>('/api/jobs'),
+  /** One job with every field, for its details. */
+  job: (id: number) => request<Job>(`/api/jobs/${id}`),
   /** Only jobs with work outstanding. The unfiltered call returns the entire job history. */
   liveJobs: () => request<Job[]>('/api/jobs?live=true'),
   jobFailures: () => request<FailureGroup[]>('/api/jobs/failures'),

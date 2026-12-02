@@ -179,18 +179,33 @@
   // Updates arrive over SignalR (jobsChanged + jobProgress). A slow poll is kept
   // only as a safety net and to refresh queue status (free disk, running counts),
   // which is not pushed.
+  // A busy queue announces several changes a second (each replacement, lease and finish),
+  // and each used to fetch the whole list. Changes arriving together now share one refresh, and the
+  // safety poll skips a beat while a refresh is still on its way.
+  const CHANGE_SETTLE_MS = 1000
+  let changeTimer: ReturnType<typeof setTimeout> | null = null
+  let loadsInFlight = 0
+  function loadSoon() {
+    if (changeTimer !== null) return
+    changeTimer = setTimeout(() => {
+      changeTimer = null
+      void load()
+    }, CHANGE_SETTLE_MS)
+  }
+
   $effect(() => {
     void load()
     void loadReplacementSettings()
     const unsubscribe = activity.subscribe({
-      onChanged: () => void load(),
+      onChanged: loadSoon,
       onProgress: applyProgress,
     })
-    const timer = setInterval(() => { if (!document.hidden) void load() }, 10000)
+    const timer = setInterval(() => { if (!document.hidden && loadsInFlight === 0) void load() }, 10000)
     return () => {
       disposed = true
       requestId++
       clearInterval(timer)
+      if (changeTimer !== null) clearTimeout(changeTimer)
       unsubscribe()
     }
   })
@@ -215,6 +230,7 @@
   async function load() {
     const request = ++requestId
     const startedAtRevision = progressRevision
+    loadsInFlight++
     try {
       const [nextJobs, nextStatus] = await Promise.all([api.jobs(), api.queueStatus()])
       if (request !== requestId || disposed) return
@@ -239,10 +255,24 @@
       const present = new Set(nextJobs.map(job => job.id))
       for (const id of progressVersions.keys()) if (!present.has(id)) progressVersions.delete(id)
       loadError = null
+      if (selectedJobId !== null) void loadDetail(selectedJobId)
     } catch (err) {
       if (request === requestId && !disposed) loadError = err instanceof Error ? err.message : i18n.m.queue.error_load
     } finally {
+      loadsInFlight--
       if (request === requestId && !disposed) loading = false
+    }
+  }
+
+  // The list leaves out the report, arguments and attempt history of waiting and finished
+  // jobs; the open details read them for their one job. Without an answer the row's own fields stay.
+  let selectedDetail = $state<Job | null>(null)
+  async function loadDetail(id: number) {
+    try {
+      const detail = await api.job(id)
+      if (selectedJobId === id && !disposed) selectedDetail = detail
+    } catch {
+      // The details still show everything the list row carries.
     }
   }
 
@@ -498,11 +528,27 @@
     return base.replace(/\.[^.]+$/, '').replace(/[._]+/g, ' ').trim() || null
   }
 
-  let selectedJob = $derived(jobs.find(job => job.id === selectedJobId) ?? null)
+  let selectedJob = $derived.by(() => {
+    const row = jobs.find(job => job.id === selectedJobId)
+    if (!row) return null
+    const detail = selectedDetail?.id === row.id ? selectedDetail : null
+    if (!detail) return row
+    // The row stays the authority on status and progress; the details only fill what it leaves out.
+    return {
+      ...row,
+      verificationReportJson: row.verificationReportJson ?? detail.verificationReportJson,
+      ffmpegArguments: row.ffmpegArguments ?? detail.ffmpegArguments,
+      attemptHistoryJson: row.attemptHistoryJson ?? detail.attemptHistoryJson,
+      perceptualSearchJson: row.perceptualSearchJson ?? detail.perceptualSearchJson,
+      soundtrackSearchJson: row.soundtrackSearchJson ?? detail.soundtrackSearchJson,
+    }
+  })
 
   async function selectRow(id: number, event: MouseEvent) {
     detailOpener = event.currentTarget instanceof HTMLElement ? event.currentTarget : null
     selectedJobId = id
+    selectedDetail = null
+    void loadDetail(id)
     diagnosticCapture = null
     diagnosticHistoryOpen = false
     diagnosticSummaryCopied = false

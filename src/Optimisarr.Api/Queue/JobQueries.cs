@@ -105,6 +105,9 @@ public static class JobQueries
     /// <see cref="JobStatus.Cancelled"/>) and <see cref="JobStatus.ReadyToReplace"/> — which is
     /// finished work awaiting a decision, not work underway — are excluded for the same reason.
     /// </summary>
+    /// <summary>The statuses whose large text fields a light list leaves out.</summary>
+    private static readonly JobStatus[] LightStatuses = [JobStatus.Queued, JobStatus.Completed, JobStatus.Cancelled];
+
     private static readonly JobStatus[] InProgressStatuses =
     [
         JobStatus.Probing,
@@ -148,6 +151,10 @@ public static class JobQueries
         {
             query = query.Where(job => job.FailureCategory == category);
         }
+        if (filter.Id is { } id)
+        {
+            query = query.Where(job => job.Id == id);
+        }
 
         if (filter.Since is { } since)
             query = query.Where(job => EF.Property<long>(job, "QueueEffectiveUtcTicks") >= since.UtcTicks);
@@ -161,6 +168,7 @@ public static class JobQueries
             query = query.Skip((int)Math.Min(Math.Max((long)filter.Page - 1, 0) * filter.PageSize, int.MaxValue))
                 .Take(filter.PageSize);
 
+        var light = filter.Light;
         var jobs = await query
             .Select(job => new JobDto(
                 job.Id,
@@ -173,7 +181,7 @@ public static class JobQueries
                 job.ErrorMessage,
                 job.EnqueueReason,
                 job.FailureCategory != null ? job.FailureCategory.ToString() : null,
-                job.FfmpegArguments,
+                light && LightStatuses.Contains(job.Status) ? null : job.FfmpegArguments,
                 job.VideoEncoder,
                 job.RequestedVideoQuality,
                 job.EffectiveVideoQuality,
@@ -183,7 +191,7 @@ public static class JobQueries
                 job.SourceSizeBytes,
                 job.OutputSizeBytes,
                 job.VerificationPassed,
-                job.VerificationReportJson,
+                light && LightStatuses.Contains(job.Status) ? null : job.VerificationReportJson,
                 job.VerifiedAt,
                 job.EnqueuedAt,
                 job.StartedAt,
@@ -191,17 +199,17 @@ public static class JobQueries
                 false,
                 job.ExecutionAttempt,
                 job.RetryReason,
-                job.AttemptHistoryJson,
+                light && LightStatuses.Contains(job.Status) ? null : job.AttemptHistoryJson,
                 // The remote-worker facts are filled in below, once the leases are read.
                 null,
                 null,
                 false,
                 false,
                 false,
-                job.VerificationReportJson == null ? job.PerceptualSearchJson : null,
+                job.VerificationReportJson == null && !(light && LightStatuses.Contains(job.Status)) ? job.PerceptualSearchJson : null,
                 job.AppliedAudioFilter,
                 false,
-                job.VerificationReportJson == null ? job.SoundtrackSearchJson : null,
+                job.VerificationReportJson == null && !(light && LightStatuses.Contains(job.Status)) ? job.SoundtrackSearchJson : null,
                 job.MediaFile != null ? job.MediaFile.MediaKind.ToString() : null,
                 job.AcceptedBelowTargetAt,
                 null))
@@ -506,6 +514,16 @@ public sealed record JobQuery
     public DateTimeOffset? Until { get; init; }
     public int Page { get; init; } = 1;
     public int PageSize { get; init; }
+
+    /// <summary>Just this job, for the details of one row.</summary>
+    public int? Id { get; init; }
+
+    /// <summary>
+    /// Leave out the large text fields (verification report, FFmpeg arguments, attempt history,
+    /// search evidence) of waiting, finished and cancelled jobs. The queue lists thousands of those and
+    /// shows none of these fields in a row; a row's details read them from <c>GET /api/jobs/{id}</c>.
+    /// </summary>
+    public bool Light { get; init; }
 }
 
 /// <summary>A page of jobs plus the total number of matches before paging.</summary>
