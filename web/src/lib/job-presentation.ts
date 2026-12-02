@@ -57,7 +57,7 @@ export function jobStep(job: JobState): number | null {
 
 // The rate controls EncoderQualityPolicy names per encoder family. They are codes, not words, so
 // they are always shown in capitals however a fixture or an older server spelled them.
-const ENCODER_QUALITY_CONTROLS = new Set(['ICQ', 'CQ', 'QP', 'VT-Q', 'CRF'])
+const ENCODER_QUALITY_CONTROLS = new Set(['ICQ', 'CQ', 'QP', 'VT-Q', 'AV1-Q', 'CRF'])
 
 export function encoderQualityControl(mode: string | null | undefined): string | null {
   const code = mode?.toUpperCase() ?? null
