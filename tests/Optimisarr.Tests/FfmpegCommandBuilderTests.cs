@@ -633,6 +633,20 @@ public sealed class FfmpegCommandBuilderTests
         Assert.DoesNotContain("-preset", args);
     }
 
+    [Theory]
+    [InlineData(24, "96")]
+    [InlineData(0, "1")]
+    [InlineData(51, "204")]
+    public void Av1_vaapi_sets_quality_on_its_own_0_to_255_scale_because_it_has_no_qp_option(int crf, string expected)
+    {
+        var args = FfmpegCommandBuilder.Build(Reencode(crf: crf), videoEncoder: "av1_vaapi");
+
+        Assert.Equal("CQP", args[IndexOf(args, "-rc_mode") + 1]);
+        Assert.Equal(expected, args[IndexOf(args, "-global_quality") + 1]);
+        Assert.DoesNotContain("-qp", args);
+        Assert.DoesNotContain("-crf", args);
+    }
+
     [Fact]
     public void Amf_decodes_in_software_even_when_hardware_decoding_is_on()
     {

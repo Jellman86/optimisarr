@@ -23,6 +23,7 @@ public sealed class HostTests
     [Theory]
     [InlineData("hevc_qsv")]
     [InlineData("hevc_vaapi")]
+    [InlineData("av1_vaapi")]
     [InlineData("hevc_nvenc")]
     public void Server_generated_GPU_commands_pass_the_worker_contract(string encoder)
     {
