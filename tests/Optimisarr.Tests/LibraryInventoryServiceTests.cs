@@ -426,8 +426,8 @@ public sealed class LibraryInventoryServiceTests : IDisposable
     [Fact]
     public async Task Probing_a_music_file_records_the_tags_a_trim_would_lose_and_a_change_clears_them()
     {
-        var path = WriteMediaFile("Album/Rated.mp3");
-        await File.WriteAllBytesAsync(path, [.. MusicTagFixtures.Id3v2(4, MusicTagFixtures.Frame("POPM", [.. "x@y\0"u8.ToArray(), 196, 0, 0, 0, 5])),
+        var path = WriteMediaFile("Album/Timed.mp3");
+        await File.WriteAllBytesAsync(path, [.. MusicTagFixtures.Id3v2(4, MusicTagFixtures.Frame("SYLT", [0, .. "eng"u8.ToArray(), 2, 1, 0])),
             .. MusicTagFixtures.AudioFrames]);
         File.SetLastWriteTimeUtc(path, DateTime.UtcNow.AddHours(-2));
         var library = await CreateLibraryAsync(MediaType.Music);
@@ -439,7 +439,7 @@ public sealed class LibraryInventoryServiceTests : IDisposable
             var service = new LibraryInventoryService(db, new LibraryScanner(), new AudioProbe("mp3"), new ImageMarkerService(), new MusicTagService());
             var probed = await service.ProbeAsync(id, CancellationToken.None);
 
-            Assert.Equal("Trimming it without converting would lose or change some of its tags (POPM), so it is left alone.", probed!.TrimOnlyTagRefusal);
+            Assert.Equal("Some of its tags point at moments or places in the audio (SYLT), which a trim would move, so it is left alone.", probed!.TrimOnlyTagRefusal);
         }
 
         // The tags are edited: the old reason says nothing about the new file.

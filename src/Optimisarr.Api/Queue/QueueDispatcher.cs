@@ -1478,14 +1478,25 @@ public sealed partial class QueueDispatcher(
 
     /// <summary>
     /// Finishes a successful encode's file before it is verified, so the file verified is the file
-    /// kept: an M4A's tags and marker (#593), an MP4-family video's own tags and cover art (#598), and
-    /// an image's metadata and marker.
+    /// kept: an M4A's tags and marker (#593), an MP4-family video's own tags and cover art (#598), a
+    /// trimmed MP3's own tags and marker (#595), and an image's metadata and marker.
     /// </summary>
     internal async Task PrepareOutputForVerificationAsync(int jobId, JobWork work, CancellationToken cancellationToken)
     {
         if (FfmpegCommandBuilder.WritesTagsAfterEncode(work.Spec))
             await WriteMp4TagsAsync(jobId, work.Original.Path, work.Spec.OutputPath, cancellationToken);
         await CopyMovieTagsAsync(work, work.Spec.OutputPath, cancellationToken);
+
+        // Unlike an M4A's, these are the file's only tags: without them the job stops here with the
+        // reason, rather than at verification as a list of every tag lost.
+        if (FfmpegCommandBuilder.WritesId3AfterEncode(work.Spec))
+        {
+            await using var scope = scopeFactory.CreateAsyncScope();
+            var problem = await scope.ServiceProvider.GetRequiredService<MusicTagService>().SpliceId3TagsAsync(
+                work.Original.Path, work.Spec.OutputPath, OptimisedMarkerValue, cancellationToken);
+            if (problem is not null)
+                throw new InvalidOperationException($"The trimmed MP3's own tags could not be put back: {problem}.");
+        }
 
         // Stamp the portable marker on an image *before* verification, so the file that is
         // verified and replaced is the final, marked file. ffmpeg drops -metadata for
@@ -2113,7 +2124,6 @@ public sealed partial class QueueDispatcher(
         var audioTrimOnly = media.MediaKind == MediaKind.Audio && !isDisposable
             ? Optimisarr.Core.Rules.CandidateEvaluator.TrimOnlyPlanFor(CandidateService.PropertiesOf(media), rules)
             : null;
-        Id3Layout? trimOnlyId3 = null;
         if (audioTrimOnly is not null)
         {
             // The plan keeps the codec the file has now, which a fresh probe proves; the inventory may
@@ -2128,8 +2138,8 @@ public sealed partial class QueueDispatcher(
                     : $"The file's audio is now {probedCodec}, not the {audioTrimOnly.Codec} it was scanned as, so it is left as it is until the next scan.");
             }
 
-            // Tags FFmpeg would not write back unchanged stop the job before any work, and the reason
-            // stays with the file so Candidates shows it until the file changes.
+            // Tags a trim would not keep unchanged stop the job before any work, and the reason stays
+            // with the file so Candidates shows it until the file changes.
             var tags = await scope.ServiceProvider.GetRequiredService<MusicTagService>().ReadAsync(media.Path, cancellationToken);
             if (TrimOnlyTags.Refusal(tags) is { } tagRefusal)
             {
@@ -2137,7 +2147,6 @@ public sealed partial class QueueDispatcher(
                     .ExecuteUpdateAsync(set => set.SetProperty(file => file.TrimOnlyTagRefusal, tagRefusal), cancellationToken);
                 throw new JobNoLongerEligibleException(tagRefusal);
             }
-            if (tags.Tags is { Layout: MusicTagLayout.Id3 } id3) trimOnlyId3 = new(id3.Id3Version, id3.HasId3v1);
         }
 
         var spec = TranscodeSpecResolver.Resolve(
@@ -2170,7 +2179,7 @@ public sealed partial class QueueDispatcher(
             sourceAudioCodecs: freshSourceProbe?.Success == true ? freshSourceProbe.AudioCodecs : null,
             adaptiveImageQuality: !isDisposable && library?.AdaptiveImageQuality == true,
             sourceAudioChannelLayout: sourceAudioChannelLayout,
-            audioTrimOnly: audioTrimOnly) with { TrimOnlyId3 = trimOnlyId3 };
+            audioTrimOnly: audioTrimOnly);
         if (spec.VideoCodec is not null && rules.KeyframeIntervalSeconds is { } keyframeSeconds && spec.KeyframeIntervalFrames is null)
         {
             logger.LogInformation(

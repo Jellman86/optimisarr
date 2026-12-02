@@ -38,6 +38,21 @@ internal static class MusicTagFixtures
         return [(byte)'I', (byte)'D', (byte)'3', (byte)version, 0, flags, .. Syncsafe(body.Count), .. body];
     }
 
+    /// <summary>
+    /// ID3 unsynchronisation: a 0x00 after every 0xFF that a 0x00, a byte from 0xE0 up, or the end
+    /// follows, so no byte pair in the tag looks like the start of an MPEG frame.
+    /// </summary>
+    public static byte[] Unsynchronise(byte[] bytes)
+    {
+        var result = new List<byte>(bytes.Length);
+        for (var index = 0; index < bytes.Length; index++)
+        {
+            result.Add(bytes[index]);
+            if (bytes[index] == 0xFF && (index + 1 == bytes.Length || bytes[index + 1] is 0 or >= 0xE0)) result.Add(0);
+        }
+        return [.. result];
+    }
+
     /// <summary>Stands in for the MPEG frames after the tag; the reader never looks at them.</summary>
     public static readonly byte[] AudioFrames = [0xFF, 0xFB, 0x90, 0x64, .. new byte[400]];
 

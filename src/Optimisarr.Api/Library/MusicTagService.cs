@@ -148,6 +148,54 @@ public class MusicTagService
         }
     }
 
+    /// <summary>
+    /// Puts a trimmed MP3's source's own ID3 tags, and Optimisarr's marker, around the untagged audio
+    /// FFmpeg has just written (see <see cref="Id3TagSplice"/>). The source is only read; the new file
+    /// is written beside the output and takes its place only once complete. Null when done, or why not,
+    /// with the output left as it was.
+    /// </summary>
+    public virtual async Task<string?> SpliceId3TagsAsync(string sourcePath, string outputPath, string marker, CancellationToken cancellationToken)
+    {
+        var staged = outputPath + ".tagged";
+        try
+        {
+            return await Task.Run(() =>
+            {
+                Id3SplicePlan plan;
+                using (var source = File.OpenHandle(sourcePath, FileMode.Open, FileAccess.Read, FileShare.Read))
+                    plan = Id3TagSplice.Plan(new FileBytes(source, cancellationToken), marker);
+                if (plan.Splice is not { } splice) return plan.Problem;
+
+                using (var output = File.OpenHandle(outputPath, FileMode.Open, FileAccess.Read, FileShare.Read))
+                {
+                    // Told to write none, FFmpeg wrote none; any it had would end up inside the source's tags.
+                    if (MusicTagReader.Read(".mp3", new FileBytes(output, cancellationToken)).Tags is not { Id3Version: null, HasId3v1: false, Tags.Count: 0 })
+                        return "the trimmed audio already has tags of its own";
+                }
+
+                // The work folder is the job's own, so a staged file a stopped run left behind is replaced.
+                using (var target = new FileStream(staged, FileMode.Create, FileAccess.Write, FileShare.None))
+                {
+                    target.Write(splice.Head);
+                    using (var audio = new FileStream(outputPath, FileMode.Open, FileAccess.Read, FileShare.Read))
+                        audio.CopyTo(target);
+                    target.Write(splice.Tail);
+                    target.Flush(flushToDisk: true);
+                }
+                File.Move(staged, outputPath, overwrite: true);
+                return null;
+            }, cancellationToken);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            return $"the file could not be written: {error.Message}";
+        }
+        finally
+        {
+            if (File.Exists(staged)) File.Delete(staged);
+        }
+    }
+
     private sealed class FileBytes(Microsoft.Win32.SafeHandles.SafeFileHandle handle, CancellationToken cancellationToken) : IMusicTagBytes
     {
         public long Length { get; } = RandomAccess.GetLength(handle);

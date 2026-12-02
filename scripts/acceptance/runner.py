@@ -889,9 +889,10 @@ class Harness:
         "opus": (".opus", ["-c:a", "libopus", "-b:a", "96k"], "opus", False),
     }
 
-    # Tags written over FFmpeg's, byte for byte. "kept" holds only tags FFmpeg writes back unchanged,
-    # and the file must be trimmed with every one intact; "lost" holds tags FFmpeg drops or rewrites,
-    # and the file must be refused before any job is queued.
+    # Tags written over FFmpeg's, byte for byte. A trimmed MP3 gets its source's own tags back, so
+    # every MP3 set but "timed" must be trimmed with each frame intact (#595); "timed" points at
+    # moments in the audio, and FLAC's "lost" holds fields FFmpeg rewrites: both must be refused
+    # before any job is queued.
     TRIM_ONLY_TAGS = {
         ("mp3", "kept"): lambda path: audio_tags.write_id3(path, [
             audio_tags.id3_text("TIT2", "Trim-only fixture"), audio_tags.id3_text("TPE1", "Optimisarr acceptance"),
@@ -901,17 +902,26 @@ class Harness:
             audio_tags.id3_frame("PRIV", b"acceptance\x00\x01\x02"),
             audio_tags.id3_frame("APIC", b"\x00image/jpeg\x00\x03Front\x00" + Path(path).with_name("audio-cover.jpg").read_bytes()),
             audio_tags.id3_text("TLEN", "189500")], version=3),
-        ("mp3", "lost"): lambda path: audio_tags.write_id3(path, [
+        # Frames FFmpeg would drop or rewrite, iTunes' gapless comment, a numeric genre and an ID3v1 tag.
+        ("mp3", "everyday"): lambda path: (audio_tags.write_id3(path, [
             audio_tags.id3_text("TIT2", "Trim-only fixture"), audio_tags.popm("acceptance@example.org", 196, 5),
             audio_tags.ufid("http://musicbrainz.org", "b0b0b0b0-0000-4000-8000-000000000002"),
-            audio_tags.uslt("eng", "Words that are not timed")], version=3),
+            audio_tags.uslt("eng", "Words that are not timed"),
+            audio_tags.id3_frame("COMM", b"\x00eng\x00A comment"),
+            audio_tags.id3_frame("COMM", b"\x00engiTunSMPB\x00 00000000 00000210 000007B4 0000000000000000"),
+            audio_tags.id3_frame("TCON", b"\x00(17)"), audio_tags.id3_frame("PCNT", b"\x00\x00\x00\x07"),
+            audio_tags.id3_frame("WOAR", b"http://artist.example"), audio_tags.id3_text("TLEN", "189500")], version=3),
+            audio_tags.append_id3v1(path, b"Trim-only fixture", b"Optimisarr acceptance", 3, 17)),
+        ("mp3", "timed"): lambda path: audio_tags.write_id3(path, [
+            audio_tags.id3_text("TIT2", "Trim-only fixture"), audio_tags.id3_frame("SYLT", b"\x00eng\x02\x01\x00")], version=3),
         ("flac", "lost"): lambda path: audio_tags.write_flac(path, [
             ("TITLE", "Trim-only fixture"), ("ARTIST", "First artist"), ("ARTIST", "Second artist")]),
-        # FFmpeg merges a second ID3v2 tag into the first, so its frames would be rewritten unseen.
+        # Some taggers leave a second ID3v2 tag straight after the first; each goes back as it was.
         ("mp3", "stacked"): lambda path: (
             audio_tags.write_id3(path, [audio_tags.id3_text("TPE1", "Optimisarr acceptance"), audio_tags.popm("acceptance@example.org", 196, 5)], version=3),
             audio_tags.prepend_id3(path, [audio_tags.id3_text("TIT2", "Trim-only fixture")], version=3)),
         # CP1251 bytes written as ISO-8859-1 text, which FFmpeg would rewrite as other Unicode words.
+        # The bytes go back as they are.
         ("mp3", "cp1251"): lambda path: audio_tags.write_id3(path, [
             audio_tags.id3_frame("TIT2", b"\x00" + "Кино".encode("cp1251")), audio_tags.id3_text("TPE1", "Optimisarr acceptance")], version=3),
     }
@@ -970,8 +980,10 @@ class Harness:
         audio = lambda p: next(s for s in p["streams"] if s["codec_type"] == "audio")
         for key in ("codec_name", "sample_rate", "channels", "bits_per_raw_sample"):
             require(audio(probe).get(key) == audio(source_probe).get(key), f"The trimmed file changed its {key}")
-        if artwork:
-            require(any(s.get("disposition", {}).get("attached_pic") == 1 for s in probe["streams"]), "Lost embedded cover art")
+        # Tags written over the fixture's own may leave out its cover art, so the source decides.
+        pictures = lambda p: sum(1 for s in p["streams"] if s.get("disposition", {}).get("attached_pic") == 1)
+        require(not artwork or pictures(source_probe) > 0 or tags, "The fixture lost its cover art before the trim")
+        require(pictures(probe) == pictures(source_probe), "Lost embedded cover art")
         # Independently of the server and of ffprobe, which shows a lost frame the same as a kept one:
         # every tag of the source is in the trimmed file with the same values.
         source_tags, output_tags = self.tag_entries(fmt, case["source"]), self.tag_entries(fmt, candidate)
@@ -980,6 +992,15 @@ class Harness:
         require(not lost, f"The trim lost or changed tags: {lost}")
         if fmt == "mp3":
             require(Path(candidate).read_bytes()[3] == Path(case["source"]).read_bytes()[3], "The trim changed the ID3 version")
+            # Byte for byte: every source frame but the length ones, in order, then the marker.
+            source_frames = [stored for frame_id, stored in audio_tags.read_id3_frames(case["source"])
+                             if not audio_tags.left_out_of_trim(frame_id, stored)]
+            output_frames = [stored for frame_id, stored in audio_tags.read_id3_frames(candidate)
+                             if not audio_tags.left_out_of_trim(frame_id, stored)]
+            require(output_frames == source_frames, "The trim did not keep every ID3v2 frame byte for byte")
+            require(audio_tags.id3v1(candidate) == audio_tags.id3v1(case["source"]), "The trim did not keep the ID3v1 tag byte for byte")
+            require([key for key, _ in audio_tags.id3_entries(candidate)].count("TXXX:optimisarr") == 1,
+                    "The trimmed MP3 has no single Optimisarr marker")
         duration = float(probe["format"]["duration"])
         # 2.75 s off the start and 3.75 s off the end; a copy starts up to 50 ms early on a frame.
         planned = 183.0 + (0.05 if fmt != "flac" else 0)
@@ -1023,7 +1044,7 @@ class Harness:
         second.unlink()
 
     def audio_trim_only_refused(self, fmt, expected, tags="lost"):
-        # Tags FFmpeg would lose: the file is left alone before any job, with the tags named, and unchanged.
+        # Tags a trim cannot keep: the file is left alone before any job, with the tags named, and unchanged.
         _, _, target, _ = self.TRIM_ONLY[fmt]
         name = f"audio-trim-only-{fmt}-{tags}-tags"
         fixture = self.trim_only_fixture(fmt, name)
@@ -1672,15 +1693,12 @@ class Harness:
                     self.report.case(f"local-audio-trim-{codec}", lambda c=codec: self.audio_trim(c))
                 for fmt in self.TRIM_ONLY:
                     self.report.case(f"local-audio-trim-only-{fmt}", lambda f=fmt: self.audio_trim_only(f))
-                self.report.case("local-audio-trim-only-mp3-kept-tags", lambda: self.audio_trim_only("mp3", tags="kept"))
-                self.report.case("local-audio-trim-only-mp3-lost-tags",
-                                 lambda: self.audio_trim_only_refused("mp3", "(POPM, UFID, USLT)"))
+                for tags in ("kept", "everyday", "stacked", "cp1251"):
+                    self.report.case(f"local-audio-trim-only-mp3-{tags}-tags", lambda t=tags: self.audio_trim_only("mp3", tags=t))
+                self.report.case("local-audio-trim-only-mp3-timed-tags",
+                                 lambda: self.audio_trim_only_refused("mp3", "(SYLT)", tags="timed"))
                 self.report.case("local-audio-trim-only-flac-lost-tags",
                                  lambda: self.audio_trim_only_refused("flac", "(ARTIST ×2)"))
-                self.report.case("local-audio-trim-only-mp3-stacked-tags",
-                                 lambda: self.audio_trim_only_refused("mp3", "(a second ID3v2 tag)", tags="stacked"))
-                self.report.case("local-audio-trim-only-mp3-cp1251-tags",
-                                 lambda: self.audio_trim_only_refused("mp3", "legacy character set (TIT2)", tags="cp1251"))
                 self.report.case("local-audio-trim-only-opus-chained-tags",
                                  lambda: self.audio_trim_only_refused("opus", "(more than one Ogg stream)", tags="chained"))
                 usable = [worker for worker in self.workers if worker["online"] and not worker["revokedAt"]]

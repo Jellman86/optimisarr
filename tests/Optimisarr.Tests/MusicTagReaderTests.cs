@@ -234,18 +234,21 @@ public sealed class MusicTagReaderTests
     }
 
     [Fact]
-    public void A_second_id3v2_tag_straight_after_the_first_cannot_be_proved()
+    public void Every_id3v2_tag_in_a_row_at_the_start_is_read()
     {
-        // FFmpeg merges consecutive tags, so frames in the second one would be read by it but not here.
-        byte[] stacked = [.. Id3v2(3, 0, 0, Text(3, "TIT2", "Song")), .. Id3v2(3, Frame("POPM", [.. "a@b\0"u8.ToArray(), 200, 0, 0, 0, 5])), .. AudioFrames];
+        // Some taggers leave a second tag straight after the first; a trim writes each one back.
+        byte[] stacked = [.. Id3v2(3, 0, 0, Text(3, "TIT2", "Song")), .. Id3v2(4, Frame("POPM", [.. "a@b\0"u8.ToArray(), 200, 0, 0, 0, 5])), .. AudioFrames];
         // A 2.4 tag with a footer ends ten bytes after its stated size.
         var withFooter = Id3v2(4, 0x10, 0, Text(4, "TIT2", "Song"));
         byte[] footer = [.. "3DI"u8.ToArray(), .. withFooter[3..10]];
         byte[] footed = [.. withFooter, .. footer, .. Id3v2(4, Text(4, "TPE1", "Artist")), .. AudioFrames];
 
-        Assert.Equal("a second ID3v2 tag", Read(".mp3", stacked).Problem);
-        Assert.Equal("a second ID3v2 tag", Read(".mp3", footed).Problem);
-        Assert.NotNull(Read(".mp3", [.. withFooter, .. footer, .. AudioFrames]).Tags);
+        var both = Tags(".mp3", stacked);
+        Assert.Equal(["TIT2", "POPM"], both.Tags.Select(tag => tag.Key));
+        // The first tag's version is the one a trim must keep first.
+        Assert.Equal(3, both.Id3Version);
+        Assert.Equal(["TIT2", "TPE1"], Tags(".mp3", footed).Tags.Select(tag => tag.Key));
+        Assert.Contains("APE", Read(".mp3", [.. stacked[..^AudioFrames.Length], .. "APETAGEX"u8.ToArray(), .. AudioFrames]).Problem);
     }
 
     [Fact]
