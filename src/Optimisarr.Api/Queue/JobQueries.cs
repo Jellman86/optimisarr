@@ -96,6 +96,9 @@ public static class JobQueries
         JobStatus? status = null) =>
         (await QueryAsync(db, new JobQuery { Status = status }, cancellationToken)).Items;
 
+    /// <summary>The statuses whose large text fields a light list leaves out.</summary>
+    private static readonly JobStatus[] LightStatuses = [JobStatus.Queued, JobStatus.Completed, JobStatus.Cancelled];
+
     /// <summary>
     /// The statuses a job passes through while work on it is outstanding.
     ///
@@ -105,9 +108,6 @@ public static class JobQueries
     /// <see cref="JobStatus.Cancelled"/>) and <see cref="JobStatus.ReadyToReplace"/> — which is
     /// finished work awaiting a decision, not work underway — are excluded for the same reason.
     /// </summary>
-    /// <summary>The statuses whose large text fields a light list leaves out.</summary>
-    private static readonly JobStatus[] LightStatuses = [JobStatus.Queued, JobStatus.Completed, JobStatus.Cancelled];
-
     private static readonly JobStatus[] InProgressStatuses =
     [
         JobStatus.Probing,

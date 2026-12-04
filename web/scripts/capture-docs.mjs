@@ -84,6 +84,11 @@ try {
    const jobs=queueStatus.canStart?f.jobs:f.jobs.map(job=>job.status==='Transcoding'?{...job,status:'Queued',progress:null,startedAt:null}:job)
    return json(route,url.searchParams.get('live')==='true'?jobs.filter(job=>['Probing','Transcoding','Verifying','Leased','AwaitingVerification'].includes(job.status)):jobs)
   }
+  if(/^\/api\/jobs\/\d+$/.test(path)) {
+   const id=Number(path.split('/').pop())
+   const match=f.jobs.find(job=>job.id===id)
+   return match?json(route,match):route.fulfill({status:404,contentType:'application/json',body:'{}'})
+  }
   if(path==='/api/jobs/failures')return json(route,[{category:'Verification',description:'The output did not meet a required verification gate.',count:1,samples:[{jobId:6,mediaFileId:6,relativePath:f.files[5].relativePath,jobType:'Normal',errorMessage:f.jobs[5].errorMessage,verificationChecks:[]}]}])
   if(path==='/api/queue/status')return json(route,queueStatus)
   if(path==='/api/libraries')return json(route,f.libraries)

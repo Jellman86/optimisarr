@@ -454,7 +454,8 @@ internal static class MediaAndQueueEndpoints
                 : ApiErrors.NotFound("job.notFound", $"No job with id {id}.", new { id });
         })
         .WithName("GetJob")
-        .Produces<JobDto>();
+        .Produces<JobDto>()
+        .Produces<ApiError>(StatusCodes.Status404NotFound);
 
         // Diagnostics: failed jobs grouped by classified reason (size-saving, container incompatibility,
         // replacement collision, …) with counts and recent samples, so "why are jobs failing?" is answerable

@@ -538,7 +538,8 @@ otherwise timing can become a side channel. Submit exactly one `Indistinguishabl
 | `GET` | `/api/queue/status` | Read dispatch blockers and the exact manual-pause/suspension state. |
 | `POST` | `/api/queue/pause` | Pause new dispatch and automatic replacement; suspend running transcodes where supported. |
 | `POST` | `/api/queue/resume` | Resume suspended transcodes, then reopen dispatch and automatic replacement. |
-| `GET` | `/api/jobs` | List queue jobs. Optional filters `status`, `libraryId`, `category`, `since`, `until`, and paging `page`/`pageSize`. |
+| `GET` | `/api/jobs` | List queue jobs. Optional filters `status`, `libraryId`, `category`, `since`, `until`, `full=true`, and paging `page`/`pageSize`. By default, `Queued`, `Completed`, and `Cancelled` rows omit large detail text fields (`verificationReportJson`, `ffmpegArguments`, `attemptHistoryJson`, `perceptualSearchJson`, `soundtrackSearchJson`); pass `full=true` to include them. |
+| `GET` | `/api/jobs/{id}` | Read one job in full, including its verification report, FFmpeg arguments, attempt history, and search evidence (`404` when unknown). |
 | `GET` | `/api/jobs?status=Failed` | List jobs filtered by status. |
 | `GET` | `/api/jobs/failures` | Failure summary for normal work and failed preview/personal-quality comparisons. Optional `libraryId` scopes it to one library. Samples identify `jobType` and include structured failed `verificationChecks` (`name`, `outcome`, and measured `detail`). |
 | `GET` | `/api/jobs/{id}/log` | FFmpeg/process log for a failed job (plain text; `404` when none was captured). |
@@ -621,7 +622,11 @@ finished batch stays readable for up to an hour. At most 20 batches are tracked;
 Job responses include status, progress, priority, FFmpeg arguments, the audio filter the command
 applied (`appliedAudioFilter`, null when it applied none), selected
 encoder, output size, verification result, verification report JSON, the
-classified failure category (when failed), and timestamps. When paging is used,
+classified failure category (when failed), and timestamps. On `GET /api/jobs`,
+rows in `Queued`, `Completed`, or `Cancelled` omit `verificationReportJson`,
+`ffmpegArguments`, `attemptHistoryJson`, `perceptualSearchJson`, and
+`soundtrackSearchJson` unless `full=true` is passed; `GET /api/jobs/{id}` always
+returns one job with every field. When paging is used,
 the total number of matches before paging is returned in the `X-Total-Count`
 response header. Failure categories are `SizeSaving`, `Verification`,
 `ContainerIncompatibility`, `BitmapSubtitles`, `ReplacementCollision`, `SourceMissing`,
