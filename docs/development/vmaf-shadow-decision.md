@@ -66,8 +66,8 @@ window positions, alignment and per-model scores/frame counts. The existing `vma
 `context` keep their current meaning. Research is exposed in the report JSON, not as another
 green/red verification badge or a user-facing v1 quality setting.
 
-Save the authenticated `GET /api/jobs?pageSize=0` response (all matching jobs), then export it
-before normal job-history pruning:
+Save the authenticated `GET /api/jobs?pageSize=0&full=true` response (all matching jobs with their
+full verification reports), then export it before normal job-history pruning:
 
 ```sh
 python3 scripts/export_vmaf_shadow.py jobs.json shadow-observations.jsonl
