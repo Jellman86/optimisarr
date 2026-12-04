@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Export recorded research observations from a saved GET /api/jobs response."""
+"""Export recorded research observations from a saved GET /api/jobs?full=true response."""
 
 import argparse
 import json
@@ -39,7 +39,7 @@ def observations(jobs):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("input", type=Path, help="Saved /api/jobs JSON; export before job history is pruned")
+    parser.add_argument("input", type=Path, help="Saved /api/jobs?full=true JSON; export before job history is pruned")
     parser.add_argument("output", type=Path, help="New JSONL file; existing evidence is never overwritten")
     args = parser.parse_args()
     try:

@@ -18,6 +18,10 @@ internal static class WorkerHandback
     {
         lease.HandbackFailure = failure;
         var qsvStopped = IntelQsvTimestampFallback.Applies(job.VideoEncoder, failure);
+        var hardwareDecodeStopped = !qsvStopped
+            && !job.PreferSoftwareDecode
+            && !string.IsNullOrWhiteSpace(lease.HardwareDecoder)
+            && HardwareDecodeFallback.ShouldRetryInSoftware(failure);
         var activeLog = job.ProcessLog;
         job.ProcessLog = failure;
         JobAttemptHistory.Archive(job, qsvStopped ? IntelQsvTimestampFallback.AttemptReason : AttemptReason,
@@ -27,6 +31,11 @@ internal static class WorkerHandback
         {
             job.AvoidIntelQsv = true;
             job.RetryReason = IntelQsvTimestampFallback.RetryReason;
+        }
+        else if (hardwareDecodeStopped)
+        {
+            job.PreferSoftwareDecode = true;
+            job.RetryReason = HardwareDecodeFallback.WorkerHardwareDecodeRetryReason;
         }
     }
 }

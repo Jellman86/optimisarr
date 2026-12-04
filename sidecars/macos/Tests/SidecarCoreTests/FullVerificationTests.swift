@@ -19,6 +19,10 @@ struct FullVerificationTests {
         for flag in ["-r", "-fflags", "-err_detect", "-ss", "-t"] {
             #expect(!args.contains(flag))
         }
+        let delta = args.firstIndex(of: "-max_interleave_delta")
+        let format = args.firstIndex(of: "-f")
+        #expect(delta != nil && format != nil && delta! < format!)
+        #expect(delta.map { args[$0 + 1] } == "1")
         #expect(Array(args.suffix(3)) == ["-f", "null", "-"])
     }
 

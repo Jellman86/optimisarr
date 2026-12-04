@@ -26,6 +26,7 @@ public static class HardwareDecodeFallback
         "decoder not found",
         "no usable decoder",
         "init_hw_device",
+        "cuvidcreatedecoder",
     ];
 
     /// <summary>
@@ -53,6 +54,14 @@ public static class HardwareDecodeFallback
         "Re-encoded with software decode: the hardware-decoded output failed verification with the "
         + "signature of decoder corruption (frames scoring near zero, or decode errors), which the "
         + "encoder cannot fix at any quality.";
+
+    /// <summary>
+    /// Context note when a remote worker's GPU refused to decode the source (for example NVDEC
+    /// rejecting a 720x576 H.264 stream with cuvidCreateDecoder invalid argument) and the server
+    /// replans the next attempt with software decode.
+    /// </summary>
+    public const string WorkerHardwareDecodeRetryReason =
+        "Re-encoded with software decode: the worker's GPU could not decode this source.";
 
     /// <summary>
     /// True when a hardware-decoded output failed verification in the way a corrupt decode fails,
