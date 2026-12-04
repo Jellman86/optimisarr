@@ -25,4 +25,14 @@ public sealed class DecodeHealthCheckTests
         Assert.DoesNotContain("-t", arguments);
         Assert.Equal(new[] { "-f", "null", "-" }, arguments[^3..]);
     }
+
+    [Fact]
+    public void Decode_flushes_null_muxer_immediately_instead_of_buffering_interleave_delta()
+    {
+        var arguments = DecodeHealthCheck.BuildArguments("movie.mkv");
+        var delta = Array.IndexOf(arguments, "-max_interleave_delta");
+        var format = Array.IndexOf(arguments, "-f");
+        Assert.True(delta >= 0 && delta < format, "max_interleave_delta must precede -f null");
+        Assert.Equal("1", arguments[delta + 1]);
+    }
 }
