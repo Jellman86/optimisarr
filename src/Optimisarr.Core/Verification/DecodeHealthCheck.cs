@@ -104,6 +104,12 @@ public sealed class DecodeHealthCheck
         // A coarse null-output clock can invent duplicate DTS for valid decoded pictures.
         // Preserve their source clock and cadence; the packet timestamp gate remains separate.
         "-fps_mode:v", "passthrough", "-enc_time_base:v", "demux",
+        // The null muxer discards every wrapped_avframe immediately and needs no
+        // 10-second interleave buffer. Without this, a 4K 10-bit file whose video and audio
+        // packets sit seconds apart buffers ~240 uncompressed frames (~5.6 GiB RAM),
+        // pushing smaller hosts into page thrashing. Use 1 microsecond rather than 0, because
+        // FFmpeg treats 0 as unlimited buffering.
+        "-max_interleave_delta", "1",
         "-f", "null", "-"
     ];
 

@@ -1980,3 +1980,39 @@ test('at tablet width the working progress bar keeps room and a wrapped sticky t
   const batchHeader = (await head.boundingBox())!
   expect(batchHeader.y).toBeGreaterThanOrEqual(batchBar.y + batchBar.height - 1)
 })
+
+test('opening a light completed row fetches its verification report and arguments from /api/jobs/{id}', async ({ page }) => {
+  const lightRow = {
+    ...job(42, 'Completed', null),
+    verificationPassed: true,
+    verificationReportJson: null,
+    ffmpegArguments: null,
+    attemptHistoryJson: null,
+    finishedAt: '2026-01-01T00:05:00Z',
+    verifiedAt: '2026-01-01T00:04:50Z',
+  }
+  const fullRow = {
+    ...lightRow,
+    verificationReportJson: JSON.stringify({
+      passed: true,
+      checks: [{ name: 'Decode health', outcome: 'Passed', detail: 'Output decoded cleanly.' }],
+    }),
+    ffmpegArguments: '-c:v libx265 -crf 22',
+  }
+  let detailRequests = 0
+  await mockWorkingQueue(page, { jobs: [lightRow] })
+  await page.route('**/api/jobs/42', route => {
+    detailRequests++
+    return json(route, fullRow)
+  })
+  await page.goto('/#/queue')
+
+  await page.getByRole('button', { name: /Film 42\.mkv/ }).click()
+  const details = page.getByRole('dialog', { name: /Job details/ })
+  await expect(details).toBeVisible()
+  await expect(details.getByText('Plays from start to end without errors')).toBeVisible()
+  await expect(details.getByText('Output decoded cleanly.')).toBeVisible()
+  await details.getByText('FFmpeg command').click()
+  await expect(details.getByText('-c:v libx265 -crf 22')).toBeVisible()
+  expect(detailRequests).toBe(1)
+})
