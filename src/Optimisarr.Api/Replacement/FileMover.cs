@@ -81,14 +81,16 @@ public static class FileMover
     }
 
     /// <summary>
-    /// A copy proved identical to its source, which stays in place. An unproved copy is removed.
+    /// A copy proved identical to its source, which stays in place. Any partial or unproved copy is removed.
     /// </summary>
     internal static void CopyVerified(string source, string destination)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
-        File.Copy(source, destination, overwrite: false);
+        if (File.Exists(destination))
+            throw new IOException($"Destination already exists: {destination}");
         try
         {
+            File.Copy(source, destination, overwrite: false);
             VerifyCopiedContent(source, destination);
         }
         catch

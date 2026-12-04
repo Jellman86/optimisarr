@@ -538,12 +538,14 @@ public sealed class ReplacementServiceTests : IDisposable
         string? stagedAtQuarantine = null;
         await SetCrossFilesystemReplacementAsync(allowed: true);
 
-        var result = await ReplaceAsync(jobId, canMoveAtomically: (_, _) => false, moveFile: (from, to) =>
-        {
-            if (moves.Count == 0) stagedAtQuarantine = File.Exists(staged) ? File.ReadAllText(staged) : null;
-            moves.Add((from, to));
-            return FileMover.Move(from, to);
-        });
+        var result = await ReplaceAsync(jobId,
+            canMoveAtomically: (from, to) => string.Equals(from, to, StringComparison.Ordinal),
+            moveFile: (from, to) =>
+            {
+                if (moves.Count == 0) stagedAtQuarantine = File.Exists(staged) ? File.ReadAllText(staged) : null;
+                moves.Add((from, to));
+                return FileMover.Move(from, to);
+            });
 
         Assert.Equal(ReplacementResultKind.Success, result.Kind);
         Assert.Equal("NEW", stagedAtQuarantine);
@@ -564,13 +566,86 @@ public sealed class ReplacementServiceTests : IDisposable
         var staged = ReplacementService.StagingPathFor(originalPath, jobId);
         await SetCrossFilesystemReplacementAsync(allowed: true);
 
-        var result = await ReplaceAsync(jobId, canMoveAtomically: (_, _) => false,
+        var result = await ReplaceAsync(jobId,
+            canMoveAtomically: (from, to) => string.Equals(from, to, StringComparison.Ordinal),
             moveFile: (_, _) => throw new IOException("disk busy"));
 
         Assert.Equal(ReplacementResultKind.Failed, result.Kind);
         Assert.Equal("ORIGINAL", File.ReadAllText(originalPath));
         Assert.Equal("NEW", File.ReadAllText(outputPath));
         Assert.False(File.Exists(staged));
+    }
+
+    [Fact]
+    public async Task A_staged_replacement_keeps_the_work_output_when_final_verification_fails_after_swap()
+    {
+        var (originalPath, outputPath) = WriteFiles("CorruptSwap.mkv", "CorruptSwap.mkv", "ORIGINAL", "NEW");
+        var jobId = await SeedReadyJobAsync(originalPath, outputPath, verificationPassed: true);
+        var staged = ReplacementService.StagingPathFor(originalPath, jobId);
+        await SetCrossFilesystemReplacementAsync(allowed: true);
+        var moves = 0;
+
+        var result = await ReplaceAsync(jobId,
+            canMoveAtomically: (from, to) => string.Equals(from, to, StringComparison.Ordinal),
+            moveFile: (from, to) =>
+            {
+                moves++;
+                var moved = FileMover.Move(from, to);
+                // Corrupt the placed file right after Step 2 so Step 3 fails and rolls back.
+                if (moves == 2) File.WriteAllText(to, "BAD");
+                return moved;
+            });
+
+        Assert.Equal(ReplacementResultKind.Failed, result.Kind);
+        Assert.Equal("NEW", File.ReadAllText(outputPath));
+        Assert.False(File.Exists(staged));
+    }
+
+    [Fact]
+    public async Task A_staged_replacement_refuses_to_place_output_if_the_original_changed_at_quarantine()
+    {
+        var (originalPath, outputPath) = WriteFiles("Upgraded.mkv", "Upgraded.mkv", "ORIGINAL", "NEW");
+        var jobId = await SeedReadyJobAsync(originalPath, outputPath, verificationPassed: true);
+        var staged = ReplacementService.StagingPathFor(originalPath, jobId);
+        await SetCrossFilesystemReplacementAsync(allowed: true);
+        var moves = new List<(string From, string To)>();
+
+        var result = await ReplaceAsync(jobId,
+            canMoveAtomically: (from, to) => string.Equals(from, to, StringComparison.Ordinal),
+            moveFile: (from, to) =>
+            {
+                moves.Add((from, to));
+                var moved = FileMover.Move(from, to);
+                // Simulate an external upgrade arriving right at the quarantine boundary.
+                if (moves.Count == 1) File.WriteAllText(to, "UPGRADED-BY-SONARR");
+                return moved;
+            });
+
+        Assert.Equal(ReplacementResultKind.Failed, result.Kind);
+        // Step 2 must NEVER have run, so the stale output is never placed at originalPath.
+        Assert.Single(moves);
+        Assert.False(File.Exists(originalPath));
+        Assert.Equal("UPGRADED-BY-SONARR", File.ReadAllText(moves[0].To));
+        Assert.Equal("NEW", File.ReadAllText(outputPath));
+        Assert.False(File.Exists(staged));
+    }
+
+    [Fact]
+    public async Task Without_same_directory_atomic_rename_nothing_is_staged_to_avoid_double_copy()
+    {
+        var (originalPath, outputPath) = WriteFiles("NoAtomic.mkv", "NoAtomic.mkv", "ORIGINAL", "NEW");
+        var jobId = await SeedReadyJobAsync(originalPath, outputPath, verificationPassed: true);
+        var moves = new List<(string From, string To)>();
+        await SetCrossFilesystemReplacementAsync(allowed: true);
+
+        var result = await ReplaceAsync(jobId, canMoveAtomically: (_, _) => false, moveFile: (from, to) =>
+        {
+            moves.Add((from, to));
+            return FileMover.Move(from, to);
+        });
+
+        Assert.Equal(ReplacementResultKind.Success, result.Kind);
+        Assert.Equal((outputPath, originalPath), moves[1]);
     }
 
     [Fact]
