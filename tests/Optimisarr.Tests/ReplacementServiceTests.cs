@@ -615,10 +615,17 @@ public sealed class ReplacementServiceTests : IDisposable
             moveFile: (from, to) =>
             {
                 moves.Add((from, to));
-                var moved = FileMover.Move(from, to);
-                // Simulate an external upgrade arriving right at the quarantine boundary.
-                if (moves.Count == 1) File.WriteAllText(to, "UPGRADED-BY-SONARR");
-                return moved;
+                if (moves.Count == 1)
+                {
+                    // Simulate an external upgrade arriving right at the quarantine boundary.
+                    // Move the guarded handle aside and place a fresh file at `to` so this works
+                    // on Windows too (where OpenGuard holds FileShare.Read | FileShare.Delete).
+                    File.Move(from, from + ".moved");
+                    Directory.CreateDirectory(Path.GetDirectoryName(to)!);
+                    File.WriteAllText(to, "UPGRADED-BY-SONARR");
+                    return new FileMoveResult(CrossFilesystem: false);
+                }
+                return FileMover.Move(from, to);
             });
 
         Assert.Equal(ReplacementResultKind.Failed, result.Kind);
