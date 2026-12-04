@@ -35,4 +35,32 @@ public sealed class DecodeHealthCheckTests
         Assert.True(delta >= 0 && delta < format, "max_interleave_delta must precede -f null");
         Assert.Equal("1", arguments[delta + 1]);
     }
+
+    [Fact]
+    public void Progress_tracker_counts_advancing_frames_even_when_out_time_is_pinned()
+    {
+        var tracker = new DecodeProgressTracker();
+
+        Assert.True(tracker.Observe("out_time=00:00:00.000000"));
+        Assert.False(tracker.Observe("out_time=00:00:00.000000"));
+        Assert.False(tracker.Observe("frame=0"));
+        Assert.True(tracker.Observe("frame=1"));
+        Assert.False(tracker.Observe("frame=1"));
+        Assert.False(tracker.Observe("frame=-1"));
+        Assert.False(tracker.Observe("frame=N/A"));
+        Assert.True(tracker.Observe("frame=  42"));
+        Assert.True(tracker.Observe("frame=512"));
+        Assert.False(tracker.Observe("out_time=N/A"));
+        Assert.True(tracker.Observe("frame=1024"));
+    }
+
+    [Fact]
+    public void Progress_tracker_still_tracks_out_time_for_audio_without_frames()
+    {
+        var tracker = new DecodeProgressTracker();
+
+        Assert.True(tracker.Observe("out_time=00:00:01.500000"));
+        Assert.False(tracker.Observe("out_time=00:00:01.500000"));
+        Assert.True(tracker.Observe("out_time=00:00:03.000000"));
+    }
 }

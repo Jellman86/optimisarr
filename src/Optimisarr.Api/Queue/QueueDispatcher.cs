@@ -1218,7 +1218,7 @@ public sealed partial class QueueDispatcher(
                 && !run.SizeGateFailed
                 && preparedWork.SoftwareFallbackArguments is { } softwareArguments
                 && (preparedWork.UsedHardwareDecode
-                        && HardwareDecodeFallback.ShouldRetryInSoftware(run.Log ?? run.Error)
+                        && HardwareDecodeFallback.ShouldRetryInSoftware(run.Log ?? run.Error, arguments)
                     || preparedWork.UsedHardwareToneMap
                         && HardwareToneMapFallback.ShouldRetryInSoftware(run.Log ?? run.Error)))
             {
@@ -1228,6 +1228,13 @@ public sealed partial class QueueDispatcher(
                 if (!await RetryAfterCleanupAsync(jobId, executionAttempt, spec.OutputPath, _ => { }, cancellationToken,
                     rejectedProcessLog: run.Log, rejectedError: FfmpegErrorInterpreter.Explain(run.Error) ?? run.Error)) return;
                 arguments = softwareArguments;
+                preparedWork = preparedWork with
+                {
+                    Arguments = arguments,
+                    SoftwareFallbackArguments = null,
+                    UsedHardwareDecode = false,
+                    UsedHardwareToneMap = false,
+                };
                 await BeginTranscodeAsync(
                     jobId,
                     spec,

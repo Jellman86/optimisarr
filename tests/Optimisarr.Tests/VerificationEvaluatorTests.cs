@@ -1966,6 +1966,37 @@ public sealed class VerificationEvaluatorTests
         Assert.Equal(CheckOutcome.Failed, Outcome(report, SyncCheck));
     }
 
+    [Fact]
+    public void A_padded_avi_with_delayed_first_video_packet_passes_sync_timeline_and_duration()
+    {
+        // A short AVI whose header reports start_time = 0 for both streams while leading padding
+        // delays the first real video packet to 2.2s. Transcoding to Matroska writes the true 2.2s
+        // video start time; A/V sync must recognize the source's real offset without shrinking the
+        // source video span used by Source video timeline and Duration.
+        var input = Healthy() with
+        {
+            OriginalDurationSeconds = 45.0,
+            OutputDurationSeconds = 45.0,
+            OriginalVideoStartSeconds = 0.0,
+            OriginalAudioStartSeconds = 0.0,
+            OriginalVideoFirstPacketSeconds = 2.2,
+            OriginalAudioFirstPacketSeconds = 0.0,
+            OutputVideoStartSeconds = 2.2,
+            OutputAudioStartSeconds = 0.0,
+            OriginalTimestampsMeasured = true,
+            OriginalLastPresentationSeconds = 45.0,
+            OriginalAudioLastPresentationSeconds = 45.0,
+            TimestampsMeasured = true,
+            OutputLastPresentationSeconds = 45.0,
+        };
+
+        var report = VerificationEvaluator.Evaluate(input, VerificationPolicy.Default);
+
+        Assert.Equal(CheckOutcome.Passed, Outcome(report, SyncCheck));
+        Assert.Equal(CheckOutcome.Passed, Outcome(report, VerificationEvaluator.SourceVideoTimelineCheckName));
+        Assert.Equal(CheckOutcome.Passed, Outcome(report, "Duration"));
+    }
+
     private const string HdrCheck = "HDR signal";
 
     [Fact]

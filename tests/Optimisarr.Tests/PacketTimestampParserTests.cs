@@ -231,7 +231,27 @@ public sealed class PacketTimestampParserTests
         Assert.Equal(4, integrity.TimestampCount);
         Assert.Equal(1, integrity.NonMonotonicCount);
         Assert.Equal(0.16, integrity.LastPresentationSeconds);
+        Assert.Equal(0.0, integrity.FirstPresentationSeconds);
         Assert.Contains("0.08", integrity.FirstRegressionDetail);
+    }
+
+    [Fact]
+    public void Tracks_earliest_packet_timestamp_for_padded_decode_only_avi_streams()
+    {
+        const string csv = """
+        N/A,2.200000,0.040000
+        N/A,2.240000,0.040000
+        N/A,2.280000,0.040000
+        """;
+
+        var integrity = PacketTimestampParser.Parse(csv);
+
+        Assert.Equal(2.20, integrity.FirstPresentationSeconds!.Value, precision: 6);
+        Assert.Equal(2.20, VerificationEvaluator.EffectiveSourceStreamStart(0.0, integrity.FirstPresentationSeconds)!.Value, precision: 6);
+        // Normal files starting at 0.04s stay untouched.
+        Assert.Equal(0.0, VerificationEvaluator.EffectiveSourceStreamStart(0.0, 0.04)!.Value, precision: 6);
+        // Files whose header already carries a real non-zero start time keep the header value.
+        Assert.Equal(0.5, VerificationEvaluator.EffectiveSourceStreamStart(0.5, 2.20)!.Value, precision: 6);
     }
 
     [Fact]

@@ -556,6 +556,18 @@ public static class VerificationEvaluator
             ? Math.Max(0, last - (input.OriginalVideoStartSeconds ?? 0))
             : input.OriginalDurationSeconds;
 
+    /// <summary>
+    /// Containers such as AVI always declare stream <c>start_time = 0</c> even when leading
+    /// padding chunks delay the first real packet by seconds (e.g. video at 2.20s, audio at 0s).
+    /// When transcoded to Matroska, FFmpeg writes the true first-packet start time, which would
+    /// otherwise look like an introduced A/V sync drift.
+    /// </summary>
+    public static double? EffectiveSourceStreamStart(double? probedStartSeconds, double? firstPacketSeconds) =>
+        probedStartSeconds is { } probed && Math.Abs(probed) < 0.001
+            && firstPacketSeconds is { } first && double.IsFinite(first) && first > 0.5
+            ? first
+            : probedStartSeconds;
+
     private static VerificationCheck AvSync(VerificationInput input)
     {
         // A source can legitimately carry an inherent A/V start offset (audio priming, an
@@ -565,8 +577,13 @@ public static class VerificationEvaluator
         const double toleranceSeconds = 0.5;
         var outputOffset = input.OutputVideoStartSeconds!.Value - input.OutputAudioStartSeconds!.Value;
 
-        if (input.OriginalVideoStartSeconds is { } originalVideo
-            && input.OriginalAudioStartSeconds is { } originalAudio)
+        var effectiveOriginalVideo = EffectiveSourceStreamStart(
+            input.OriginalVideoStartSeconds, input.OriginalVideoFirstPacketSeconds);
+        var effectiveOriginalAudio = EffectiveSourceStreamStart(
+            input.OriginalAudioStartSeconds, input.OriginalAudioFirstPacketSeconds);
+
+        if (effectiveOriginalVideo is { } originalVideo
+            && effectiveOriginalAudio is { } originalAudio)
         {
             var originalOffset = originalVideo - originalAudio;
             var drift = Math.Abs(outputOffset - originalOffset);

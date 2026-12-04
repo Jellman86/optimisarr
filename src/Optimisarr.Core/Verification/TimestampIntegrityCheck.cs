@@ -14,11 +14,13 @@ public sealed record TimestampCheckResult(
     double? LastPresentationSeconds,
     // How many packets carried a timestamp. This is not necessarily the decoded frame count. Null
     // from an older worker's evidence, which then keeps timestamp pairing. See FramePairing.
-    int? PacketCount = null)
+    int? PacketCount = null,
+    // Earliest packet presentation (or decode) time, for containers like AVI whose header
+    // reports start_time = 0 even when leading padding delays the first real video packet.
+    double? FirstPresentationSeconds = null)
 {
     public static TimestampCheckResult NotMeasured { get; } = new(false, 0, null, null);
 }
-
 /// <summary>
 /// Reads the output's video packet timestamps with ffprobe and, via the pure
 /// <see cref="PacketTimestampParser"/>, tallies any decode timestamp that steps backward
@@ -152,7 +154,8 @@ public sealed class TimestampIntegrityCheck
             integrity.NonMonotonicCount,
             integrity.FirstRegressionDetail,
             integrity.LastPresentationSeconds,
-            integrity.TimestampCount);
+            integrity.TimestampCount,
+            integrity.FirstPresentationSeconds);
     }
 
     private static void KillQuietly(Process process)

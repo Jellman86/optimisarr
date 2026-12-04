@@ -13,7 +13,8 @@ public sealed record TimestampIntegrity(
     int TimestampCount,
     int NonMonotonicCount,
     string? FirstRegressionDetail,
-    double? LastPresentationSeconds);
+    double? LastPresentationSeconds,
+    double? FirstPresentationSeconds = null);
 
 /// <summary>
 /// Pure parser for one packet per line as <c>pts_time,dts_time,duration_time</c>, as emitted by
@@ -64,10 +65,17 @@ internal sealed class PacketTimestampAccumulator
     private int _regressions;
     private string? _firstRegression;
     private double? _previousDts;
+    private double? _earliestPts;
+    private double? _earliestDts;
     private double? _latestPts;
     private double? _lastPresentationEndpoint;
 
-    public TimestampIntegrity Result => new(_timestampCount, _regressions, _firstRegression, _lastPresentationEndpoint);
+    public TimestampIntegrity Result => new(
+        _timestampCount,
+        _regressions,
+        _firstRegression,
+        _lastPresentationEndpoint,
+        _earliestPts ?? _earliestDts);
 
     public void AddLine(string line)
     {
@@ -83,6 +91,11 @@ internal sealed class PacketTimestampAccumulator
 
         if (hasPts)
         {
+            if (_earliestPts is not { } earliest || pts < earliest)
+            {
+                _earliestPts = pts;
+            }
+
             var endpoint = fields.Length > 2 && TryParseSeconds(fields[2], out var duration)
                 ? pts + Math.Max(duration, 0)
                 : pts;
@@ -100,6 +113,11 @@ internal sealed class PacketTimestampAccumulator
         }
 
         if (!hasDts) return;
+
+        if (_earliestDts is not { } earliestDts || dts < earliestDts)
+        {
+            _earliestDts = dts;
+        }
 
         if (_previousDts is { } previous && dts < previous)
         {

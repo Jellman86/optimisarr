@@ -447,6 +447,8 @@ public sealed class VerificationService(
                 OutputColorRange: outputProbe.ColorRange,
                 OriginalVideoStartSeconds: originalProbe.VideoStartSeconds,
                 OriginalAudioStartSeconds: originalProbe.AudioStartSeconds,
+                OriginalVideoFirstPacketSeconds: originalTimestampResult.FirstPresentationSeconds,
+                OriginalAudioFirstPacketSeconds: originalAudioTimestampResult.FirstPresentationSeconds,
                 OutputVideoStartSeconds: outputProbe.VideoStartSeconds,
                 OutputAudioStartSeconds: outputProbe.AudioStartSeconds,
                 TimestampsMeasured: timestampResult.Measured,
