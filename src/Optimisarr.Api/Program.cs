@@ -216,6 +216,19 @@ builder.Services.AddDbContext<OptimisarrDbContext>(options =>
     options.UseSqlite($"Data Source={databasePath}");
 });
 
+// The queue feed of a large library is several MB of JSON per poll; it compresses about
+// tenfold. Only text types are listed, so media, previews and worker transfers are sent as they are.
+builder.Services.AddResponseCompression(options =>
+{
+    options.Providers.Add<Microsoft.AspNetCore.ResponseCompression.BrotliCompressionProvider>();
+    options.Providers.Add<Microsoft.AspNetCore.ResponseCompression.GzipCompressionProvider>();
+    options.MimeTypes = ["application/json", "application/problem+json", "text/javascript", "application/javascript", "text/css", "text/html"];
+});
+builder.Services.Configure<Microsoft.AspNetCore.ResponseCompression.BrotliCompressionProviderOptions>(
+    options => options.Level = System.IO.Compression.CompressionLevel.Fastest);
+builder.Services.Configure<Microsoft.AspNetCore.ResponseCompression.GzipCompressionProviderOptions>(
+    options => options.Level = System.IO.Compression.CompressionLevel.Fastest);
+
 var app = builder.Build();
 
 if (!AdminTokenAuth.Required(adminToken))
@@ -270,6 +283,7 @@ var staticFileOptions = new StaticFileOptions
     },
 };
 
+app.UseResponseCompression();
 app.UseDefaultFiles();
 app.UseStaticFiles(staticFileOptions);
 
