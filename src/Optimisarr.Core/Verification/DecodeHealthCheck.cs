@@ -107,7 +107,8 @@ public sealed class DecodeHealthCheck
         // The null muxer discards every wrapped_avframe immediately and needs no
         // 10-second interleave buffer. Without this, a 4K 10-bit file whose video and audio
         // packets sit seconds apart buffers ~240 uncompressed frames (~5.6 GiB RAM),
-        // pushing smaller hosts into page thrashing.
+        // pushing smaller hosts into page thrashing. Use 1 microsecond rather than 0, because
+        // FFmpeg treats 0 as unlimited buffering.
         "-max_interleave_delta", "1",
         "-f", "null", "-"
     ];

@@ -37,6 +37,34 @@ public sealed class HardwareDecodePolicyTests
             clipSeconds: null));
     }
 
+    // XviD/DivX and other uncommon source codecs lack hardware decode on most local GPUs; decoding
+    // them in software up front avoids format-negotiation failures and wasted first encode attempts.
+    [Theory]
+    [InlineData("mpeg4", false)]
+    [InlineData("MPEG4", false)]
+    [InlineData("msmpeg4v3", false)]
+    [InlineData("theora", false)]
+    [InlineData("h264", true)]
+    [InlineData(" H264 ", true)]
+    [InlineData("hevc", true)]
+    [InlineData("av1", true)]
+    [InlineData("vp9", true)]
+    [InlineData("mpeg2video", true)]
+    [InlineData("vc1", true)]
+    [InlineData("", true)]
+    [InlineData("   ", true)]
+    [InlineData(null, true)]
+    public void This_server_decodes_on_local_hardware_only_codecs_in_the_common_allowlist(string? sourceCodec, bool expected)
+    {
+        Assert.Equal(expected, HardwareDecodePolicy.ShouldUse(
+            configured: true,
+            isDisposable: false,
+            MediaKind.Video,
+            videoCodec: "hevc",
+            clipSeconds: null,
+            sourceDecodableHere: HardwareDecodePolicy.LocalHardwareDecodes(sourceCodec)));
+    }
+
     [Theory]
     [InlineData(MediaKind.Audio)]
     [InlineData(MediaKind.Image)]

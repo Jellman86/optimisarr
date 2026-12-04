@@ -2562,7 +2562,11 @@ public sealed partial class QueueDispatcher(
             // but that path is unproven here, and software decode is the one every filter is proven on.
             requiresSoftwareFilter: spec.DownscaleTo is not null
                 || spec.CropTo is not null
-                || spec.TargetFrameRate is not null);
+                || spec.TargetFrameRate is not null,
+            // Codecs outside the common local hardware-decode allowlist (such as XviD/DivX) decode
+            // in software here; remote workers keep their own proved decoders.
+            sourceDecodableHere: placement.IsRemote
+                || HardwareDecodePolicy.LocalHardwareDecodes(modelSourceProbe?.VideoCodec ?? media.VideoCodec));
         string? hardwareToneMapTransfer = null;
         var hardwareToneMapDolbyVision = media.IsDolbyVision;
         var verificationPolicy = ResolveVerificationPolicy(

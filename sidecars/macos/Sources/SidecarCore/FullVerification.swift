@@ -105,11 +105,14 @@ public struct FullVerification: Sendable {
     public init(runner: any TranscodeRunner = ProcessTranscodeRunner()) { self.runner = runner }
 
     static func decodeArguments(file: URL) -> [String] {
-        // Keep the null muxer from rounding valid pictures onto a coarse output clock.
+        // Keep the null muxer from rounding valid pictures onto a coarse output clock,
+        // and flush immediately (1 microsecond; 0 means unlimited) so multi-stream 4K files
+        // do not buffer seconds of uncompressed frames in memory.
         // Candidate packet timestamps are checked independently, without repairing them.
         ["-nostdin", "-xerror", "-v", "error", "-i", file.path,
          "-map", "0:V?", "-map", "0:a?",
-         "-fps_mode:v", "passthrough", "-enc_time_base:v", "demux", "-f", "null", "-"]
+         "-fps_mode:v", "passthrough", "-enc_time_base:v", "demux",
+         "-max_interleave_delta", "1", "-f", "null", "-"]
     }
 
     public func measure(contract: FullVerificationContract, ffmpeg: URL, ffprobe: URL?, source: URL,
