@@ -1723,6 +1723,40 @@ public sealed class ReplacementServiceTests : IDisposable
         }
     }
 
+    [Fact]
+    public async Task Same_filesystem_replacement_rejects_and_restores_when_output_mutates_after_rename()
+    {
+        var (original, output) = WriteFiles("proven-original.mkv", "proven-output.mkv", "ORIGINAL-BYTES", "OUTPUT-BYTES");
+        var jobId = await SeedReadyJobAsync(original, output, verificationPassed: true);
+        await SetDryRunModeAsync(false);
+
+        var moveIndex = 0;
+        var result = await ReplaceAsync(jobId, moveFile: (source, destination) =>
+        {
+            moveIndex++;
+            if (moveIndex == 2)
+            {
+                // Same-length tampering right after Step 2 must still fail Step 3.
+                // Move the guarded handle aside and place a fresh file at destination so this
+                // works on Windows too (where OpenGuard holds FileShare.Read | FileShare.Delete).
+                File.Move(source, source + ".moved");
+                Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
+                File.WriteAllText(destination, "TAMPER-BYTES");
+                return new FileMoveResult(CrossFilesystem: false);
+            }
+            return FileMover.Move(source, destination);
+        });
+
+        Assert.Equal(ReplacementResultKind.Failed, result.Kind);
+        // Step 3 rejected the tampered file; because the file at the final path no longer matches
+        // the verified output, recovery refuses to delete it and preserves the quarantined original.
+        await using var db = new OptimisarrDbContext(_options);
+        var replacement = await db.Replacements.AsNoTracking().SingleAsync();
+        Assert.Equal(ReplacementStatus.Pending, replacement.Status);
+        Assert.Equal("ORIGINAL-BYTES", File.ReadAllText(replacement.QuarantinePath));
+        Assert.Equal("TAMPER-BYTES", File.ReadAllText(original));
+    }
+
     private async Task<(int Id, int Attempt)> SeedBelowTargetJobAsync(
         string originalPath, string outputPath, string? otherFailedCheck = null, double minimum = 70)
     {
