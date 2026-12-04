@@ -53,6 +53,8 @@ public sealed record VerificationInput(
     string? OutputColorRange = null,
     double? OriginalVideoStartSeconds = null,
     double? OriginalAudioStartSeconds = null,
+    double? OriginalVideoFirstPacketSeconds = null,
+    double? OriginalAudioFirstPacketSeconds = null,
     double? OutputVideoStartSeconds = null,
     double? OutputAudioStartSeconds = null,
     bool TimestampsMeasured = false,

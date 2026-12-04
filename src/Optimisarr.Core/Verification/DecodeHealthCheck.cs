@@ -187,7 +187,7 @@ internal sealed class DecodeProgressTracker
         }
 
         if (line.StartsWith("frame=", StringComparison.Ordinal)
-            && long.TryParse(line.AsSpan("frame=".Length), System.Globalization.NumberStyles.None,
+            && long.TryParse(line.AsSpan("frame=".Length).Trim(), System.Globalization.NumberStyles.None,
                 System.Globalization.CultureInfo.InvariantCulture, out var frame)
             && frame > 0
             && (_lastFrame is not { } previousFrame || frame > previousFrame))

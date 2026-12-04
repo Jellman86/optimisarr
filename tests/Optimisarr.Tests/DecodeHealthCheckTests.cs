@@ -46,6 +46,9 @@ public sealed class DecodeHealthCheckTests
         Assert.False(tracker.Observe("frame=0"));
         Assert.True(tracker.Observe("frame=1"));
         Assert.False(tracker.Observe("frame=1"));
+        Assert.False(tracker.Observe("frame=-1"));
+        Assert.False(tracker.Observe("frame=N/A"));
+        Assert.True(tracker.Observe("frame=  42"));
         Assert.True(tracker.Observe("frame=512"));
         Assert.False(tracker.Observe("out_time=N/A"));
         Assert.True(tracker.Observe("frame=1024"));

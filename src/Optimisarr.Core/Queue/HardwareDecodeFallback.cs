@@ -83,7 +83,7 @@ public static class HardwareDecodeFallback
             && lowestFrame < catastrophicFloor;
     }
 
-    public static bool ShouldRetryInSoftware(string? ffmpegStderr)
+    public static bool ShouldRetryInSoftware(string? ffmpegStderr, IReadOnlyList<string>? encodeArguments = null)
     {
         if (string.IsNullOrWhiteSpace(ffmpegStderr))
         {
@@ -98,7 +98,9 @@ public static class HardwareDecodeFallback
             }
         }
 
-        return IsCopiedAudioTimestampAbort(ffmpegStderr);
+        var usedXerror = encodeArguments is null
+            || encodeArguments.Contains("-xerror", StringComparer.Ordinal);
+        return usedXerror && IsCopiedAudioTimestampAbort(ffmpegStderr);
     }
 
     // QSV/VA-API hardware decode passes -xerror so a GPU decode failure stops immediately.

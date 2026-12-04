@@ -577,8 +577,13 @@ public static class VerificationEvaluator
         const double toleranceSeconds = 0.5;
         var outputOffset = input.OutputVideoStartSeconds!.Value - input.OutputAudioStartSeconds!.Value;
 
-        if (input.OriginalVideoStartSeconds is { } originalVideo
-            && input.OriginalAudioStartSeconds is { } originalAudio)
+        var effectiveOriginalVideo = EffectiveSourceStreamStart(
+            input.OriginalVideoStartSeconds, input.OriginalVideoFirstPacketSeconds);
+        var effectiveOriginalAudio = EffectiveSourceStreamStart(
+            input.OriginalAudioStartSeconds, input.OriginalAudioFirstPacketSeconds);
+
+        if (effectiveOriginalVideo is { } originalVideo
+            && effectiveOriginalAudio is { } originalAudio)
         {
             var originalOffset = originalVideo - originalAudio;
             var drift = Math.Abs(outputOffset - originalOffset);

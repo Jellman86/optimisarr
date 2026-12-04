@@ -146,7 +146,8 @@ public sealed class HardwareDecodeFallbackTests
             "[out#0/matroska @ 0x5615c1724540] Error muxing a packet\n" +
             "Conversion failed!";
 
-        Assert.True(HardwareDecodeFallback.ShouldRetryInSoftware(tail));
+        Assert.True(HardwareDecodeFallback.ShouldRetryInSoftware(tail, ["-xerror", "-c:v", "hevc_qsv"]));
+        Assert.False(HardwareDecodeFallback.ShouldRetryInSoftware(tail, ["-c:v", "hevc_nvenc"]));
     }
 
     [Fact]

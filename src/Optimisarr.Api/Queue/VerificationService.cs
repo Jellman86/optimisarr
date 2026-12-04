@@ -445,10 +445,10 @@ public sealed class VerificationService(
                 OutputColorSpace: outputProbe.ColorSpace,
                 OriginalColorRange: originalProbe.ColorRange,
                 OutputColorRange: outputProbe.ColorRange,
-                OriginalVideoStartSeconds: VerificationEvaluator.EffectiveSourceStreamStart(
-                    originalProbe.VideoStartSeconds, originalTimestampResult.FirstPresentationSeconds),
-                OriginalAudioStartSeconds: VerificationEvaluator.EffectiveSourceStreamStart(
-                    originalProbe.AudioStartSeconds, originalAudioTimestampResult.FirstPresentationSeconds),
+                OriginalVideoStartSeconds: originalProbe.VideoStartSeconds,
+                OriginalAudioStartSeconds: originalProbe.AudioStartSeconds,
+                OriginalVideoFirstPacketSeconds: originalTimestampResult.FirstPresentationSeconds,
+                OriginalAudioFirstPacketSeconds: originalAudioTimestampResult.FirstPresentationSeconds,
                 OutputVideoStartSeconds: outputProbe.VideoStartSeconds,
                 OutputAudioStartSeconds: outputProbe.AudioStartSeconds,
                 TimestampsMeasured: timestampResult.Measured,

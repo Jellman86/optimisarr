@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Fix three false failures in verification. The decode stall watchdog now also counts advancing `frame=` lines, so a Matroska file with a cover image whose `out_time` stays at zero is no longer cut off. An encode that aborts on a backward timestamp in a copied audio stream under hardware decode is retried with software decode. A source AVI that declares a start time of zero but whose first packet comes seconds later no longer looks like an A/V sync drift in the output. No migration.
+- Fix three false encode and verification failures. The decode stall watchdog now also counts advancing `frame=` lines, so a Matroska file whose `out_time` stays at zero (such as one with an embedded cover image) is no longer cut off. An encode with `-xerror` under hardware decode that aborts on a backward timestamp in a copied audio stream is retried with software decode. A source AVI that declares a start time of zero while leading padding delays its first packet no longer triggers a false A/V sync drift failure, including when verified on a macOS worker. No migration. Contributed by [Sonnyvitus](https://github.com/Sonnyvitus) in [#636](https://github.com/Jellman86/optimisarr/pull/636).
 
 - Stop the decode check from holding seconds of uncompressed frames in memory. FFmpeg's null muxer buffered up to ten seconds of decoded 4K pictures when a file's video and audio packets sit far apart, which can run to several GiB. The check now passes `-max_interleave_delta 1`, so every checked picture is dropped at once. No migration.
 

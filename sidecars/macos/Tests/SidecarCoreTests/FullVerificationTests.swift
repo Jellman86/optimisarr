@@ -176,6 +176,17 @@ struct FullVerificationTests {
         #expect(parser.result.measured)
         #expect(parser.result.nonMonotonicCount == 1)
         #expect(parser.result.lastPresentationSeconds == 0.16)
+        #expect(parser.result.firstPresentationSeconds == 0.0)
+    }
+
+    @Test("earliest packet timestamp falls back to DTS for padded decode-only AVI streams")
+    func earliestPacketTimestampFallback() {
+        var parser = VerificationTimestampAccumulator()
+        for line in ["N/A,2.200000,0.040000", "N/A,2.240000,0.040000"] {
+            parser.append(line)
+        }
+        #expect(parser.result.measured)
+        #expect(parser.result.firstPresentationSeconds == 2.2)
     }
 
     @Test("missing and nonfinite timestamps are not successful evidence")

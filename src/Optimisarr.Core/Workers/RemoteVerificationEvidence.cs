@@ -95,7 +95,8 @@ public static class RemoteVerificationEvidenceValidator
 
     private static bool TimestampValid(TimestampCheckResult? value) =>
         value is { Measured: true, NonMonotonicCount: >= 0, LastPresentationSeconds: { } last }
-        && double.IsFinite(last);
+        && double.IsFinite(last)
+        && (value.FirstPresentationSeconds is not { } first || double.IsFinite(first));
 
     private static bool PositiveAudioSpan(TimestampCheckResult scan, string? probeJson)
     {

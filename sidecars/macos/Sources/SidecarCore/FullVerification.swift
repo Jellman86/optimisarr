@@ -20,6 +20,7 @@ public struct VerificationTimestamps: Codable, Sendable, Equatable {
     public let nonMonotonicCount: Int
     public let firstRegressionDetail: String?
     public let lastPresentationSeconds: Double?
+    public var firstPresentationSeconds: Double? = nil
 }
 
 public struct VerificationLoudness: Codable, Sendable, Equatable {
@@ -55,6 +56,8 @@ struct VerificationTimestampAccumulator {
     var count = 0
     var regressions = 0
     var previousDts: Double?
+    var earliestPts: Double?
+    var earliestDts: Double?
     var latestPts: Double?
     var lastPresentation: Double?
     var firstRegression: String?
@@ -68,6 +71,7 @@ struct VerificationTimestampAccumulator {
         let pts = number(0), dts = number(1)
         if pts != nil || dts != nil { count += 1 }
         if let pts {
+            earliestPts = earliestPts.map { min($0, pts) } ?? pts
             let endpoint = pts + max(0, number(2) ?? 0)
             // Reordered packets can carry a long decode span that does not extend presentation.
             if latestPts == nil || pts > latestPts! {
@@ -78,6 +82,7 @@ struct VerificationTimestampAccumulator {
             }
         }
         if let dts {
+            earliestDts = earliestDts.map { min($0, dts) } ?? dts
             if let previousDts, dts < previousDts {
                 regressions += 1
                 if firstRegression == nil { firstRegression = "decode timestamp went from \(previousDts)s back to \(dts)s" }
@@ -88,7 +93,8 @@ struct VerificationTimestampAccumulator {
 
     var result: VerificationTimestamps {
         VerificationTimestamps(measured: count > 0, nonMonotonicCount: regressions,
-            firstRegressionDetail: firstRegression, lastPresentationSeconds: lastPresentation)
+            firstRegressionDetail: firstRegression, lastPresentationSeconds: lastPresentation,
+            firstPresentationSeconds: earliestPts ?? earliestDts)
     }
 }
 
