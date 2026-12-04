@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Runtime.InteropServices;
+using Optimisarr.Api.Library;
 
 namespace Optimisarr.Api.Replacement;
 
@@ -9,8 +10,9 @@ internal enum RenameOutcome { Renamed, DestinationExists, CrossDevice, Unsupport
 /// A rename that can only ever be a rename. .NET's <see cref="File.Move(string, string)"/> quietly
 /// copies and then deletes the source when the two paths are on different mounts or volumes, which
 /// on Linux includes separate bind mounts of one filesystem, so a caller cannot tell a rename from
-/// an unverified copy. This never copies and never overwrites: it renames, or says why it did not,
-/// and every answer other than <see cref="RenameOutcome.Renamed"/> leaves both paths untouched.
+/// an unverified copy. This never copies and never overwrites: it renames (or links then unlinks on
+/// Linux filesystems that reject <c>RENAME_NOREPLACE</c>), or says why it did not, leaving both
+/// paths untouched on any non-exceptional outcome other than <see cref="RenameOutcome.Renamed"/>.
 /// </summary>
 internal static class RenameOnly
 {
@@ -21,12 +23,17 @@ internal static class RenameOnly
     private const int WindowsAccessDenied = 5, WindowsNotSameDevice = 17, WindowsFileExists = 80, WindowsAlreadyExists = 183;
 
     /// <summary>The link/unlink syscalls behind <see cref="LinkThenUnlink"/>, injectable for tests.</summary>
-    internal sealed record LinkOperations(Func<string, string, int> Link, Func<string, int> Unlink, Func<int> LastError);
+    internal sealed record LinkOperations(
+        Func<string, string, int> Link,
+        Func<string, int> Unlink,
+        Func<int> LastError,
+        Func<string, string?>? ReadIdentity = null);
 
-    private static readonly LinkOperations LinuxLinks = new(
+    internal static readonly LinkOperations LinuxLinks = new(
         (source, destination) => LinkFile(source, destination),
         path => UnlinkFile(path),
-        Marshal.GetLastPInvokeError);
+        Marshal.GetLastPInvokeError,
+        ExactFileIdentity.Read);
 
     public static RenameOutcome Rename(string source, string destination)
     {
@@ -39,10 +46,10 @@ internal static class RenameOnly
                 : RenameAt2(AtFdCwd, source, AtFdCwd, destination, RenameNoReplace);
             if (renamed == 0) return RenameOutcome.Renamed;
             var outcome = Interpret(Marshal.GetLastPInvokeError(), source);
-            // Fork: Unraid's user shares (shfs, FUSE) reject RENAME_NOREPLACE with EINVAL although a
-            // plain rename works, which turned every quarantine move into a full copy of the original.
-            // A hard link is just as unable to replace an existing name, so link-then-unlink keeps
-            // the no-replace promise without copying.
+            // Filesystems such as Unraid user shares (shfs, FUSE) reject RENAME_NOREPLACE with
+            // EINVAL even though hard links work, turning same-filesystem moves into full copies.
+            // A hard link refuses to replace an existing destination (EEXIST), preserving the
+            // no-replace contract without copying.
             return outcome == RenameOutcome.Unsupported && OperatingSystem.IsLinux()
                 ? LinkThenUnlink(source, destination, LinuxLinks)
                 : outcome;
@@ -56,8 +63,9 @@ internal static class RenameOnly
     /// <summary>
     /// Moves a name by linking the destination and then unlinking the source. <c>link</c> fails with
     /// EEXIST instead of replacing, so an existing destination is never touched. If the source name
-    /// cannot be removed, the new name is taken back so the move stays all-or-nothing; both names
-    /// point at the same data, so neither step can lose it.
+    /// cannot be removed, the new name is removed only while it still refers to the same inode; any
+    /// cleanup failure is reported in the thrown exception. Both names point at the same data, so
+    /// neither step can lose it.
     /// </summary>
     internal static RenameOutcome LinkThenUnlink(string source, string destination, LinkOperations operations)
     {
@@ -79,21 +87,43 @@ internal static class RenameOnly
         if (operations.Unlink(source) != 0)
         {
             var error = operations.LastError();
-            operations.Unlink(destination);
+            var cleanupDetail = TryRollbackLinkedDestination(source, destination, operations);
+            var suffix = cleanupDetail is null ? string.Empty : $" {cleanupDetail}";
             throw error is Eacces or Eperm
-                ? new UnauthorizedAccessException($"Permission denied moving {source}.")
-                : new IOException($"Could not remove {source} after linking it: {Marshal.GetPInvokeErrorMessage(error)}.");
+                ? new UnauthorizedAccessException($"Permission denied moving {source}.{suffix}")
+                : new IOException($"Could not remove {source} after linking it: {Marshal.GetPInvokeErrorMessage(error)}.{suffix}");
         }
 
         return RenameOutcome.Renamed;
+    }
+
+    private static string? TryRollbackLinkedDestination(string source, string destination, LinkOperations operations)
+    {
+        if (operations.ReadIdentity is { } readIdentity)
+        {
+            var sourceId = readIdentity(source);
+            var destinationId = readIdentity(destination);
+            if (sourceId is null || destinationId is null || !string.Equals(sourceId, destinationId, StringComparison.Ordinal))
+            {
+                return $"The linked destination {destination} was left in place because its file identity could not be confirmed to match {source}.";
+            }
+        }
+
+        if (operations.Unlink(destination) != 0)
+        {
+            var cleanupError = operations.LastError();
+            return $"Also could not remove the linked destination {destination} (remains on disk): {Marshal.GetPInvokeErrorMessage(cleanupError)}.";
+        }
+
+        return null;
     }
 
     private static RenameOutcome Interpret(int error, string source) => error switch
     {
         Eexist => RenameOutcome.DestinationExists,
         Exdev => RenameOutcome.CrossDevice,
-        // A filesystem or kernel without no-replace rename. No fallback is attempted here: the
-        // verified copy is slower, but it cannot lose a name the way link-then-unlink cleanup can.
+        // A filesystem or kernel without no-replace rename. On Linux, Rename() tries LinkThenUnlink
+        // next; where hard links are also unsupported, callers fall back to a verified copy.
         Einval or Enosys or EnotsupLinux or EnotsupDarwin => RenameOutcome.Unsupported,
         Eacces or Eperm => throw new UnauthorizedAccessException($"Permission denied moving {source}."),
         _ => throw new IOException($"Could not rename {source}: {Marshal.GetPInvokeErrorMessage(error)}."),
