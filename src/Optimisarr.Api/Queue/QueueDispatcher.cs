@@ -2656,7 +2656,9 @@ public sealed partial class QueueDispatcher(
             media.Width is > 0 && media.Height is > 0
                 ? new PictureSize(media.Width.Value, media.Height.Value)
                 : null,
-            SoftwareDecodeRetryReason: job.PreferSoftwareDecode ? HardwareDecodeFallback.SoftwareDecodeRetryReason : null,
+            SoftwareDecodeRetryReason: job.PreferSoftwareDecode
+                ? (job.RetryReason ?? HardwareDecodeFallback.SoftwareDecodeRetryReason)
+                : null,
             BypassSizePreflight: job.BypassSizePreflight,
             AdaptiveAudioQuality: library?.AdaptiveAudioQuality ?? false,
             AdaptiveImageQuality: library?.AdaptiveImageQuality ?? false,
