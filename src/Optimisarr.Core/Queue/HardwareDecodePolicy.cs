@@ -26,11 +26,28 @@ public static class HardwareDecodePolicy
         // A software picture filter — the downscale — cannot consume frames that a hardware
         // decoder left on the GPU; ffmpeg fails the graph outright. Decoding in software keeps the
         // filter working while the selected hardware encoder stays in use.
-        bool requiresSoftwareFilter = false) =>
+        bool requiresSoftwareFilter = false,
+        // A source this server's GPU cannot decode stays in system memory while the hardware-decode
+        // command omits hwupload, causing format negotiation to fail or wasting a first attempt.
+        bool sourceDecodableHere = true) =>
         configured
         && !requiresSoftwareFilter
+        && sourceDecodableHere
         && !(isDisposable
             && kind is not (MediaKind.Audio or MediaKind.Image)
             && videoCodec is not null
             && clipSeconds is > 0);
+
+    private static readonly HashSet<string> LocalHardwareDecodableCodecs = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "h264", "hevc", "av1", "vp8", "vp9", "mpeg2video", "vc1", "wmv3", "mjpeg"
+    };
+
+    /// <summary>
+    /// Whether this server should attempt local hardware decoding for this source codec. A missing
+    /// or blank codec leaves hardware decoding unchanged; any named codec outside the common
+    /// hardware-decodable allowlist decodes in software.
+    /// </summary>
+    public static bool LocalHardwareDecodes(string? sourceVideoCodec) =>
+        string.IsNullOrWhiteSpace(sourceVideoCodec) || LocalHardwareDecodableCodecs.Contains(sourceVideoCodec.Trim());
 }

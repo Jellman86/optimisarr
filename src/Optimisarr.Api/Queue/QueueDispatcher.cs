@@ -269,7 +269,7 @@ public sealed partial class QueueDispatcher(
         var replaced = 0;
         foreach (var jobId in jobIds)
         {
-            var guarded = await pauseManager.TryRunAutomaticActionAsync(async () =>
+            var guarded = await pauseManager.TryRunSerialAutomaticActionAsync(async () =>
             {
                 await using var replaceScope = scopeFactory.CreateAsyncScope();
                 var replacement = replaceScope.ServiceProvider.GetRequiredService<ReplacementService>();
@@ -2555,7 +2555,11 @@ public sealed partial class QueueDispatcher(
             // but that path is unproven here, and software decode is the one every filter is proven on.
             requiresSoftwareFilter: spec.DownscaleTo is not null
                 || spec.CropTo is not null
-                || spec.TargetFrameRate is not null);
+                || spec.TargetFrameRate is not null,
+            // Codecs outside the common local hardware-decode allowlist (such as XviD/DivX) decode
+            // in software here; remote workers keep their own proved decoders.
+            sourceDecodableHere: placement.IsRemote
+                || HardwareDecodePolicy.LocalHardwareDecodes(modelSourceProbe?.VideoCodec ?? media.VideoCodec));
         string? hardwareToneMapTransfer = null;
         var hardwareToneMapDolbyVision = media.IsDolbyVision;
         var verificationPolicy = ResolveVerificationPolicy(
@@ -4304,7 +4308,7 @@ public sealed partial class QueueDispatcher(
         // folder) leaves the job ReadyToReplace for a manual retry rather than touching the original.
         if (!requiresReview && work.AutoReplace && !dryRunMode)
         {
-            var guarded = await pauseManager.TryRunAutomaticActionAsync(async () =>
+            var guarded = await pauseManager.TryRunSerialAutomaticActionAsync(async () =>
             {
                 await using var scope = scopeFactory.CreateAsyncScope();
                 var replacement = scope.ServiceProvider.GetRequiredService<ReplacementService>();

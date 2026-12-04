@@ -206,6 +206,10 @@ internal static class WorkerLeaseEndpoints
     public static void MapWorkerLeaseEndpoints(this WebApplication app)
     {
         var claimHistory = new ConcurrentDictionary<int, ClaimHistory>();
+        // Serialize short worker-claim commits among themselves so two concurrent claims do not hit
+        // SQLite's BEGIN DEFERRED read-to-write upgrade SQLITE_BUSY, while remaining independent of
+        // long-running automatic replacements (which serialize on QueuePauseManager's own serial gate).
+        var claimCommitGate = new SemaphoreSlim(1, 1);
 
         // A worker asking for something to do. 204 when there is nothing it can run, which is the
         // ordinary answer most of the time and not an error.
@@ -524,9 +528,14 @@ internal static class WorkerLeaseEndpoints
                         continue;
                     }
 
-                    // Preparation may probe a source. Hold the pause transition only for the
-                    // short claim commit, so slow preparation cannot delay the operator's pause.
-                    var committed = await pauseManager.TryRunAutomaticActionAsync(async () =>
+                    // Preparation may probe a source. Hold the claim gate and pause guard only for
+                    // the short claim commit, so slow preparation cannot delay an operator's pause
+                    // and concurrent worker claims do not collide on SQLite's deferred write lock.
+                    AutomaticPauseGuardResult<ClaimAttempt> committed;
+                    await claimCommitGate.WaitAsync(cancellationToken);
+                    try
+                    {
+                        committed = await pauseManager.TryRunAutomaticActionAsync(async () =>
                     {
                         // Preparation can outlive a cancellation. Recheck while holding the write
                         // transaction so this claim cannot turn a cancelled job back into leased work.
@@ -673,7 +682,12 @@ internal static class WorkerLeaseEndpoints
                                 assignment.SourceDurationSeconds ?? job.MediaFile.DurationSeconds, job.MediaFile.Container, job.MediaFile.AudioCodecs,
                                 job.MediaFile.PixelFormat), assignment.Kind, assignment.AudioEncoder, assignment.PerceptualSearch, assignment.ImageEncoder,
                             assignment.PerceptualSearch is null ? null : scratchBytes));
-                    }, cancellationToken);
+                        }, cancellationToken);
+                    }
+                    finally
+                    {
+                        claimCommitGate.Release();
+                    }
                     if (!committed.Started) return Results.NoContent();
                     if (committed.Value?.Assignment is { } offered) return Results.Ok(offered);
                 }
