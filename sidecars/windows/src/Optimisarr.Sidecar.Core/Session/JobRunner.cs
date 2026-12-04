@@ -163,10 +163,10 @@ public sealed class JobRunner(
             var arguments = AssignmentPlaceholders.Resolve(encodeArguments, source, candidatePrefix);
 
             var encoded = 0d;
-            Task<TranscodeResult> Encode(IReadOnlyList<string> command) => WhileRenewing(
+            var result = await WhileRenewing(
                 pairing, assignment, RemoteStage.Encoding, () => encoded, cancellationToken,
                 token => transcoder.RunAsync(
-                    ffmpegPath, command, new InlineProgress(seconds =>
+                    ffmpegPath, arguments, new InlineProgress(seconds =>
                     {
                         encoded = seconds;
                         observe?.Invoke(new MonitorJob(assignment.JobId, assignment.Title,
@@ -174,18 +174,6 @@ public sealed class JobRunner(
                         if (previews is not null) _ = previews.TrySampleAsync(source, seconds, token);
                     }), token, assignment.MaxCandidateBytes is { } maximum
                         ? new OutputSizeBudget(candidate, maximum) : null));
-            var result = await Encode(arguments);
-
-            // NVDEC refused this source. Encode once more with software decoding, which
-            // the encode itself does not depend on; any other failure is reported as before.
-            if (!result.Succeeded && result.SizeBudgetExceededAtBytes is null && !cancellationToken.IsCancellationRequested
-                && CudaDecodeFallback.For(encodeArguments, result.ErrorTail) is { } softwareDecode
-                && AssignmentCommand.Refuse(softwareDecode, assignment.OutputExtension, allowLinuxDevices) is null)
-            {
-                report?.Invoke($"Job {assignment.JobId}: the GPU cannot decode this source; encoding again with software decoding");
-                encoded = 0;
-                result = await Encode(AssignmentPlaceholders.Resolve(softwareDecode, source, candidatePrefix));
-            }
 
             if (result.SizeBudgetExceededAtBytes is { } observed)
             {
