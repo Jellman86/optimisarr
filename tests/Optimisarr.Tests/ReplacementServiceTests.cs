@@ -1733,15 +1733,18 @@ public sealed class ReplacementServiceTests : IDisposable
         var moveIndex = 0;
         var result = await ReplaceAsync(jobId, moveFile: (source, destination) =>
         {
-            var moved = FileMover.Move(source, destination);
             moveIndex++;
             if (moveIndex == 2)
             {
-                // Same-length tampering right after Step 2 rename must still fail Step 3.
-                Thread.Sleep(20);
+                // Same-length tampering right after Step 2 must still fail Step 3.
+                // Move the guarded handle aside and place a fresh file at destination so this
+                // works on Windows too (where OpenGuard holds FileShare.Read | FileShare.Delete).
+                File.Move(source, source + ".moved");
+                Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
                 File.WriteAllText(destination, "TAMPER-BYTES");
+                return new FileMoveResult(CrossFilesystem: false);
             }
-            return moved;
+            return FileMover.Move(source, destination);
         });
 
         Assert.Equal(ReplacementResultKind.Failed, result.Kind);
