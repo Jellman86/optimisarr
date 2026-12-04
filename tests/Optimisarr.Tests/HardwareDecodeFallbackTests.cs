@@ -136,6 +136,8 @@ public sealed class HardwareDecodeFallbackTests
     public void Matching_is_case_insensitive()
     {
         Assert.True(HardwareDecodeFallback.ShouldRetryInSoftware("FAILED SETUP FOR FORMAT QSV"));
+        Assert.True(HardwareDecodeFallback.ShouldRetryInSoftware(
+            "[h264 @ 0x1] decoder->cvdl->cuvidCreateDecoder(&decoder->decoder, params) failed -> CUDA_ERROR_INVALID_VALUE: invalid argument"));
     }
 
     [Fact]

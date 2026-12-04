@@ -360,7 +360,9 @@ internal static class MediaAndQueueEndpoints
         // The queue feed and the diagnostics list. All query params are optional: status, libraryId, and
         // category (a FailureCategory) narrow the set; since/until (ISO-8601) bound a job's finished/enqueued
         // time; page/pageSize page the result. The body stays a JobDto array (so existing callers are
-        // unaffected); the pre-paging total is returned in the X-Total-Count header.
+        // unaffected); the pre-paging total is returned in the X-Total-Count header. Waiting,
+        // finished and cancelled jobs come without their large text fields unless full=true; a row's
+        // details read them from GET /api/jobs/{id}.
         app.MapGet("/api/jobs", async (
             string? status,
             bool? live,
@@ -370,6 +372,7 @@ internal static class MediaAndQueueEndpoints
             DateTimeOffset? until,
             int? page,
             int? pageSize,
+            bool? full,
             HttpResponse response,
             OptimisarrDbContext db,
             SettingsStore settingsStore,
@@ -414,7 +417,8 @@ internal static class MediaAndQueueEndpoints
                 Since = since,
                 Until = until,
                 Page = page ?? 1,
-                PageSize = pageSize ?? 0
+                PageSize = pageSize ?? 0,
+                Light = full != true
             }, cancellationToken, availability);
 
             response.Headers["X-Total-Count"] = result.Total.ToString();
@@ -426,6 +430,32 @@ internal static class MediaAndQueueEndpoints
         })
         .WithName("ListJobs")
         .Produces<IReadOnlyList<JobDto>>();
+
+        // One job with every field, for the details the queue opens on a row.
+        app.MapGet("/api/jobs/{id:int}", async (
+            int id,
+            OptimisarrDbContext db,
+            SettingsStore settingsStore,
+            RemoteWorkersFeature remoteWorkers,
+            ReplacementCoordinator replacementCoordinator,
+            QueueDispatcher dispatcher,
+            CancellationToken cancellationToken) =>
+        {
+            var queueSettings = await settingsStore.GetQueueSettingsAsync(cancellationToken);
+            var availability = await WorkerAvailability.ResolveAsync(
+                db, queueSettings.RemoteWorkersEnabled, remoteWorkers, DateTimeOffset.UtcNow, cancellationToken);
+            var result = await JobQueries.QueryAsync(db, new JobQuery { Id = id }, cancellationToken, availability);
+            return result.Items.FirstOrDefault() is { } job
+                ? Results.Ok(job with
+                {
+                    Finalizing = replacementCoordinator.IsActive(job.Id),
+                    WaitingForResources = job.Status == nameof(JobStatus.Queued) && dispatcher.IsLocallyHeldForCapacity(job.Id, job.ExecutionAttempt)
+                })
+                : ApiErrors.NotFound("job.notFound", $"No job with id {id}.", new { id });
+        })
+        .WithName("GetJob")
+        .Produces<JobDto>()
+        .Produces<ApiError>(StatusCodes.Status404NotFound);
 
         // Diagnostics: failed jobs grouped by classified reason (size-saving, container incompatibility,
         // replacement collision, …) with counts and recent samples, so "why are jobs failing?" is answerable

@@ -179,18 +179,52 @@
   // Updates arrive over SignalR (jobsChanged + jobProgress). A slow poll is kept
   // only as a safety net and to refresh queue status (free disk, running counts),
   // which is not pushed.
+  // A busy queue announces several changes a second (each replacement, lease and finish),
+  // and each used to fetch the whole list. The first change refreshes at once (keeping reconnects
+  // and single transitions immediate); changes arriving together or while a refresh is in flight
+  // share one trailing refresh, and the safety poll skips a beat while a refresh is on its way.
+  const CHANGE_SETTLE_MS = 1000
+  let changeTimer: ReturnType<typeof setTimeout> | null = null
+  let lastChangeLoadAt = -Infinity
+  let reloadQueued = false
+  let loadsInFlight = 0
+  function loadSoon() {
+    if (loadsInFlight > 0) {
+      reloadQueued = true
+      return
+    }
+    const elapsed = Date.now() - lastChangeLoadAt
+    if (elapsed >= CHANGE_SETTLE_MS) {
+      lastChangeLoadAt = Date.now()
+      void load()
+      return
+    }
+    if (changeTimer !== null) return
+    changeTimer = setTimeout(() => {
+      changeTimer = null
+      if (loadsInFlight > 0) {
+        reloadQueued = true
+        return
+      }
+      lastChangeLoadAt = Date.now()
+      void load()
+    }, CHANGE_SETTLE_MS - elapsed)
+  }
+
   $effect(() => {
     void load()
     void loadReplacementSettings()
     const unsubscribe = activity.subscribe({
-      onChanged: () => void load(),
+      onChanged: loadSoon,
       onProgress: applyProgress,
     })
-    const timer = setInterval(() => { if (!document.hidden) void load() }, 10000)
+    const timer = setInterval(() => { if (!document.hidden && loadsInFlight === 0) void load() }, 10000)
     return () => {
       disposed = true
       requestId++
+      detailRequestId++
       clearInterval(timer)
+      if (changeTimer !== null) clearTimeout(changeTimer)
       unsubscribe()
     }
   })
@@ -213,8 +247,14 @@
   }
 
   async function load() {
+    if (changeTimer !== null) {
+      clearTimeout(changeTimer)
+      changeTimer = null
+    }
+    reloadQueued = false
     const request = ++requestId
     const startedAtRevision = progressRevision
+    loadsInFlight++
     try {
       const [nextJobs, nextStatus] = await Promise.all([api.jobs(), api.queueStatus()])
       if (request !== requestId || disposed) return
@@ -239,10 +279,53 @@
       const present = new Set(nextJobs.map(job => job.id))
       for (const id of progressVersions.keys()) if (!present.has(id)) progressVersions.delete(id)
       loadError = null
+      if (selectedJobId !== null) ensureDetailLoaded(selectedJobId)
     } catch (err) {
       if (request === requestId && !disposed) loadError = err instanceof Error ? err.message : i18n.m.queue.error_load
     } finally {
+      loadsInFlight--
       if (request === requestId && !disposed) loading = false
+      if (reloadQueued && loadsInFlight === 0 && !disposed) {
+        reloadQueued = false
+        loadSoon()
+      }
+    }
+  }
+
+  // The list leaves out the report, arguments and attempt history of waiting, finished and
+  // cancelled jobs; the open details read them for their one job. Without an answer the row's own
+  // fields stay, and a newer list state (such as a retried job) never blends with an older detail.
+  const LIGHT_STATUSES = new Set(['Queued', 'Completed', 'Cancelled'])
+  let selectedDetail = $state<Job | null>(null)
+  let detailRequestId = 0
+
+  function detailMatchesRow(detail: Job | null, row: Job): detail is Job {
+    return detail !== null
+      && detail.id === row.id
+      && detail.status === row.status
+      && detail.executionAttempt === row.executionAttempt
+      && detail.finishedAt === row.finishedAt
+      && detail.verifiedAt === row.verifiedAt
+  }
+
+  function ensureDetailLoaded(id: number) {
+    const row = jobs.find(job => job.id === id)
+    if (!row || !LIGHT_STATUSES.has(row.status)) {
+      selectedDetail = null
+      detailRequestId++
+      return
+    }
+    if (detailMatchesRow(selectedDetail, row)) return
+    void loadDetail(id)
+  }
+
+  async function loadDetail(id: number) {
+    const request = ++detailRequestId
+    try {
+      const detail = await api.job(id)
+      if (request === detailRequestId && selectedJobId === id && !disposed) selectedDetail = detail
+    } catch {
+      // The details still show everything the list row carries.
     }
   }
 
@@ -258,7 +341,11 @@
     try {
       if (isActive(job.status)) await api.cancelJob(job.id)
       await api.removeJob(job.id)
-      if (selectedJobId === job.id) selectedJobId = null
+      if (selectedJobId === job.id) {
+        selectedJobId = null
+        selectedDetail = null
+        detailRequestId++
+      }
       await load()
     } catch (err) {
       error = err instanceof Error ? err.message : i18n.m.queue.error_remove
@@ -292,6 +379,10 @@
     retryingId = job.id
     try {
       await api.retryJob(job.id, higherQuality)
+      if (selectedJobId === job.id) {
+        selectedDetail = null
+        detailRequestId++
+      }
       await load()
     } catch (err) {
       error = err instanceof Error ? err.message : i18n.m.queue.error_retry
@@ -305,7 +396,11 @@
     excludingId = job.id
     try {
       await api.excludeFile(job.mediaFileId)
-      if (selectedJobId === job.id) selectedJobId = null
+      if (selectedJobId === job.id) {
+        selectedJobId = null
+        selectedDetail = null
+        detailRequestId++
+      }
       await load()
     } catch (err) {
       error = err instanceof Error ? err.message : i18n.m.queue.error_exclude
@@ -498,11 +593,29 @@
     return base.replace(/\.[^.]+$/, '').replace(/[._]+/g, ' ').trim() || null
   }
 
-  let selectedJob = $derived(jobs.find(job => job.id === selectedJobId) ?? null)
+  let selectedJob = $derived.by(() => {
+    const row = jobs.find(job => job.id === selectedJobId)
+    if (!row) return null
+    if (!LIGHT_STATUSES.has(row.status)) return row
+    const detail = detailMatchesRow(selectedDetail, row) ? selectedDetail : null
+    if (!detail) return row
+    // The row stays the authority on status and progress; the details only fill what it leaves out.
+    return {
+      ...row,
+      verificationReportJson: row.verificationReportJson ?? detail.verificationReportJson,
+      ffmpegArguments: row.ffmpegArguments ?? detail.ffmpegArguments,
+      attemptHistoryJson: row.attemptHistoryJson ?? detail.attemptHistoryJson,
+      perceptualSearchJson: row.perceptualSearchJson ?? detail.perceptualSearchJson,
+      soundtrackSearchJson: row.soundtrackSearchJson ?? detail.soundtrackSearchJson,
+    }
+  })
 
   async function selectRow(id: number, event: MouseEvent) {
     detailOpener = event.currentTarget instanceof HTMLElement ? event.currentTarget : null
     selectedJobId = id
+    selectedDetail = null
+    detailRequestId++
+    ensureDetailLoaded(id)
     diagnosticCapture = null
     diagnosticHistoryOpen = false
     diagnosticSummaryCopied = false
@@ -581,6 +694,8 @@
   async function closeDetails() {
     const id = selectedJobId
     selectedJobId = null
+    selectedDetail = null
+    detailRequestId++
     diagnosticCapture = null
     diagnosticLookupPending = false
     captureLookup++

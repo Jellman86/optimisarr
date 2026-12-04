@@ -1437,6 +1437,83 @@ public sealed class WorkerLeaseEndpointTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task A_worker_hardware_decode_refusal_switches_the_next_claim_to_software_decode()
+    {
+        await EnableRemoteWorkers();
+        var first = await PairWorker("CudaA", 1, ["hevc_nvenc"], ["cuda"]);
+        var second = await PairWorker("CudaB", 1, ["hevc_nvenc"], ["cuda"]);
+        var jobId = await QueueAJob(videoEncoder: null);
+
+        using var firstClaim = await first.PostAsJsonAsync("/api/workers/claim", new { });
+        Assert.Equal(HttpStatusCode.OK, firstClaim.StatusCode);
+        var firstBody = await firstClaim.Content.ReadFromJsonAsync<JsonElement>();
+        var firstLeaseId = firstBody.GetProperty("leaseId").GetString()!;
+        var firstArgs = firstBody.GetProperty("arguments").EnumerateArray().Select(a => a.GetString()!).ToList();
+        Assert.Contains("-hwaccel", firstArgs);
+        Assert.Contains("cuda", firstArgs);
+
+        using var released = await first.PostAsJsonAsync($"/api/workers/leases/{firstLeaseId}/release",
+            new
+            {
+                failure = "FFmpeg exited with code -40.\n"
+                    + "[h264 @ 0x1] decoder->cvdl->cuvidCreateDecoder(&decoder->decoder, params) failed -> CUDA_ERROR_INVALID_VALUE: invalid argument\n"
+                    + "[h264 @ 0x1] Failed setup for format cuda: hwaccel initialisation returned error."
+            });
+        Assert.Equal(HttpStatusCode.NoContent, released.StatusCode);
+
+        using (var scope = _api.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<OptimisarrDbContext>();
+            var job = await db.Jobs.AsNoTracking().SingleAsync(j => j.Id == jobId);
+            Assert.True(job.PreferSoftwareDecode);
+            Assert.Equal(HardwareDecodeFallback.WorkerHardwareDecodeRetryReason, job.RetryReason);
+            var attempt = Assert.Single(JobAttemptHistory.Read(job.AttemptHistoryJson));
+            Assert.Equal("WorkerHandback", attempt.Reason);
+            Assert.Equal("cuda", attempt.HardwareDecoder);
+            Assert.Contains("cuvidCreateDecoder", attempt.ProcessLog);
+        }
+
+        // The next claim uses server-built software decode with the GPU encoder and clears lease.HardwareDecoder.
+        using var secondClaim = await second.PostAsJsonAsync("/api/workers/claim", new { });
+        Assert.Equal(HttpStatusCode.OK, secondClaim.StatusCode);
+        var secondBody = await secondClaim.Content.ReadFromJsonAsync<JsonElement>();
+        var secondLeaseId = Guid.Parse(secondBody.GetProperty("leaseId").GetString()!);
+        var secondArgs = secondBody.GetProperty("arguments").EnumerateArray().Select(a => a.GetString()!).ToList();
+        Assert.DoesNotContain("-hwaccel", secondArgs);
+        Assert.DoesNotContain("-hwaccel_output_format", secondArgs);
+        Assert.Contains("hevc_nvenc", secondArgs);
+
+        using (var scope = _api.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<OptimisarrDbContext>();
+            var secondLease = await db.JobLeases.AsNoTracking().SingleAsync(l => l.Id == secondLeaseId);
+            Assert.Null(secondLease.HardwareDecoder);
+        }
+    }
+
+    [Fact]
+    public async Task A_worker_without_hardware_decode_does_not_flip_prefer_software_decode()
+    {
+        await EnableRemoteWorkers();
+        var worker = await PairWorker("CpuOnly", 1, ["libx265"], []);
+        var jobId = await QueueAJob(videoEncoder: null);
+
+        using var claimed = await worker.PostAsJsonAsync("/api/workers/claim", new { });
+        Assert.Equal(HttpStatusCode.OK, claimed.StatusCode);
+        var leaseId = (await claimed.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("leaseId").GetString()!;
+
+        using var released = await worker.PostAsJsonAsync($"/api/workers/leases/{leaseId}/release",
+            new { failure = "FFmpeg exited with code -40.\nImpossible to convert between the formats" });
+        Assert.Equal(HttpStatusCode.NoContent, released.StatusCode);
+
+        using var scope = _api.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<OptimisarrDbContext>();
+        var job = await db.Jobs.AsNoTracking().SingleAsync(j => j.Id == jobId);
+        Assert.False(job.PreferSoftwareDecode);
+        Assert.Null(job.RetryReason);
+    }
+
+    [Fact]
     public async Task Another_worker_may_still_take_a_job_one_worker_handed_back()
     {
         // The pause is per worker. A job one machine cannot encode may be exactly what another can,
