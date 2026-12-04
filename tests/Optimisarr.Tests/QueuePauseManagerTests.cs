@@ -346,6 +346,72 @@ public sealed class QueuePauseManagerTests
     }
 
     [Fact]
+    public async Task A_second_pause_after_a_cancelled_pause_still_waits_for_the_active_action()
+    {
+        var store = new RecordingStore();
+        var (manager, _) = Create(store, new RecordingSignals());
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var action = manager.TryRunAutomaticActionAsync(async () => { started.SetResult(); await release.Task; return "c"; }, CancellationToken.None);
+        await started.Task;
+        using var cancel = new CancellationTokenSource();
+
+        var firstPause = manager.PauseAsync(cancel.Token);
+        cancel.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => firstPause);
+
+        var secondPause = manager.PauseAsync(CancellationToken.None);
+        await Task.Delay(100);
+        Assert.False(secondPause.IsCompleted);
+        Assert.Empty(store.Writes);
+
+        release.SetResult();
+        await action;
+        await secondPause;
+        Assert.True(manager.IsPaused);
+        Assert.Equal([true], store.Writes);
+    }
+
+    [Fact]
+    public async Task A_throwing_automatic_action_still_allows_a_later_pause_and_serial_action()
+    {
+        var store = new RecordingStore();
+        var (manager, _) = Create(store, new RecordingSignals());
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            manager.TryRunAutomaticActionAsync<string>(() => throw new InvalidOperationException("sync boom"), CancellationToken.None));
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            manager.TryRunSerialAutomaticActionAsync<string>(async () =>
+            {
+                await Task.Yield();
+                throw new InvalidOperationException("async boom");
+            }, CancellationToken.None));
+
+        var followUp = await manager.TryRunSerialAutomaticActionAsync(() => Task.FromResult("ok"), CancellationToken.None);
+        Assert.True(followUp.Started);
+
+        await manager.PauseAsync(CancellationToken.None);
+        Assert.True(manager.IsPaused);
+    }
+
+    [Fact]
+    public async Task A_failed_pause_write_after_draining_leaves_actions_and_future_pauses_working()
+    {
+        var store = new RecordingStore { FailWrites = true };
+        var (manager, _) = Create(store, new RecordingSignals());
+
+        await Assert.ThrowsAsync<IOException>(() => manager.PauseAsync(CancellationToken.None));
+        Assert.False(manager.IsPaused);
+
+        var action = await manager.TryRunAutomaticActionAsync(() => Task.FromResult("ran"), CancellationToken.None);
+        Assert.True(action.Started);
+
+        store.FailWrites = false;
+        await manager.PauseAsync(CancellationToken.None);
+        Assert.True(manager.IsPaused);
+    }
+
+    [Fact]
     public async Task Shutdown_release_does_not_clear_the_durable_pause()
     {
         var encodes = new ActiveEncodeRegistry();
