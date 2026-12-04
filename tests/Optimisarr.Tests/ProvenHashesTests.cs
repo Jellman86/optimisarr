@@ -1,10 +1,10 @@
 using System.Security.Cryptography;
 using Optimisarr.Api.Replacement;
-using Optimisarr.Core.Queue;
 
 namespace Optimisarr.Tests;
 
-// The original is read once to hash it; later checks trust only a file provably unchanged.
+// A file hashed once is not read again during replacement while its atomic metadata snapshot holds
+// and its timestamps are settled; any write, copy, replacement, or unsettled stamp reads in full.
 public sealed class ProvenHashesTests : IDisposable
 {
     private readonly string _root = Path.Combine(Path.GetTempPath(), "proven-" + Guid.NewGuid().ToString("N"));
@@ -13,7 +13,6 @@ public sealed class ProvenHashesTests : IDisposable
 
     public void Dispose()
     {
-        ProvenHashes.ForgetAll();
         try { Directory.Delete(_root, recursive: true); } catch (IOException) { }
     }
 
@@ -26,35 +25,52 @@ public sealed class ProvenHashesTests : IDisposable
 
     private static string Sha(string path) => Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(path))).ToLowerInvariant();
 
-    // The change time comes from statx; where the platform has none (Windows), there is never a proof
-    // and every check reads the file, which is the safe side. These run in full on Linux, as in CI.
+    // Metadata proofs require statx (Linux) or stat (macOS); Windows always re-hashes safely.
     private static bool Stamped(string path) => ProvenHashes.Read(path) is not null;
 
+    private static DateTimeOffset SettledNowFor(string path)
+    {
+        var snap = ProvenHashes.Read(path);
+        var basis = snap is { } s
+            ? DateTimeOffset.FromUnixTimeSeconds(Math.Max(s.Change.Seconds, s.Modified.Seconds))
+            : DateTimeOffset.UtcNow;
+        return basis.AddSeconds(5);
+    }
+
     [Fact]
-    public async Task A_file_hashed_once_is_not_read_again_while_it_is_unchanged()
+    public async Task A_settled_file_hashed_once_holds_its_proof_while_unchanged()
     {
         var path = Original();
-        var hash = await ProvenHashes.HashAttemptAsync(path, "gone", CancellationToken.None);
-        Assert.Equal(Sha(path), hash);
+        var hash = Sha(path);
         if (!Stamped(path)) return;
 
+        // Freshly created files (< 2s old) must not be cached until settled.
+        var freshStamp = ProvenHashes.Read(path)!.Value;
+        var freshTime = DateTimeOffset.FromUnixTimeSeconds(freshStamp.Change.Seconds)
+            .AddTicks(freshStamp.Change.Nanoseconds / 100);
+        Assert.True(await ProvenHashes.MatchesAsync(path, hash, CancellationToken.None, now: freshTime.AddMilliseconds(500)));
+        Assert.False(ProvenHashes.Holds(path, hash));
+
+        // Once settled, MatchesAsync records the proof and subsequent checks hold.
+        Assert.True(await ProvenHashes.MatchesAsync(path, hash, CancellationToken.None, now: SettledNowFor(path)));
         Assert.True(ProvenHashes.Holds(path, hash));
-        Assert.True(await ProvenHashes.RequireMatchAsync(path, hash, "changed", CancellationToken.None));
     }
 
     [Fact]
     public async Task A_write_ends_the_proof()
     {
         var path = Original();
-        var hash = await ProvenHashes.HashAttemptAsync(path, "gone", CancellationToken.None);
+        var hash = Sha(path);
         if (!Stamped(path)) return;
+
+        Assert.True(await ProvenHashes.MatchesAsync(path, hash, CancellationToken.None, now: SettledNowFor(path)));
+        Assert.True(ProvenHashes.Holds(path, hash));
 
         await Task.Delay(20);
         File.AppendAllText(path, "!");
 
         Assert.False(ProvenHashes.Holds(path, hash));
-        await Assert.ThrowsAsync<AttemptContentChangedException>(() =>
-            ProvenHashes.RequireMatchAsync(path, hash, "changed", CancellationToken.None));
+        Assert.False(await ProvenHashes.MatchesAsync(path, hash, CancellationToken.None));
     }
 
     [Fact]
@@ -62,8 +78,10 @@ public sealed class ProvenHashesTests : IDisposable
     {
         // What Sonarr or Radarr does on an upgrade: a new file moved over the old path.
         var path = Original("same size A");
-        var hash = await ProvenHashes.HashAttemptAsync(path, "gone", CancellationToken.None);
+        var hash = Sha(path);
         if (!Stamped(path)) return;
+
+        Assert.True(await ProvenHashes.MatchesAsync(path, hash, CancellationToken.None, now: SettledNowFor(path)));
 
         var other = Original("same size B");
         File.Move(other, path, overwrite: true);
@@ -76,54 +94,70 @@ public sealed class ProvenHashesTests : IDisposable
     public async Task Only_the_hash_that_was_proven_holds()
     {
         var path = Original();
-        await ProvenHashes.HashAttemptAsync(path, "gone", CancellationToken.None);
+        var hash = Sha(path);
+        if (!Stamped(path)) return;
+
+        Assert.True(await ProvenHashes.MatchesAsync(path, hash, CancellationToken.None, now: SettledNowFor(path)));
 
         Assert.False(ProvenHashes.Holds(path, new string('a', 64)));
         Assert.False(ProvenHashes.Holds(path, null));
     }
 
     [Fact]
-    public async Task A_proof_follows_its_file_through_a_rename_but_not_a_write_or_a_copy()
+    public async Task A_settled_proof_carries_locally_across_rename_without_caching_an_unsettled_ctime()
     {
-        // Replacing renames the original into quarantine and the output into its place.
         var renamed = Original("renamed bytes");
         var written = Original("written bytes");
         var copied = Original("copied bytes");
+        if (!Stamped(renamed)) return;
+
+        var settledNow = SettledNowFor(copied);
         var hashes = new Dictionary<string, string>();
         foreach (var path in new[] { renamed, written, copied })
-            hashes[path] = await ProvenHashes.HashAttemptAsync(path, "gone", CancellationToken.None);
-        if (!Stamped(renamed)) return;
-        await Task.Delay(2100);
+        {
+            hashes[path] = Sha(path);
+            Assert.True(await ProvenHashes.MatchesAsync(path, hashes[path], CancellationToken.None, now: settledNow));
+        }
 
-        var proof = ProvenHashes.BeforeRename(renamed, hashes[renamed]);
+        var carry = ProvenHashes.BeforeRename(renamed, hashes[renamed], settledNow);
+        Assert.NotNull(carry);
         var quarantined = Path.Combine(_root, "trash", "renamed.mkv");
         Directory.CreateDirectory(Path.GetDirectoryName(quarantined)!);
         File.Move(renamed, quarantined);
-        Assert.True(ProvenHashes.AfterRename(proof, quarantined));
-        Assert.True(ProvenHashes.Holds(quarantined, hashes[renamed]));
-        Assert.True(await ProvenHashes.MatchesAsync(quarantined, hashes[renamed], CancellationToken.None));
+        var localProof = ProvenHashes.AfterRename(carry, quarantined);
+        Assert.NotNull(localProof);
+        // The carried proof holds locally for this replacement, but is NOT inserted into the
+        // global cache with an unsettled ctime.
+        Assert.True(ProvenHashes.Holds(localProof, quarantined, hashes[renamed]));
+        Assert.False(ProvenHashes.Holds(quarantined, hashes[renamed]));
+        Assert.True(await ProvenHashes.MatchesAsync(quarantined, hashes[renamed], CancellationToken.None, localProof));
 
-        // Same size, same file, but written after the rename.
-        proof = ProvenHashes.BeforeRename(written, hashes[written]);
+        // Same size, same inode, but modified after the rename: local carry fails.
+        carry = ProvenHashes.BeforeRename(written, hashes[written], settledNow);
         var placed = written + ".placed";
         File.Move(written, placed);
+        await Task.Delay(20);
         await using (var stream = new FileStream(placed, FileMode.Open, FileAccess.Write))
             stream.Write("WRITTEN"u8);
-        Assert.False(ProvenHashes.AfterRename(proof, placed));
-        Assert.False(ProvenHashes.Holds(placed, hashes[written]));
+        Assert.Null(ProvenHashes.AfterRename(carry, placed));
 
-        // A copy keeps size and modification time but is another file.
-        proof = ProvenHashes.BeforeRename(copied, hashes[copied]);
+        // A copy keeps size and modification time, but gets a new inode: local carry fails.
+        carry = ProvenHashes.BeforeRename(copied, hashes[copied], settledNow);
         var copy = copied + ".copy";
         File.Copy(copied, copy);
         File.SetLastWriteTimeUtc(copy, File.GetLastWriteTimeUtc(copied));
         File.Delete(copied);
-        Assert.False(ProvenHashes.AfterRename(proof, copy));
+        Assert.Null(ProvenHashes.AfterRename(carry, copy));
 
-        // A proof of a file changed a moment ago is not carried: a write could share its clock tick.
+        // An unsettled file (created at current clock) never caches or carries a proof.
         var fresh = Original("fresh bytes");
-        var freshHash = await ProvenHashes.HashAttemptAsync(fresh, "gone", CancellationToken.None);
-        Assert.Null(ProvenHashes.BeforeRename(fresh, freshHash));
-        Assert.Null(ProvenHashes.BeforeRename(quarantined, new string('a', 64)));
+        var freshHash = Sha(fresh);
+        var freshSnap = ProvenHashes.Read(fresh)!.Value;
+        var freshNow = DateTimeOffset.FromUnixTimeSeconds(freshSnap.Change.Seconds)
+            .AddTicks(freshSnap.Change.Nanoseconds / 100)
+            .AddMilliseconds(500);
+        Assert.True(await ProvenHashes.MatchesAsync(fresh, freshHash, CancellationToken.None, now: freshNow));
+        Assert.Null(ProvenHashes.BeforeRename(fresh, freshHash, freshNow));
+        Assert.Null(ProvenHashes.BeforeRename(quarantined, new string('a', 64), settledNow));
     }
 }

@@ -6,136 +6,136 @@ namespace Optimisarr.Api.Replacement;
 /// <summary>
 /// A file whose bytes were hashed, and proof that it is still the same file since.
 ///
-/// <para>Judging and replacing a result can check the same file multiple times, each a full SHA-256
-/// of 10–17 GB on a BluRay. A read that hashes the whole file records the file's identity (device
-/// and inode), size and change time (ctime) from before and after the read; the proof stands only
-/// when all three held still. A later check that finds the same three is the same bytes: every
-/// write, truncation, rename-over or replacement changes the inode or the ctime, and the ctime is
-/// kept by the kernel and cannot be set back by a program. Anything else, a missing stamp included,
-/// reads the file in full as before.</para>
+/// <para>A replacement can check the same file more than once, each a full SHA-256 of 10-17 GB on a
+/// large video. A read that hashes the whole file captures an atomic metadata snapshot (device and
+/// inode, size, change time, and modification time) before and after the read; the proof is cached
+/// only when all fields held still and the change time is settled (older than <see cref="SettledAge"/>),
+/// preventing a same-clock-tick write race. Anything else, a missing stamp included, reads the file
+/// in full as before.</para>
 ///
-/// <para>Replacing renames both files (original into quarantine, output into its place), and a
-/// rename changes the change time, so both used to be read in full again. A rename keeps the file
-/// itself; <see cref="BeforeRename"/> and <see cref="AfterRename"/> carry the proof across when
-/// identity, size and modification time all held.</para>
-///
-/// <para>Shared by the whole process; paths are the key, and only the latest proof per path is kept.</para>
+/// <para>Replacing renames files (original into quarantine, output into its place), and a rename
+/// advances the change time while preserving the inode, size, and modification time.
+/// <see cref="BeforeRename"/> and <see cref="AfterRename"/> carry a settled proof across a rename
+/// into a locally-scoped <see cref="LocalProof"/> without storing an unsettled change time in the
+/// process-wide cache.</para>
 /// </summary>
 internal static class ProvenHashes
 {
-    internal readonly record struct Stamp(string Identity, (long Seconds, long Nanoseconds) Change, long Size);
+    private sealed record Proof(ExactFileIdentity.Snapshot Snapshot, string Hash);
 
-    private sealed record Proof(Stamp Stamp, string Hash);
+    /// <summary>A proof on its way to where its file is renamed.</summary>
+    internal readonly record struct Carried(ExactFileIdentity.Snapshot Snapshot, string Hash);
+
+    /// <summary>
+    /// A proof carried across one rename, scoped to the replacement operation that performed it.
+    /// Because a rename sets <c>ctime</c> to the current tick, this proof is never stored in the
+    /// process-wide cache; callers pass it explicitly to <see cref="MatchesAsync"/>.
+    /// </summary>
+    internal sealed record LocalProof(string Path, ExactFileIdentity.Snapshot Snapshot, string Hash);
 
     private static readonly ConcurrentDictionary<string, Proof> Proofs = new(StringComparer.Ordinal);
     private const int MaximumProofs = 512;
 
-    /// <summary>The identity, change time and size of the file at this path, or null when any is unavailable.</summary>
-    public static Stamp? Read(string path)
+    // A write lands in the filesystem clock tick of its moment. Requiring the stamp to be older
+    // than this ensures a concurrent write cannot share the recorded timestamp.
+    internal static readonly TimeSpan SettledAge = TimeSpan.FromSeconds(2);
+
+    /// <summary>The atomic metadata snapshot of the file at this path, or null when unavailable.</summary>
+    public static ExactFileIdentity.Snapshot? Read(string path) => ExactFileIdentity.ReadSnapshot(path);
+
+    /// <summary>
+    /// Remember that <paramref name="hash"/> is this file's content if its snapshot held still from
+    /// <paramref name="before"/> until now and its change time is settled.
+    /// </summary>
+    public static void Record(string path, ExactFileIdentity.Snapshot? before, string hash, DateTimeOffset? now = null)
     {
-        try
-        {
-            var identity = ExactFileIdentity.Read(path);
-            var change = ExactFileIdentity.ChangeStamp(path);
-            var file = new FileInfo(path);
-            return identity is not null && change is { } changed && file.Exists ? new Stamp(identity, changed, file.Length) : null;
-        }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
-        {
-            return null;
-        }
+        if (before is not { } snapshot || !FileContentIdentity.IsHash(hash) || !IsSettled(snapshot.Change, now ?? DateTimeOffset.UtcNow))
+            return;
+        if (Read(path) != snapshot)
+            return;
+        if (Proofs.Count >= MaximumProofs)
+            Proofs.Clear();
+        Proofs[Key(path)] = new Proof(snapshot, hash.ToLowerInvariant());
     }
 
-    /// <summary>Remember that <paramref name="hash"/> is this file's content, if it held still from <paramref name="before"/> until now.</summary>
-    public static void Record(string path, Stamp? before, string hash)
-    {
-        if (before is not { } stamp || !FileContentIdentity.IsHash(hash) || Read(path) != stamp) return;
-        if (Proofs.Count >= MaximumProofs) Proofs.Clear();
-        Proofs[Key(path)] = new Proof(stamp, hash.ToLowerInvariant());
-    }
-
-    /// <summary>True when the file at this path is, provably, still the one that hashed to <paramref name="hash"/>.</summary>
+    /// <summary>True when the file at this path is provably still the settled file that hashed to <paramref name="hash"/>.</summary>
     public static bool Holds(string path, string? hash) =>
         FileContentIdentity.IsHash(hash)
         && Proofs.TryGetValue(Key(path), out var proof)
         && string.Equals(proof.Hash, hash, StringComparison.OrdinalIgnoreCase)
-        && Read(path) == proof.Stamp;
+        && Read(path) == proof.Snapshot;
 
-    /// <summary>
-    /// <see cref="FileContentIdentity.RequireMatchAsync"/>, without the read when a proof stands.
-    /// True when the proof spared the read.
-    /// </summary>
-    public static async Task<bool> RequireMatchAsync(string path, string? expected, string detail, CancellationToken token)
+    /// <summary>True when a locally-carried post-rename proof still matches the file now at <paramref name="path"/>.</summary>
+    public static bool Holds(LocalProof? local, string path, string? hash) =>
+        local is not null
+        && FileContentIdentity.IsHash(hash)
+        && string.Equals(local.Path, Key(path), StringComparison.Ordinal)
+        && string.Equals(local.Hash, hash, StringComparison.OrdinalIgnoreCase)
+        && Read(path) == local.Snapshot;
+
+    /// <summary><see cref="FileContentIdentity.MatchesAsync"/>, skipping the full read when a proof stands.</summary>
+    public static async Task<bool> MatchesAsync(
+        string path,
+        string? expected,
+        CancellationToken token,
+        LocalProof? localProof = null,
+        DateTimeOffset? now = null)
     {
         token.ThrowIfCancellationRequested();
-        if (Holds(path, expected)) return true;
-        var before = Read(path);
-        await FileContentIdentity.RequireMatchAsync(path, expected, detail, token);
-        Record(path, before, expected!);
-        return false;
-    }
+        if (Holds(localProof, path, expected) || Holds(path, expected))
+            return true;
 
-    /// <summary><see cref="FileContentIdentity.HashAttemptAsync"/>, recording the proof of what it read.</summary>
-    public static async Task<string> HashAttemptAsync(string path, string detail, CancellationToken token)
-    {
         var before = Read(path);
-        var hash = await FileContentIdentity.HashAttemptAsync(path, detail, token);
-        Record(path, before, hash);
-        return hash;
-    }
-
-    /// <summary><see cref="FileContentIdentity.MatchesAsync"/>, without the read when a proof stands.</summary>
-    public static async Task<bool> MatchesAsync(string path, string? expected, CancellationToken token)
-    {
-        if (Holds(path, expected)) return true;
-        var before = Read(path);
-        if (!await FileContentIdentity.MatchesAsync(path, expected, token)) return false;
-        Record(path, before, expected!);
+        if (!await FileContentIdentity.MatchesAsync(path, expected, token))
+            return false;
+        Record(path, before, expected!, now);
         return true;
     }
 
-    /// <summary>A proof on its way to where its file is renamed.</summary>
-    internal readonly record struct Carried(Stamp Stamp, (long Seconds, long Nanoseconds) Modified, string Hash);
-
-    // A write lands in the clock tick of its moment. A change time this old means a write now carries
-    // a modification time the proven one cannot have.
-    private const long SettledSeconds = 2;
-
     /// <summary>
-    /// Just before a rename, the standing proof that this file is <paramref name="hash"/>, with
-    /// its modification time. Null without a standing proof, a modification time, or a change time that
-    /// has settled; the file is then read in full after the rename, as before.
+    /// Just before a rename, captures the standing settled proof for <paramref name="path"/>.
+    /// Returns null unless a standing proof exists and both change time and modification time are
+    /// settled; the file is then read in full after the move, as before.
     /// </summary>
-    public static Carried? BeforeRename(string path, string? hash)
+    public static Carried? BeforeRename(string path, string? hash, DateTimeOffset? now = null)
     {
-        if (!FileContentIdentity.IsHash(hash) || !Proofs.TryGetValue(Key(path), out var proof)
-            || !string.Equals(proof.Hash, hash, StringComparison.OrdinalIgnoreCase)) return null;
-        var modified = ExactFileIdentity.ModifiedStamp(path);
-        if (modified is not { } written || Read(path) != proof.Stamp
-            || DateTimeOffset.UtcNow.ToUnixTimeSeconds() - proof.Stamp.Change.Seconds < SettledSeconds) return null;
-        return new Carried(proof.Stamp, written, proof.Hash);
+        if (!FileContentIdentity.IsHash(hash)
+            || !Proofs.TryGetValue(Key(path), out var proof)
+            || !string.Equals(proof.Hash, hash, StringComparison.OrdinalIgnoreCase))
+            return null;
+
+        var reference = now ?? DateTimeOffset.UtcNow;
+        if (!IsSettled(proof.Snapshot.Change, reference) || !IsSettled(proof.Snapshot.Modified, reference))
+            return null;
+
+        return Read(path) == proof.Snapshot ? new Carried(proof.Snapshot, proof.Hash) : null;
     }
 
     /// <summary>
-    /// Just after the rename, the proof moves to <paramref name="destination"/> when the file
-    /// there is the same file, unwritten: same identity (device and inode), size and modification time.
-    /// A rename changes the change time, so that alone cannot carry it; a write sets the modification
-    /// time to its moment. A copy (another disk) has another identity and is read in full as before.
-    /// True when the proof moved.
+    /// Just after a rename, returns a locally-scoped proof for <paramref name="destination"/> when
+    /// the file there is the exact same inode, size, and modification time as before the rename.
+    /// A cross-filesystem copy gets a new inode and returns null so the caller hashes it in full.
     /// </summary>
-    public static bool AfterRename(Carried? carried, string destination)
+    public static LocalProof? AfterRename(Carried? carried, string destination)
     {
-        if (carried is not { } moved) return false;
-        var stamp = Read(destination);
-        if (stamp is not { } now || now.Identity != moved.Stamp.Identity || now.Size != moved.Stamp.Size
-            || ExactFileIdentity.ModifiedStamp(destination) is not { } written || written != moved.Modified
-            || Read(destination) != now) return false;
-        if (Proofs.Count >= MaximumProofs) Proofs.Clear();
-        Proofs[Key(destination)] = new Proof(now, moved.Hash);
-        return true;
+        if (carried is not { } moved)
+            return null;
+
+        var after = Read(destination);
+        if (after is not { } now
+            || now.Identity != moved.Snapshot.Identity
+            || now.Size != moved.Snapshot.Size
+            || now.Modified != moved.Snapshot.Modified)
+            return null;
+
+        return new LocalProof(Key(destination), now, moved.Hash);
     }
 
-    internal static void ForgetAll() => Proofs.Clear();
+    private static bool IsSettled((long Seconds, long Nanoseconds) stamp, DateTimeOffset now)
+    {
+        var stampTime = DateTimeOffset.FromUnixTimeSeconds(stamp.Seconds).AddTicks(stamp.Nanoseconds / 100);
+        return now - stampTime >= SettledAge;
+    }
 
     private static string Key(string path) => Path.GetFullPath(path);
 }
