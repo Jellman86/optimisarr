@@ -269,7 +269,7 @@ public sealed partial class QueueDispatcher(
         var replaced = 0;
         foreach (var jobId in jobIds)
         {
-            var guarded = await pauseManager.TryRunAutomaticActionAsync(async () =>
+            var guarded = await pauseManager.TryRunSerialAutomaticActionAsync(async () =>
             {
                 await using var replaceScope = scopeFactory.CreateAsyncScope();
                 var replacement = replaceScope.ServiceProvider.GetRequiredService<ReplacementService>();
@@ -4308,7 +4308,7 @@ public sealed partial class QueueDispatcher(
         // folder) leaves the job ReadyToReplace for a manual retry rather than touching the original.
         if (!requiresReview && work.AutoReplace && !dryRunMode)
         {
-            var guarded = await pauseManager.TryRunAutomaticActionAsync(async () =>
+            var guarded = await pauseManager.TryRunSerialAutomaticActionAsync(async () =>
             {
                 await using var scope = scopeFactory.CreateAsyncScope();
                 var replacement = scope.ServiceProvider.GetRequiredService<ReplacementService>();
