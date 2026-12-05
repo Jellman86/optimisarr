@@ -426,8 +426,8 @@ public sealed class LibraryInventoryServiceTests : IDisposable
     [Fact]
     public async Task Probing_a_music_file_records_the_tags_a_trim_would_lose_and_a_change_clears_them()
     {
-        var path = WriteMediaFile("Album/Rated.mp3");
-        await File.WriteAllBytesAsync(path, [.. MusicTagFixtures.Id3v2(4, MusicTagFixtures.Frame("POPM", [.. "x@y\0"u8.ToArray(), 196, 0, 0, 0, 5])),
+        var path = WriteMediaFile("Album/Timed.mp3");
+        await File.WriteAllBytesAsync(path, [.. MusicTagFixtures.Id3v2(4, MusicTagFixtures.Frame("SYLT", [0, .. "eng"u8.ToArray(), 2, 1, 0])),
             .. MusicTagFixtures.AudioFrames]);
         File.SetLastWriteTimeUtc(path, DateTime.UtcNow.AddHours(-2));
         var library = await CreateLibraryAsync(MediaType.Music);
@@ -439,7 +439,7 @@ public sealed class LibraryInventoryServiceTests : IDisposable
             var service = new LibraryInventoryService(db, new LibraryScanner(), new AudioProbe("mp3"), new ImageMarkerService(), new MusicTagService());
             var probed = await service.ProbeAsync(id, CancellationToken.None);
 
-            Assert.Equal("Trimming it without converting would lose or change some of its tags (POPM), so it is left alone.", probed!.TrimOnlyTagRefusal);
+            Assert.Equal("Some of its tags point at moments or places in the audio (SYLT), which a trim would move, so it is left alone.", probed!.TrimOnlyTagRefusal);
         }
 
         // The tags are edited: the old reason says nothing about the new file.
@@ -486,6 +486,35 @@ public sealed class LibraryInventoryServiceTests : IDisposable
 
         Assert.Equal(MediaFileStatus.Probed, probed!.Status);
         Assert.Equal("Its tags could not be read in full (reading them failed: the tag reader failed), so it is not trimmed without converting it.", probed.TrimOnlyTagRefusal);
+    }
+
+    private sealed class CoverArtVideoProbe(int pictures) : IMediaProbeService
+    {
+        public Task<MediaProbeResult> ProbeAsync(string path, CancellationToken cancellationToken) =>
+            Task.FromResult(MediaProbeService.Parse(
+                "{\"streams\":[{\"codec_type\":\"video\",\"codec_name\":\"h264\",\"width\":64,\"height\":64}"
+                + string.Concat(Enumerable.Repeat(",{\"codec_type\":\"video\",\"codec_name\":\"mjpeg\",\"disposition\":{\"attached_pic\":1}}", pictures))
+                + "],\"format\":{\"duration\":\"16\",\"format_name\":\"mov,mp4,m4a,3gp,3g2,mj2\"}}"));
+    }
+
+    [Theory]
+    [InlineData(1, null)]
+    [InlineData(2, "it has 2 pictures marked as cover art but only 1 in its tags, such as chapter pictures, and only those can be kept")]
+    public async Task Probing_an_mp4_video_records_whether_its_tags_and_cover_art_can_be_copied(int probedPictures, string? refusal)
+    {
+        var path = WriteMediaFile("Films/Film.mp4");
+        await File.WriteAllBytesAsync(path, Mp4TagFixtures.Video(Mp4TagFixtures.Box("udta",
+            Mp4TagFixtures.ItunesMeta(Mp4TagFixtures.Box("covr", Mp4TagFixtures.DataBox(13, Mp4TagFixtures.Jpeg))))));
+        File.SetLastWriteTimeUtc(path, DateTime.UtcNow.AddHours(-1));
+        var library = await CreateLibraryAsync(MediaType.Film);
+        await ScanAsync(library);
+        await using var db = new OptimisarrDbContext(_options);
+        var service = new LibraryInventoryService(db, new LibraryScanner(), new CoverArtVideoProbe(probedPictures), new ImageMarkerService(), new MusicTagService());
+
+        var probed = await service.ProbeAsync((await db.MediaFiles.SingleAsync()).Id, CancellationToken.None);
+
+        Assert.Equal(MediaKind.Video, probed!.MediaKind);
+        Assert.Equal(refusal, probed.Mp4TagRefusal);
     }
 
     private async Task<Library> CreateLibraryAsync(MediaType mediaType = MediaType.Tv)

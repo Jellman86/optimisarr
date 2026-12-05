@@ -25,4 +25,42 @@ public sealed class DecodeHealthCheckTests
         Assert.DoesNotContain("-t", arguments);
         Assert.Equal(new[] { "-f", "null", "-" }, arguments[^3..]);
     }
+
+    [Fact]
+    public void Decode_flushes_null_muxer_immediately_instead_of_buffering_interleave_delta()
+    {
+        var arguments = DecodeHealthCheck.BuildArguments("movie.mkv");
+        var delta = Array.IndexOf(arguments, "-max_interleave_delta");
+        var format = Array.IndexOf(arguments, "-f");
+        Assert.True(delta >= 0 && delta < format, "max_interleave_delta must precede -f null");
+        Assert.Equal("1", arguments[delta + 1]);
+    }
+
+    [Fact]
+    public void Progress_tracker_counts_advancing_frames_even_when_out_time_is_pinned()
+    {
+        var tracker = new DecodeProgressTracker();
+
+        Assert.True(tracker.Observe("out_time=00:00:00.000000"));
+        Assert.False(tracker.Observe("out_time=00:00:00.000000"));
+        Assert.False(tracker.Observe("frame=0"));
+        Assert.True(tracker.Observe("frame=1"));
+        Assert.False(tracker.Observe("frame=1"));
+        Assert.False(tracker.Observe("frame=-1"));
+        Assert.False(tracker.Observe("frame=N/A"));
+        Assert.True(tracker.Observe("frame=  42"));
+        Assert.True(tracker.Observe("frame=512"));
+        Assert.False(tracker.Observe("out_time=N/A"));
+        Assert.True(tracker.Observe("frame=1024"));
+    }
+
+    [Fact]
+    public void Progress_tracker_still_tracks_out_time_for_audio_without_frames()
+    {
+        var tracker = new DecodeProgressTracker();
+
+        Assert.True(tracker.Observe("out_time=00:00:01.500000"));
+        Assert.False(tracker.Observe("out_time=00:00:01.500000"));
+        Assert.True(tracker.Observe("out_time=00:00:03.000000"));
+    }
 }

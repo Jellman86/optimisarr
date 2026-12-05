@@ -20,6 +20,7 @@ public struct VerificationTimestamps: Codable, Sendable, Equatable {
     public let nonMonotonicCount: Int
     public let firstRegressionDetail: String?
     public let lastPresentationSeconds: Double?
+    public var firstPresentationSeconds: Double? = nil
 }
 
 public struct VerificationLoudness: Codable, Sendable, Equatable {
@@ -55,6 +56,8 @@ struct VerificationTimestampAccumulator {
     var count = 0
     var regressions = 0
     var previousDts: Double?
+    var earliestPts: Double?
+    var earliestDts: Double?
     var latestPts: Double?
     var lastPresentation: Double?
     var firstRegression: String?
@@ -68,6 +71,7 @@ struct VerificationTimestampAccumulator {
         let pts = number(0), dts = number(1)
         if pts != nil || dts != nil { count += 1 }
         if let pts {
+            earliestPts = earliestPts.map { min($0, pts) } ?? pts
             let endpoint = pts + max(0, number(2) ?? 0)
             // Reordered packets can carry a long decode span that does not extend presentation.
             if latestPts == nil || pts > latestPts! {
@@ -78,6 +82,7 @@ struct VerificationTimestampAccumulator {
             }
         }
         if let dts {
+            earliestDts = earliestDts.map { min($0, dts) } ?? dts
             if let previousDts, dts < previousDts {
                 regressions += 1
                 if firstRegression == nil { firstRegression = "decode timestamp went from \(previousDts)s back to \(dts)s" }
@@ -88,7 +93,8 @@ struct VerificationTimestampAccumulator {
 
     var result: VerificationTimestamps {
         VerificationTimestamps(measured: count > 0, nonMonotonicCount: regressions,
-            firstRegressionDetail: firstRegression, lastPresentationSeconds: lastPresentation)
+            firstRegressionDetail: firstRegression, lastPresentationSeconds: lastPresentation,
+            firstPresentationSeconds: earliestPts ?? earliestDts)
     }
 }
 
@@ -99,11 +105,14 @@ public struct FullVerification: Sendable {
     public init(runner: any TranscodeRunner = ProcessTranscodeRunner()) { self.runner = runner }
 
     static func decodeArguments(file: URL) -> [String] {
-        // Keep the null muxer from rounding valid pictures onto a coarse output clock.
+        // Keep the null muxer from rounding valid pictures onto a coarse output clock,
+        // and flush immediately (1 microsecond; 0 means unlimited) so multi-stream 4K files
+        // do not buffer seconds of uncompressed frames in memory.
         // Candidate packet timestamps are checked independently, without repairing them.
         ["-nostdin", "-xerror", "-v", "error", "-i", file.path,
          "-map", "0:V?", "-map", "0:a?",
-         "-fps_mode:v", "passthrough", "-enc_time_base:v", "demux", "-f", "null", "-"]
+         "-fps_mode:v", "passthrough", "-enc_time_base:v", "demux",
+         "-max_interleave_delta", "1", "-f", "null", "-"]
     }
 
     public func measure(contract: FullVerificationContract, ffmpeg: URL, ffprobe: URL?, source: URL,

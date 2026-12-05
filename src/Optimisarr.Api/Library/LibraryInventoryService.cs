@@ -214,6 +214,7 @@ public sealed class LibraryInventoryService(
             file.IsVariableFrameRate = null;
             file.AttachedPictureCount = 0;
             file.TrimOnlyTagRefusal = null;
+            file.Mp4TagRefusal = null;
             file.Width = null;
             file.Height = null;
             file.AudioCodecs = null;
@@ -407,6 +408,11 @@ public sealed class LibraryInventoryService(
             file.TrimOnlyTagRefusal = result.MediaKind == MediaKind.Audio && musicTags is not null && AudioTrimOnly.ReadsTags(file.Path)
                 ? TrimOnlyTags.Refusal(await ReadTagsAsync(musicTags, file.Path, cancellationToken))
                 : null;
+            // Read now so Candidates can say why a video's cover art is not kept before any job is queued.
+            file.Mp4TagRefusal = result.MediaKind == MediaKind.Video && musicTags is not null
+                && TranscodeSpecResolver.IsMp4Container(Path.GetExtension(file.Path))
+                ? Mp4MovieTagCarryOver.Refusal(await ReadMovieTagsAsync(musicTags, file.Path, cancellationToken), result.AttachedPictureCount)
+                : null;
             file.OptimisedMarker = result.OptimisedMarker
                 ?? (result.MediaKind == MediaKind.Image
                     ? await imageMarker.ReadAsync(file.Path, cancellationToken)
@@ -421,6 +427,19 @@ public sealed class LibraryInventoryService(
 
         await db.SaveChangesAsync(cancellationToken);
         return file;
+    }
+
+    // As for music: a failed read refuses copying the tags, never the probe.
+    private static async Task<Mp4MovieTagRead> ReadMovieTagsAsync(MusicTagService musicTags, string path, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await musicTags.ReadMovieTagsAsync(path, cancellationToken);
+        }
+        catch (Exception error) when (error is not OperationCanceledException)
+        {
+            return Mp4MovieTagRead.Unreadable($"reading them failed: {error.Message}");
+        }
     }
 
     // A failed tag read refuses the trim, never the probe: a file left at Discovered would be picked

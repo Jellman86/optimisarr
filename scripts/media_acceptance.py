@@ -55,7 +55,7 @@ def main():
     verification = parser.add_mutually_exclusive_group()
     verification.add_argument("--sidecar-verification", action="store_true", help="Require complete sidecar verification (already the fleet default)")
     verification.add_argument("--server-verification", action="store_true", help="Explicitly test the legacy server-verification mode")
-    parser.add_argument("--regression", choices=("house-corpus", "interactive-samples", "interactive-lifecycle", "subtitle-mux", "fractional-timing", "uneven-timing", "initial-pictures", "subtitle-overlap", "alac-copy", "audio", "soundtrack-quality", "image-quality", "quality-first", "quality-first-workers", "quality-first-source", "quality-first-webp", "quality-first-metadata", "quality-first-retry", "quality-first-ownership", "super-resolution"), help="Run a focused real-media regression matrix")
+    parser.add_argument("--regression", choices=("house-corpus", "interactive-samples", "interactive-lifecycle", "subtitle-mux", "fractional-timing", "uneven-timing", "initial-pictures", "subtitle-overlap", "alac-copy", "audio", "video-tags", "soundtrack-quality", "image-quality", "quality-first", "quality-first-workers", "quality-first-source", "quality-first-webp", "quality-first-metadata", "quality-first-retry", "quality-first-ownership", "super-resolution"), help="Run a focused real-media regression matrix")
     parser.add_argument("--super-resolution-binary", help="Real-ESRGAN executable on the test server; empty uses its bundled engine")
     parser.add_argument("--super-resolution-models", help="Real-ESRGAN root containing models on the test server")
     parser.add_argument("--tier", choices=("smoke", "fleet"), default="smoke")

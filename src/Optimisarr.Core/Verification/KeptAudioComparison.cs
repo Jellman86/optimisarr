@@ -32,6 +32,9 @@ public sealed record TagsKeptEvidence(MusicTagRead? Source, MusicTagRead? Output
 /// </summary>
 public sealed record Mp4TagEvidence(Mp4TagRead? Source, Mp4TagRead? Output, string? SourceLanguage = null);
 
+/// <summary>An MP4-family video's tags and the source's, read natively, when the source's were copied into it.</summary>
+public sealed record Mp4MovieTagEvidence(Mp4MovieTagRead? Source, Mp4MovieTagRead? Output);
+
 /// <summary>Reads the per-packet digests of FFmpeg's <c>framehash</c> muxer.</summary>
 public static class FrameHashParser
 {

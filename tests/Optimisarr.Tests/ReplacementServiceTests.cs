@@ -525,6 +525,172 @@ public sealed class ReplacementServiceTests : IDisposable
         Assert.Equal("NEW-SMALLER".Length, media.SizeBytes);
     }
 
+    // Across filesystems the slow copy happens while the original is still in place, so the
+    // library path is empty only for the instant of two renames (Plex and Sonarr never see it missing).
+
+    [Fact]
+    public async Task Across_filesystems_the_output_is_staged_beside_the_original_before_it_moves()
+    {
+        var (originalPath, outputPath) = WriteFiles("Staged.mkv", "Staged.mkv", "ORIGINAL", "NEW");
+        var jobId = await SeedReadyJobAsync(originalPath, outputPath, verificationPassed: true);
+        var staged = ReplacementService.StagingPathFor(originalPath, jobId);
+        var moves = new List<(string From, string To)>();
+        string? stagedAtQuarantine = null;
+        await SetCrossFilesystemReplacementAsync(allowed: true);
+
+        var result = await ReplaceAsync(jobId,
+            canMoveAtomically: (from, to) => string.Equals(from, to, StringComparison.Ordinal),
+            moveFile: (from, to) =>
+            {
+                if (moves.Count == 0) stagedAtQuarantine = File.Exists(staged) ? File.ReadAllText(staged) : null;
+                moves.Add((from, to));
+                return FileMover.Move(from, to);
+            });
+
+        Assert.Equal(ReplacementResultKind.Success, result.Kind);
+        Assert.Equal("NEW", stagedAtQuarantine);
+        Assert.Equal(originalPath, moves[0].From);
+        Assert.Equal((staged, originalPath), moves[1]);
+        Assert.Equal("NEW", File.ReadAllText(originalPath));
+        Assert.False(File.Exists(staged));
+        Assert.False(File.Exists(outputPath));
+        Assert.True(result.Replacement!.CrossFilesystem);
+        Assert.StartsWith(".", Path.GetFileName(staged)); // hidden from Plex, Sonarr and the library scan
+    }
+
+    [Fact]
+    public async Task A_failure_before_the_swap_removes_the_staged_copy_and_keeps_the_output()
+    {
+        var (originalPath, outputPath) = WriteFiles("Busy.mkv", "Busy.mkv", "ORIGINAL", "NEW");
+        var jobId = await SeedReadyJobAsync(originalPath, outputPath, verificationPassed: true);
+        var staged = ReplacementService.StagingPathFor(originalPath, jobId);
+        await SetCrossFilesystemReplacementAsync(allowed: true);
+
+        var result = await ReplaceAsync(jobId,
+            canMoveAtomically: (from, to) => string.Equals(from, to, StringComparison.Ordinal),
+            moveFile: (_, _) => throw new IOException("disk busy"));
+
+        Assert.Equal(ReplacementResultKind.Failed, result.Kind);
+        Assert.Equal("ORIGINAL", File.ReadAllText(originalPath));
+        Assert.Equal("NEW", File.ReadAllText(outputPath));
+        Assert.False(File.Exists(staged));
+    }
+
+    [Fact]
+    public async Task A_staged_replacement_keeps_the_work_output_when_final_verification_fails_after_swap()
+    {
+        var (originalPath, outputPath) = WriteFiles("CorruptSwap.mkv", "CorruptSwap.mkv", "ORIGINAL", "NEW");
+        var jobId = await SeedReadyJobAsync(originalPath, outputPath, verificationPassed: true);
+        var staged = ReplacementService.StagingPathFor(originalPath, jobId);
+        await SetCrossFilesystemReplacementAsync(allowed: true);
+        var moves = 0;
+
+        var result = await ReplaceAsync(jobId,
+            canMoveAtomically: (from, to) => string.Equals(from, to, StringComparison.Ordinal),
+            moveFile: (from, to) =>
+            {
+                moves++;
+                var moved = FileMover.Move(from, to);
+                // Corrupt the placed file right after Step 2 so Step 3 fails and rolls back.
+                if (moves == 2) File.WriteAllText(to, "BAD");
+                return moved;
+            });
+
+        Assert.Equal(ReplacementResultKind.Failed, result.Kind);
+        Assert.Equal("NEW", File.ReadAllText(outputPath));
+        Assert.False(File.Exists(staged));
+    }
+
+    [Fact]
+    public async Task A_staged_replacement_refuses_to_place_output_if_the_original_changed_at_quarantine()
+    {
+        var (originalPath, outputPath) = WriteFiles("Upgraded.mkv", "Upgraded.mkv", "ORIGINAL", "NEW");
+        var jobId = await SeedReadyJobAsync(originalPath, outputPath, verificationPassed: true);
+        var staged = ReplacementService.StagingPathFor(originalPath, jobId);
+        await SetCrossFilesystemReplacementAsync(allowed: true);
+        var moves = new List<(string From, string To)>();
+
+        var result = await ReplaceAsync(jobId,
+            canMoveAtomically: (from, to) => string.Equals(from, to, StringComparison.Ordinal),
+            moveFile: (from, to) =>
+            {
+                moves.Add((from, to));
+                if (moves.Count == 1)
+                {
+                    // Simulate an external upgrade arriving right at the quarantine boundary.
+                    // Move the guarded handle aside and place a fresh file at `to` so this works
+                    // on Windows too (where OpenGuard holds FileShare.Read | FileShare.Delete).
+                    File.Move(from, from + ".moved");
+                    Directory.CreateDirectory(Path.GetDirectoryName(to)!);
+                    File.WriteAllText(to, "UPGRADED-BY-SONARR");
+                    return new FileMoveResult(CrossFilesystem: false);
+                }
+                return FileMover.Move(from, to);
+            });
+
+        Assert.Equal(ReplacementResultKind.Failed, result.Kind);
+        // Step 2 must NEVER have run, so the stale output is never placed at originalPath.
+        Assert.Single(moves);
+        Assert.False(File.Exists(originalPath));
+        Assert.Equal("UPGRADED-BY-SONARR", File.ReadAllText(moves[0].To));
+        Assert.Equal("NEW", File.ReadAllText(outputPath));
+        Assert.False(File.Exists(staged));
+    }
+
+    [Fact]
+    public async Task Without_same_directory_atomic_rename_nothing_is_staged_to_avoid_double_copy()
+    {
+        var (originalPath, outputPath) = WriteFiles("NoAtomic.mkv", "NoAtomic.mkv", "ORIGINAL", "NEW");
+        var jobId = await SeedReadyJobAsync(originalPath, outputPath, verificationPassed: true);
+        var moves = new List<(string From, string To)>();
+        await SetCrossFilesystemReplacementAsync(allowed: true);
+
+        var result = await ReplaceAsync(jobId, canMoveAtomically: (_, _) => false, moveFile: (from, to) =>
+        {
+            moves.Add((from, to));
+            return FileMover.Move(from, to);
+        });
+
+        Assert.Equal(ReplacementResultKind.Success, result.Kind);
+        Assert.Equal((outputPath, originalPath), moves[1]);
+    }
+
+    [Fact]
+    public async Task Without_a_filesystem_boundary_nothing_is_staged()
+    {
+        var (originalPath, outputPath) = WriteFiles("Same.mkv", "Same.mkv", "ORIGINAL", "NEW");
+        var jobId = await SeedReadyJobAsync(originalPath, outputPath, verificationPassed: true);
+        var moves = new List<(string From, string To)>();
+        await SetCrossFilesystemReplacementAsync(allowed: true);
+
+        var result = await ReplaceAsync(jobId, canMoveAtomically: (_, _) => true, moveFile: (from, to) =>
+        {
+            moves.Add((from, to));
+            return FileMover.Move(from, to);
+        });
+
+        Assert.Equal(ReplacementResultKind.Success, result.Kind);
+        Assert.Equal((outputPath, originalPath), moves[1]);
+    }
+
+    [Fact]
+    public async Task Recovery_discards_a_staged_copy_left_by_an_interrupted_replacement()
+    {
+        var (originalPath, outputPath) = WriteFiles("Movie.avi", "Movie.mkv", "ORIGINAL", "NEW");
+        var jobId = await SeedReadyJobAsync(originalPath, outputPath, verificationPassed: true);
+        var finalPath = Path.Combine(_dataDir, "Movie.mkv");
+        var staged = ReplacementService.StagingPathFor(finalPath, jobId);
+        File.WriteAllText(staged, "NE"); // the copy was cut short
+        await SeedPendingReplacementAsync(jobId, originalPath, finalPath, Path.Combine(_trashDir, "pending-job", "Movie.avi"));
+
+        await using var db = new OptimisarrDbContext(_options);
+        Assert.Equal(1, await NewService(db).RecoverPendingAsync(CancellationToken.None));
+
+        Assert.Equal("ORIGINAL", File.ReadAllText(originalPath));
+        Assert.Equal("NEW", File.ReadAllText(outputPath));
+        Assert.False(File.Exists(staged));
+    }
+
     [Fact]
     public async Task Replace_ready_replaces_every_verified_ready_job_and_skips_unverified_jobs()
     {
@@ -1555,6 +1721,40 @@ public sealed class ReplacementServiceTests : IDisposable
             Assert.Equal(JobStatus.Failed, job.Status);
             Assert.Null(job.AcceptedBelowTargetAt);
         }
+    }
+
+    [Fact]
+    public async Task Same_filesystem_replacement_rejects_and_restores_when_output_mutates_after_rename()
+    {
+        var (original, output) = WriteFiles("proven-original.mkv", "proven-output.mkv", "ORIGINAL-BYTES", "OUTPUT-BYTES");
+        var jobId = await SeedReadyJobAsync(original, output, verificationPassed: true);
+        await SetDryRunModeAsync(false);
+
+        var moveIndex = 0;
+        var result = await ReplaceAsync(jobId, moveFile: (source, destination) =>
+        {
+            moveIndex++;
+            if (moveIndex == 2)
+            {
+                // Same-length tampering right after Step 2 must still fail Step 3.
+                // Move the guarded handle aside and place a fresh file at destination so this
+                // works on Windows too (where OpenGuard holds FileShare.Read | FileShare.Delete).
+                File.Move(source, source + ".moved");
+                Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
+                File.WriteAllText(destination, "TAMPER-BYTES");
+                return new FileMoveResult(CrossFilesystem: false);
+            }
+            return FileMover.Move(source, destination);
+        });
+
+        Assert.Equal(ReplacementResultKind.Failed, result.Kind);
+        // Step 3 rejected the tampered file; because the file at the final path no longer matches
+        // the verified output, recovery refuses to delete it and preserves the quarantined original.
+        await using var db = new OptimisarrDbContext(_options);
+        var replacement = await db.Replacements.AsNoTracking().SingleAsync();
+        Assert.Equal(ReplacementStatus.Pending, replacement.Status);
+        Assert.Equal("ORIGINAL-BYTES", File.ReadAllText(replacement.QuarantinePath));
+        Assert.Equal("TAMPER-BYTES", File.ReadAllText(original));
     }
 
     private async Task<(int Id, int Attempt)> SeedBelowTargetJobAsync(

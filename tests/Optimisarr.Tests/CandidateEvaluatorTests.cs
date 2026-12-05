@@ -652,6 +652,77 @@ public sealed class CandidateEvaluatorTests
         Assert.Contains("cover art", decision.Reason);
     }
 
+    [Theory]
+    [InlineData("Movies/Example.mp4", RuleProfile.ConservativeHevc)]
+    [InlineData("Movies/Example.mov", RuleProfile.CompatibilityH264)]
+    public void An_mp4_family_video_with_cover_art_is_re_encoded_into_mp4(string relativePath, RuleProfile profile)
+    {
+        // Its tags and cover art are copied in as the source's own boxes, and verified as those (#598).
+        var decision = CandidateEvaluator.Evaluate(
+            File(videoCodec: "mpeg4", container: "mov,mp4,m4a,3gp,3g2,mj2", relativePath: relativePath) with { AttachedPictureCount = 1 },
+            RuleProfileDefaults.For(profile));
+
+        Assert.True(decision.IsEligible, decision.Reason);
+    }
+
+    [Fact]
+    public void An_mp4_video_whose_tags_cannot_be_copied_keeps_its_cover_art_by_being_skipped()
+    {
+        var media = File(videoCodec: "mpeg4", container: "mov,mp4,m4a,3gp,3g2,mj2", relativePath: "Movies/Example.mp4")
+            with { AttachedPictureCount = 2, Mp4TagRefusal = "it has 2 pictures marked as cover art but only 1 in its tags, such as chapter pictures, and only those can be kept" };
+
+        var decision = CandidateEvaluator.Evaluate(media, RuleProfileDefaults.For(RuleProfile.ConservativeHevc));
+
+        Assert.False(decision.IsEligible);
+        Assert.Equal("Embedded cover art — it has 2 pictures marked as cover art but only 1 in its tags, such as chapter pictures, "
+            + "and only those can be kept, so the file is left untouched (#598)", decision.Reason);
+    }
+
+    [Fact]
+    public void An_mp4_video_without_cover_art_is_re_encoded_even_when_its_tags_cannot_be_copied() =>
+        // Its tags are written by FFmpeg as before #598.
+        Assert.True(CandidateEvaluator.Evaluate(
+            File(videoCodec: "mpeg4", container: "mov,mp4,m4a,3gp,3g2,mj2", relativePath: "Movies/Example.mp4") with { Mp4TagRefusal = "its tags can't be read exactly (x)" },
+            RuleProfileDefaults.For(RuleProfile.ConservativeHevc)).IsEligible);
+
+    [Fact]
+    public void A_mov_with_cover_art_whose_copied_audio_forces_matroska_is_skipped()
+    {
+        // The resolver writes copied TrueHD into Matroska, which cannot keep the cover (#598 review).
+        var media = File(videoCodec: "mpeg4", container: "mov,mp4,m4a,3gp,3g2,mj2", relativePath: "Movies/Example.mov")
+            with { AttachedPictureCount = 1, AudioCodecSummary = "truehd" };
+
+        var copyingAudio = RuleProfileDefaults.For(RuleProfile.ConservativeHevc) with { VideoAudioCodec = null };
+
+        var decision = CandidateEvaluator.Evaluate(media, copyingAudio);
+
+        Assert.False(decision.IsEligible);
+        Assert.Contains("cover art", decision.Reason);
+        // Converting the audio keeps MP4, and the cover with it.
+        Assert.True(CandidateEvaluator.Evaluate(media, RuleProfileDefaults.For(RuleProfile.ConservativeHevc)).IsEligible);
+    }
+
+    [Fact]
+    public void An_mp4_video_with_cover_art_is_not_re_encoded_into_matroska()
+    {
+        var decision = CandidateEvaluator.Evaluate(
+            File(videoCodec: "h264", container: "mov,mp4,m4a,3gp,3g2,mj2", relativePath: "Movies/Example.mp4") with { AttachedPictureCount = 1 },
+            RuleProfileDefaults.For(RuleProfile.ExperimentalAv1));
+
+        Assert.False(decision.IsEligible);
+        Assert.Contains("cover art", decision.Reason);
+    }
+
+    [Fact]
+    public void Track_cleanup_keeps_the_cover_art_of_an_mp4()
+    {
+        var rules = RuleProfileDefaults.For(RuleProfile.TrackCleanup) with { KeepSubtitleLanguages = new[] { "eng" } };
+        var media = File(container: "mov,mp4,m4a,3gp,3g2,mj2", relativePath: "Movies/Example.m4v")
+            with { SubtitleLanguages = new string?[] { "fra" }, AttachedPictureCount = 2 };
+
+        Assert.True(CandidateEvaluator.Evaluate(media, rules).IsEligible);
+    }
+
     [Fact]
     public void Track_cleanup_skips_a_video_with_embedded_cover_art()
     {

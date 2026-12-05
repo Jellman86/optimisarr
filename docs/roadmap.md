@@ -17,11 +17,46 @@ the replacement workflow is trustworthy.
 - Code and tests remain the source of truth. Never present roadmap work as
   shipped until the repository proves it. The converse matters too: an entry left
   describing finished work as outstanding sends effort at an item that has none.
-- Current delivery status reconciled against `dev` and the 0.2.24 release: **2026-10-28**, with
-  soundtrack, worker-search and release-check documentation reconciled again on **2026-11-02**.
-  Individually dated engineering and security assessments retain their own scope.
+- Current delivery status reconciled against `dev` and the 0.2.28 release: **2026-12-05**.
+  Earlier reconciliation notes below retain their own dates and scope.
 
-## Current delivery and follow-up, reconciled 2026-10-28
+## Current delivery status, reconciled 2026-12-05
+
+[0.2.28 is released](https://github.com/Jellman86/optimisarr/releases/tag/v0.2.28) on `main`.
+`dev` carries 15 unreleased changes in [`../CHANGELOG.md`](../CHANGELOG.md) ready for release
+0.2.29, with all `dev` CI workflows (`CI`, `Linux sidecar`, `CodeQL`, `Secret scan`) passing:
+
+- Verbatim MP4/M4V/MOV movie tags and embedded cover art preservation (#630, #598) and verbatim
+  MP3 ID3v2/ID3v1 preservation during trim-only silence removal (#629, #595).
+- `av1_vaapi` quality mapping via `-global_quality` on AV1's 0-255 scale (#628, #605), FFmpeg 9.1
+  for VMAF measurement (#622), four-thread frame counting (#626), and the Unraid Linux sidecar
+  template (#627, #617).
+- Nine contributor PRs from Sonnyvitus (#631 to #639): Unraid `shfs` hard-link-then-unlink move
+  fallback (#631), staged cross-filesystem replacement keeping the library path filled (#632),
+  local settled SHA-256 proof carry across same-filesystem renames (#633), lightweight `GET
+  /api/jobs` + `GET /api/jobs/{id}` with HTTP compression and live-refresh coalescing (#634),
+  immediate null-muxer flush in decode health checks (#635), decode stall watchdog `frame=`
+  progress, `-xerror` copied-audio DTS fallback and AVI first-packet A/V sync handling (#636),
+  local software decode for uncommon codecs such as XviD/DivX (#637), server-authoritative
+  software-decode fallback on worker GPU decode refusal (#638), and separate replacement/claim
+  locking so worker claims do not time out behind automatic replacements (#639, closing #620).
+
+**Active open PRs and issues on 2026-12-05:**
+
+- Open contributor PR: [#603](https://github.com/Jellman86/optimisarr/pull/603) (Windows tray
+  settings for work location and concurrency), reviewed on 2026-12-01 and awaiting author rework
+  or maintainer carry-over onto `SidecarConcurrency.Parse` and `WindowsWorkLocationFile`.
+- Open Dependabot PRs: `#539`, `#540`, and `#624` (.NET 11 major-version bumps; held while the
+  project targets .NET 10).
+- Open user-reported issues awaiting user feedback or follow-up: `#535` (updated with #629),
+  `#507`, `#536`, `#454`, and `#458`; plus Unraid Community Apps status `#552` and maintainer
+  tracking issues `#519`, `#491`, and `#397`.
+
+Next recommended actions from `dev`: cut release 0.2.29 to `main` following
+[`development/releasing.md`](development/releasing.md), and decide whether to carry over or wait
+on `#603`.
+
+## Historical delivery reconciliation, 2026-10-28 (0.2.24 to 0.2.27)
 
 [0.2.24 is released](https://github.com/Jellman86/optimisarr/releases/tag/v0.2.24).
 Experimental quality-first AAC/Opus/MP3 and JPEG/WebP workflows run on the server

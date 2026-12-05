@@ -51,7 +51,10 @@ public static class TranscodeSpecResolver
         // An Opus re-encode maps the side-surround variant onto the standard one.
         string? sourceAudioChannelLayout = null,
         // A music file that is not converted, only trimmed of silence; see AudioTrimOnly.
-        AudioTrimOnlyPlan? audioTrimOnly = null)
+        AudioTrimOnlyPlan? audioTrimOnly = null,
+        // Reading an MP4-family video's own tags showed they can be copied into a new file; see
+        // Mp4MovieTagCarryOver.Refusal. When they cannot, FFmpeg writes the tags as before #598.
+        bool sourceMp4TagsCopyable = true)
     {
         if (kind == MediaKind.Image)
         {
@@ -107,27 +110,10 @@ public static class TranscodeSpecResolver
                 NormalizeOpusChannelLayout: rules.NormalizeOpusChannelLayout);
         }
 
-        // MP4 can only carry text subtitles (mov_text) and has no tag for some Blu-ray audio formats
-        // (TrueHD, LPCM). If the source has image-based subtitles (PGS/VobSub), or audio MP4 can't mux
-        // that is being copied rather than re-encoded to a compatible codec, fall back to MKV so the
-        // stream survives instead of aborting the encode. Copied Matroska ALAC also stays in MKV
-        // because an MP4 edit list can hide its last packet during normal playback.
         var removedAudio = sourceAudioLanguages is null
             ? Array.Empty<int>()
             : AudioTrackSelection.SelectRemovals(sourceAudioLanguages, rules.KeepAudioLanguages);
-        var copyingAudio = rules.VideoAudioCodec is null;
-        var copiedAlacNeedsMatroska = AudioContainerCompatibility.CopiedAlacNeedsMatroska(
-            Path.GetExtension(inputPath), sourceAudioCodecs, removedAudio);
-        var audioForcesMkv = copyingAudio && (sourceHasMp4IncompatibleAudio || copiedAlacNeedsMatroska);
-        // A null target container means "keep the source container" (the track-cleanup
-        // promise). Every kept stream already lives in that container, so the MP4
-        // image-subtitle / incompatible-audio fallback does not apply.
-        var target = OutputContainer.For(rules.TargetContainer, relativePath);
-        var container = target is null
-            ? Path.GetExtension(relativePath).TrimStart('.')
-            : (sourceHasImageSubtitles || audioForcesMkv) && IsMp4Container(target)
-                ? "mkv"
-                : target;
+        var container = VideoContainer(rules, relativePath, sourceHasImageSubtitles, sourceHasMp4IncompatibleAudio, sourceAudioCodecs, removedAudio);
         var outputPath = BuildOutputPath(workRoot, relativePath, container);
 
         // Tone-map only when re-encoding an HDR source under a library that asks for it.
@@ -183,12 +169,44 @@ public static class TranscodeSpecResolver
             SourceAudioChannelLayout: sourceAudioChannelLayout,
             NormalizeOpusChannelLayout: rules.NormalizeOpusChannelLayout)
         {
+            // An MP4-family file's tags are boxes FFmpeg cannot copy exactly into another (#598).
+            CopiesSourceMp4Tags = sourceMp4TagsCopyable && IsMp4Container(Path.GetExtension(relativePath)) && IsMp4Container(container),
             SourceSubtitleCodecs = sourceSubtitleCodecs,
             // Counted in the frames the encode produces, so a capped encode keeps the same seconds.
             KeyframeIntervalFrames = rules.TargetVideoCodec is null
                 ? null
                 : KeyframeInterval.Frames(rules.KeyframeIntervalSeconds, frameRate?.TargetFps ?? sourceFrameRate),
         };
+    }
+
+    /// <summary>
+    /// The container a video is written into, without its dot. MP4 can only carry text subtitles
+    /// (mov_text) and has no tag for some Blu-ray audio formats (TrueHD, LPCM). If the source has
+    /// image-based subtitles (PGS/VobSub), or audio MP4 can't mux that is being copied rather than
+    /// re-encoded to a compatible codec, it falls back to MKV so the stream survives instead of
+    /// aborting the encode. Copied Matroska ALAC also stays in MKV because an MP4 edit list can hide
+    /// its last packet during normal playback. A null target container means "keep the source
+    /// container" (the track-cleanup promise): every kept stream already lives in it, so no fallback
+    /// applies.
+    /// </summary>
+    public static string VideoContainer(
+        RuleSettings rules,
+        string relativePath,
+        bool sourceHasImageSubtitles,
+        bool sourceHasMp4IncompatibleAudio,
+        IReadOnlyList<string>? sourceAudioCodecs,
+        IReadOnlyList<int> removedAudio)
+    {
+        var copyingAudio = rules.VideoAudioCodec is null;
+        var copiedAlacNeedsMatroska = AudioContainerCompatibility.CopiedAlacNeedsMatroska(
+            Path.GetExtension(relativePath), sourceAudioCodecs, removedAudio);
+        var audioForcesMkv = copyingAudio && (sourceHasMp4IncompatibleAudio || copiedAlacNeedsMatroska);
+        var target = OutputContainer.For(rules.TargetContainer, relativePath);
+        return target is null
+            ? Path.GetExtension(relativePath).TrimStart('.')
+            : (sourceHasImageSubtitles || audioForcesMkv) && IsMp4Container(target)
+                ? "mkv"
+                : target;
     }
 
     /// <summary>True for MP4-family containers, which cannot store image-based subtitles.</summary>

@@ -40,9 +40,17 @@ public enum MusicTagLayout
     Wav,
 }
 
-/// <param name="Id3Version">2.3 or 2.4 as 3 or 4; null when an MP3 has no ID3v2 tag, and for other layouts.</param>
+/// <param name="Id3Version">
+/// 2.3 or 2.4 as 3 or 4, of an MP3's first ID3v2 tag; null when it has none, and for other layouts.
+/// </param>
 /// <param name="HasId3v1">An MP3 ends with an ID3v1 tag.</param>
-public sealed record MusicTagSet(MusicTagLayout Layout, IReadOnlyList<MusicTag> Tags, int? Id3Version = null, bool HasId3v1 = false);
+/// <param name="Id3RewriteProblem">Why an MP3's ID3v2 tags cannot be written back exactly; null when they can.</param>
+public sealed record MusicTagSet(
+    MusicTagLayout Layout,
+    IReadOnlyList<MusicTag> Tags,
+    int? Id3Version = null,
+    bool HasId3v1 = false,
+    string? Id3RewriteProblem = null);
 
 /// <summary>The tags read from a file, or why they cannot be: unreadable tags cannot be proved kept.</summary>
 public sealed record MusicTagRead(MusicTagSet? Tags, string? Problem)
@@ -79,18 +87,28 @@ public static class MusicTagReader
 
     private sealed class Truncated(string what) : Exception(what);
 
-    public static MusicTagRead Read(string extension, IMusicTagBytes file)
+    public static MusicTagRead Read(string extension, IMusicTagBytes file) => Guarded(() => extension.ToLowerInvariant() switch
+    {
+        ".mp3" => ReadMp3(file, []),
+        ".flac" => ReadFlac(file),
+        ".opus" or ".ogg" => ReadOggOpus(file),
+        ".wav" => ReadWav(file),
+        var other => MusicTagRead.Unreadable($"{other} files' tags are not read"),
+    });
+
+    /// <summary>An MP3's tags, and the ID3v2 tags at its start taken apart so they can be written back.</summary>
+    internal static MusicTagRead ReadMp3(IMusicTagBytes file, out IReadOnlyList<Id3v2Tag> leading)
+    {
+        var found = new List<Id3v2Tag>();
+        leading = found;
+        return Guarded(() => ReadMp3(file, found));
+    }
+
+    private static MusicTagRead Guarded(Func<MusicTagRead> read)
     {
         try
         {
-            return extension.ToLowerInvariant() switch
-            {
-                ".mp3" => ReadMp3(file),
-                ".flac" => ReadFlac(file),
-                ".opus" or ".ogg" => ReadOggOpus(file),
-                ".wav" => ReadWav(file),
-                var other => MusicTagRead.Unreadable($"{other} files' tags are not read"),
-            };
+            return read();
         }
         catch (Truncated truncated)
         {
@@ -115,28 +133,25 @@ public static class MusicTagReader
         return bytes;
     }
 
-    private static MusicTagRead ReadMp3(IMusicTagBytes file)
+    private static MusicTagRead ReadMp3(IMusicTagBytes file, List<Id3v2Tag> leading)
     {
         var tags = new List<MusicTag>();
-        int? version = null;
         var audioStart = 0L;
-        var start = file.Read(0, 10);
-        if (start.Length >= 3 && start.AsSpan(0, 3).SequenceEqual("ID3"u8))
+        // Some taggers leave a second ID3v2 tag straight after the first; each is read, and written back.
+        while (file.Read(audioStart, 10) is var start && start.AsSpan().StartsWith("ID3"u8))
         {
             if (start.Length < 10) throw new Truncated("an ID3v2 header");
-            if (!Id3v2.TrySyncsafe(start.AsSpan(6, 4), out var size)) return MusicTagRead.Unreadable("an ID3v2 tag with an invalid size");
-            var tag = Exactly(file, 0, 10 + size, "an ID3v2 tag");
-            if (Id3v2.Read(tag, tags, out var id3Version) is { } problem) return MusicTagRead.Unreadable(problem);
-            version = id3Version;
-            // A 2.4 tag with a footer repeats its header after its frames.
-            audioStart = 10 + size + (id3Version == 4 && (start[5] & 0x10) != 0 ? 10 : 0);
+            if (!Id3v2Tag.TrySyncsafe(start.AsSpan(6, 4), out var size)) return MusicTagRead.Unreadable("an ID3v2 tag with an invalid size");
+            var tag = Id3v2Tag.Parse(Exactly(file, audioStart, 10 + size, "an ID3v2 tag"), out var problem);
+            if (tag is null) return MusicTagRead.Unreadable(problem!);
+            if (Id3v2.Read(tag, tags) is { } frameProblem) return MusicTagRead.Unreadable(frameProblem);
+            leading.Add(tag);
+            audioStart += tag.Length;
         }
 
-        // FFmpeg reads consecutive ID3v2 tags as one, and steps over an APE or Lyrics3 tag where it
-        // stands: either way it would write tags this reader never saw.
+        // FFmpeg steps over an APE or Lyrics3 tag where it stands, and the trim would lose it.
         var head = file.Read(audioStart, TagSearchBytes).AsSpan();
-        if (head.StartsWith("ID3"u8)) return MusicTagRead.Unreadable("a second ID3v2 tag");
-        if (OtherTag(head) is { } leading) return MusicTagRead.Unreadable(leading);
+        if (OtherTag(head) is { } other) return MusicTagRead.Unreadable(other);
 
         // ID3v1 is the last 128 bytes, and an enhanced tag the 227 before them; APE and Lyrics3 tags
         // sit before it or at the very end.
@@ -147,7 +162,8 @@ public static class MusicTagReader
             return MusicTagRead.Unreadable("an enhanced ID3v1 tag");
         if (TrailingTag(beforeId3v1) is { } trailing) return MusicTagRead.Unreadable(trailing);
         if (hasId3v1) Id3v1.Read(tail[^128..], tags);
-        return MusicTagRead.Read(new MusicTagSet(MusicTagLayout.Id3, tags, version, hasId3v1));
+        return MusicTagRead.Read(new MusicTagSet(MusicTagLayout.Id3, tags, leading.FirstOrDefault()?.Version, hasId3v1,
+            leading.Select(tag => tag.RewriteProblem).FirstOrDefault(problem => problem is not null)));
     }
 
     /// <summary>The end of a file, no further back than where its audio starts, so its own tags are not searched again.</summary>
@@ -451,69 +467,19 @@ public static class MusicTagReader
 /// <summary>ID3v2.3 and 2.4 frames, decoded so that the same text in another encoding compares equal.</summary>
 internal static class Id3v2
 {
-    private static string Fail(string problem) => problem;
-
-    /// <summary>Adds the frames of a whole tag, header included, to <paramref name="tags"/>; null when it read them all, or why not.</summary>
-    public static string? Read(byte[] head, List<MusicTag> tags, out int version)
+    /// <summary>Adds a tag's frames to <paramref name="tags"/>; null when it read them all, or why not.</summary>
+    public static string? Read(Id3v2Tag tag, List<MusicTag> tags)
     {
-        version = head[3];
-        if (version is not (3 or 4)) return Fail($"an ID3v2.{version} tag");
-        var flags = head[5];
-        TrySyncsafe(head.AsSpan(6, 4), out var size);
-        // An experimental tag, or flags this reader does not know, is not guessed at.
-        if ((flags & 0x20) != 0 || (version == 3 ? flags & 0x1F : flags & 0x0F) != 0) return Fail("ID3v2 tag flags it does not know");
-
-        var body = head.AsSpan(10, (int)size).ToArray();
-        // In 2.3 unsynchronisation covers the whole tag; in 2.4 the flag means every frame is.
-        var tagUnsynchronised = (flags & 0x80) != 0;
-        if (version == 3 && tagUnsynchronised) body = Resynchronise(body);
-        var position = 0;
-        if ((flags & 0x40) != 0)
+        foreach (var frame in tag.Frames)
         {
-            if (body.Length < 4) return Fail("a truncated extended header");
-            var extendedLength = version == 3
-                ? (long)BinaryPrimitives.ReadUInt32BigEndian(body) + 4
-                : TrySyncsafe(body.AsSpan(0, 4), out var syncsafe) ? syncsafe : -1;
-            if (extendedLength < 6 || extendedLength > body.Length) return Fail("an invalid extended header");
-            position = (int)extendedLength;
+            if (Decode(frame.Id, frame.Content) is not { } decoded) return $"a {frame.Id} frame it cannot read";
+            tags.Add(decoded);
         }
-
-        while (position + 10 <= body.Length && body[position] != 0)
-        {
-            var id = Encoding.ASCII.GetString(body, position, 4);
-            if (!id.All(c => c is >= 'A' and <= 'Z' or >= '0' and <= '9')) return Fail("an ID3v2 frame it cannot read");
-            var frameSize = version == 3
-                ? (long)BinaryPrimitives.ReadUInt32BigEndian(body.AsSpan(position + 4))
-                : TrySyncsafe(body.AsSpan(position + 4, 4), out var syncsafe) ? syncsafe : -1;
-            if (frameSize < 0 || frameSize > body.Length - position - 10) return Fail($"a truncated {id} frame");
-            var format = body[position + 9];
-            var payload = body.AsSpan(position + 10, (int)frameSize).ToArray();
-            position += 10 + (int)frameSize;
-
-            if (version == 3 && (format & 0xE0) != 0 || version == 4 && (format & 0x4C) != 0)
-                return Fail($"a compressed, encrypted or grouped {id} frame");
-            if (version == 4)
-            {
-                if ((format & 0x02) != 0 || tagUnsynchronised) payload = Resynchronise(payload);
-                if ((format & 0x01) != 0)
-                {
-                    if (payload.Length < 4) return Fail($"a truncated {id} frame");
-                    payload = payload[4..];
-                }
-            }
-
-            var tag = Decode(id, payload);
-            if (tag is null) return Fail($"a {id} frame it cannot read");
-            tags.Add(tag);
-        }
-
-        // Whatever follows the last frame must be padding.
-        for (; position < body.Length; position++)
-            if (body[position] != 0) return Fail("data after the ID3v2 padding");
         return null;
     }
 
-    private static MusicTag? Decode(string id, byte[] payload)
+    /// <summary>What a frame is and says, or null when it cannot be read.</summary>
+    public static MusicTag? Decode(string id, byte[] payload)
     {
         try
         {
@@ -612,64 +578,11 @@ internal static class Id3v2
 
     private static ReadOnlySpan<byte> TrimNul(byte[] bytes) => bytes.AsSpan().TrimEnd((byte)0);
 
-    private static byte[] Resynchronise(byte[] bytes)
-    {
-        var result = new List<byte>(bytes.Length);
-        for (var index = 0; index < bytes.Length; index++)
-        {
-            result.Add(bytes[index]);
-            if (bytes[index] == 0xFF && index + 1 < bytes.Length && bytes[index + 1] == 0x00) index++;
-        }
-        return [.. result];
-    }
-
-    public static bool TrySyncsafe(ReadOnlySpan<byte> bytes, out long value)
-    {
-        value = 0;
-        foreach (var b in bytes)
-        {
-            if ((b & 0x80) != 0) return false;
-            value = (value << 7) | b;
-        }
-        return true;
-    }
 }
 
 /// <summary>The fixed fields of an ID3v1 or ID3v1.1 tag.</summary>
 internal static class Id3v1
 {
-    // FFmpeg 7.1's names for the genre numbers (ff_id3v1_genre_str), in order; it names no others.
-    private static readonly string[] Genres =
-    [
-        "Blues", "Classic Rock", "Country", "Dance", "Disco", "Funk", "Grunge", "Hip-Hop", "Jazz", "Metal", "New Age",
-        "Oldies", "Other", "Pop", "R&B", "Rap", "Reggae", "Rock", "Techno", "Industrial", "Alternative", "Ska",
-        "Death Metal", "Pranks", "Soundtrack", "Euro-Techno", "Ambient", "Trip-Hop", "Vocal", "Jazz+Funk", "Fusion",
-        "Trance", "Classical", "Instrumental", "Acid", "House", "Game", "Sound Clip", "Gospel", "Noise", "AlternRock",
-        "Bass", "Soul", "Punk", "Space", "Meditative", "Instrumental Pop", "Instrumental Rock", "Ethnic", "Gothic",
-        "Darkwave", "Techno-Industrial", "Electronic", "Pop-Folk", "Eurodance", "Dream", "Southern Rock", "Comedy",
-        "Cult", "Gangsta", "Top 40", "Christian Rap", "Pop/Funk", "Jungle", "Native American", "Cabaret", "New Wave",
-        "Psychedelic", "Rave", "Showtunes", "Trailer", "Lo-Fi", "Tribal", "Acid Punk", "Acid Jazz", "Polka", "Retro",
-        "Musical", "Rock & Roll", "Hard Rock", "Folk", "Folk-Rock", "National Folk", "Swing", "Fast Fusion", "Bebop",
-        "Latin", "Revival", "Celtic", "Bluegrass", "Avantgarde", "Gothic Rock", "Progressive Rock",
-        "Psychedelic Rock", "Symphonic Rock", "Slow Rock", "Big Band", "Chorus", "Easy Listening", "Acoustic",
-        "Humour", "Speech", "Chanson", "Opera", "Chamber Music", "Sonata", "Symphony", "Booty Bass", "Primus",
-        "Porn Groove", "Satire", "Slow Jam", "Club", "Tango", "Samba", "Folklore", "Ballad", "Power Ballad",
-        "Rhythmic Soul", "Freestyle", "Duet", "Punk Rock", "Drum Solo", "A Cappella", "Euro-House", "Dance Hall",
-        "Goa", "Drum & Bass", "Club-House", "Hardcore Techno", "Terror", "Indie", "BritPop", "Negerpunk",
-        "Polsk Punk", "Beat", "Christian Gangsta Rap", "Heavy Metal", "Black Metal", "Crossover",
-        "Contemporary Christian", "Christian Rock", "Merengue", "Salsa", "Thrash Metal", "Anime", "Jpop", "Synthpop",
-        "Abstract", "Art Rock", "Baroque", "Bhangra", "Big Beat", "Breakbeat", "Chillout", "Downtempo", "Dub", "EBM",
-        "Eclectic", "Electro", "Electroclash", "Emo", "Experimental", "Garage", "Global", "IDM", "Illbient",
-        "Industro-Goth", "Jam Band", "Krautrock", "Leftfield", "Lounge", "Math Rock", "New Romantic", "Nu-Breakz",
-        "Post-Punk", "Post-Rock", "Psytrance", "Shoegaze", "Space Rock", "Trop Rock", "World Music", "Neoclassical",
-        "Audiobook", "Audio Theatre", "Neue Deutsche Welle", "Podcast", "Indie Rock", "G-Funk", "Dubstep",
-        "Garage Rock", "Psybient",
-    ];
-
-    /// <summary>The name FFmpeg gives an ID3v1 genre number, or null when it gives none.</summary>
-    public static string? GenreName(string number) =>
-        int.TryParse(number, NumberStyles.None, CultureInfo.InvariantCulture, out var index) && index < Genres.Length ? Genres[index] : null;
-
     public static void Read(ReadOnlySpan<byte> tag, List<MusicTag> tags)
     {
         // ID3v1 has no text encoding at all: bytes above ASCII are whatever code page wrote them.

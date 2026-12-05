@@ -104,6 +104,12 @@ public sealed class DecodeHealthCheck
         // A coarse null-output clock can invent duplicate DTS for valid decoded pictures.
         // Preserve their source clock and cadence; the packet timestamp gate remains separate.
         "-fps_mode:v", "passthrough", "-enc_time_base:v", "demux",
+        // The null muxer discards every wrapped_avframe immediately and needs no
+        // 10-second interleave buffer. Without this, a 4K 10-bit file whose video and audio
+        // packets sit seconds apart buffers ~240 uncompressed frames (~5.6 GiB RAM),
+        // pushing smaller hosts into page thrashing. Use 1 microsecond rather than 0, because
+        // FFmpeg treats 0 as unlimited buffering.
+        "-max_interleave_delta", "1",
         "-f", "null", "-"
     ];
 
@@ -112,20 +118,14 @@ public sealed class DecodeHealthCheck
         CancellationTokenSource stalled,
         CancellationToken cancellationToken)
     {
-        TimeSpan? lastMediaTime = null;
+        var tracker = new DecodeProgressTracker();
         string? line;
         while ((line = await reader.ReadLineAsync(cancellationToken)) is not null)
         {
-            if (!line.StartsWith("out_time=", StringComparison.Ordinal)
-                || !TimeSpan.TryParse(line.AsSpan("out_time=".Length),
-                    System.Globalization.CultureInfo.InvariantCulture, out var mediaTime)
-                || lastMediaTime is { } previous && mediaTime <= previous)
+            if (tracker.Observe(line))
             {
-                continue;
+                stalled.CancelAfter(DecodeProgressTimeout);
             }
-
-            lastMediaTime = mediaTime;
-            stalled.CancelAfter(DecodeProgressTimeout);
         }
     }
 
@@ -162,5 +162,41 @@ public sealed class DecodeHealthCheck
         {
             // Best effort; the process is exiting anyway.
         }
+    }
+}
+
+/// <summary>
+/// Tracks forward progress from FFmpeg's <c>-progress pipe:1</c> lines. When a Matroska
+/// remux carries an embedded cover image alongside a 4K video stream, <c>out_time=</c> can stay
+/// pinned at 00:00:00 while <c>frame=</c> advances steadily through the whole movie, tripping the
+/// stall watchdog on a healthy decode.
+/// </summary>
+internal sealed class DecodeProgressTracker
+{
+    private TimeSpan? _lastMediaTime;
+    private long? _lastFrame;
+
+    public bool Observe(string line)
+    {
+        if (line.StartsWith("out_time=", StringComparison.Ordinal)
+            && TimeSpan.TryParse(line.AsSpan("out_time=".Length),
+                System.Globalization.CultureInfo.InvariantCulture, out var mediaTime)
+            && (_lastMediaTime is not { } previousTime || mediaTime > previousTime))
+        {
+            _lastMediaTime = mediaTime;
+            return true;
+        }
+
+        if (line.StartsWith("frame=", StringComparison.Ordinal)
+            && long.TryParse(line.AsSpan("frame=".Length).Trim(), System.Globalization.NumberStyles.None,
+                System.Globalization.CultureInfo.InvariantCulture, out var frame)
+            && frame > 0
+            && (_lastFrame is not { } previousFrame || frame > previousFrame))
+        {
+            _lastFrame = frame;
+            return true;
+        }
+
+        return false;
     }
 }

@@ -269,7 +269,7 @@ public sealed partial class QueueDispatcher(
         var replaced = 0;
         foreach (var jobId in jobIds)
         {
-            var guarded = await pauseManager.TryRunAutomaticActionAsync(async () =>
+            var guarded = await pauseManager.TryRunSerialAutomaticActionAsync(async () =>
             {
                 await using var replaceScope = scopeFactory.CreateAsyncScope();
                 var replacement = replaceScope.ServiceProvider.GetRequiredService<ReplacementService>();
@@ -812,6 +812,8 @@ public sealed partial class QueueDispatcher(
             }
             await FileContentIdentity.RequireMatchAsync(candidatePath, deliveredLease.DeliveredSha256,
                 "The delivered candidate changed or became unavailable after upload.", cancellationToken);
+            // The worker's measurements stay bound to the bytes it delivered; only the movie box's tags change.
+            await CopyMovieTagsAsync(work.Value, candidatePath, cancellationToken);
             var disposition = await VerifyAndFinishAsync(
                 jobId, executionAttempt, candidatePath, work.Value, cancellationToken,
                 // A worker's hardware decode can corrupt frames as a local one can; the retry
@@ -1216,7 +1218,7 @@ public sealed partial class QueueDispatcher(
                 && !run.SizeGateFailed
                 && preparedWork.SoftwareFallbackArguments is { } softwareArguments
                 && (preparedWork.UsedHardwareDecode
-                        && HardwareDecodeFallback.ShouldRetryInSoftware(run.Log ?? run.Error)
+                        && HardwareDecodeFallback.ShouldRetryInSoftware(run.Log ?? run.Error, arguments)
                     || preparedWork.UsedHardwareToneMap
                         && HardwareToneMapFallback.ShouldRetryInSoftware(run.Log ?? run.Error)))
             {
@@ -1226,6 +1228,13 @@ public sealed partial class QueueDispatcher(
                 if (!await RetryAfterCleanupAsync(jobId, executionAttempt, spec.OutputPath, _ => { }, cancellationToken,
                     rejectedProcessLog: run.Log, rejectedError: FfmpegErrorInterpreter.Explain(run.Error) ?? run.Error)) return;
                 arguments = softwareArguments;
+                preparedWork = preparedWork with
+                {
+                    Arguments = arguments,
+                    SoftwareFallbackArguments = null,
+                    UsedHardwareDecode = false,
+                    UsedHardwareToneMap = false,
+                };
                 await BeginTranscodeAsync(
                     jobId,
                     spec,
@@ -1304,6 +1313,7 @@ public sealed partial class QueueDispatcher(
                         minCandidateBytes: minCandidateBytes);
                     if (run.ExitCode == 0)
                     {
+                        await PrepareOutputForVerificationAsync(jobId, retriedWork, cancellationToken);
                         await VerifyAndFinishAsync(jobId, executionAttempt, spec.OutputPath, retriedWork, cancellationToken);
                     }
                     else if (StoppedOnQsvTimestamps(preparedWork.VideoEncoder, run))
@@ -1475,12 +1485,25 @@ public sealed partial class QueueDispatcher(
 
     /// <summary>
     /// Finishes a successful encode's file before it is verified, so the file verified is the file
-    /// kept: an M4A's tags and marker (#593), and an image's metadata and marker.
+    /// kept: an M4A's tags and marker (#593), an MP4-family video's own tags and cover art (#598), a
+    /// trimmed MP3's own tags and marker (#595), and an image's metadata and marker.
     /// </summary>
     internal async Task PrepareOutputForVerificationAsync(int jobId, JobWork work, CancellationToken cancellationToken)
     {
         if (FfmpegCommandBuilder.WritesTagsAfterEncode(work.Spec))
             await WriteMp4TagsAsync(jobId, work.Original.Path, work.Spec.OutputPath, cancellationToken);
+        await CopyMovieTagsAsync(work, work.Spec.OutputPath, cancellationToken);
+
+        // Unlike an M4A's, these are the file's only tags: without them the job stops here with the
+        // reason, rather than at verification as a list of every tag lost.
+        if (FfmpegCommandBuilder.WritesId3AfterEncode(work.Spec))
+        {
+            await using var scope = scopeFactory.CreateAsyncScope();
+            var problem = await scope.ServiceProvider.GetRequiredService<MusicTagService>().SpliceId3TagsAsync(
+                work.Original.Path, work.Spec.OutputPath, OptimisedMarkerValue, cancellationToken);
+            if (problem is not null)
+                throw new InvalidOperationException($"The trimmed MP3's own tags could not be put back: {problem}.");
+        }
 
         // Stamp the portable marker on an image *before* verification, so the file that is
         // verified and replaced is the final, marked file. ffmpeg drops -metadata for
@@ -1550,6 +1573,33 @@ public sealed partial class QueueDispatcher(
         if (problem is not null)
             logger.LogWarning("Job {JobId}: could not write the M4A's tags and marker: {Problem}", jobId, problem);
     }
+
+    /// <summary>
+    /// Puts an MP4-family video's own tags and cover art into the MP4-family file written from it, here
+    /// or by a worker, in place of FFmpeg's (#598). Unlike an M4A's, FFmpeg wrote none worth keeping,
+    /// so without them the job stops here with the reason, rather than at verification.
+    /// </summary>
+    private async Task CopyMovieTagsAsync(JobWork work, string outputPath, CancellationToken cancellationToken)
+    {
+        if (!FfmpegCommandBuilder.CopiesSourceMp4TagsAfterEncode(work.Spec)) return;
+        await using var scope = scopeFactory.CreateAsyncScope();
+        var problem = await scope.ServiceProvider.GetRequiredService<MusicTagService>().CopyMovieTagsAsync(
+            work.Original.Path, outputPath, OptimisedMarkerValue, cancellationToken);
+        if (problem is not null)
+            throw new InvalidOperationException($"The original's tags and cover art could not be put into the new file: {problem}.");
+    }
+
+    /// <summary>
+    /// Why a video's cover art would not come through the planned job, or null. It comes through only
+    /// as the source's own tags copied into an MP4-family file (#598).
+    /// </summary>
+    /// <param name="sourcePictures">The pictures ffprobe marks as cover art in the source.</param>
+    /// <param name="mp4TagRefusal">Why the source's tags cannot be copied, from reading them; see <see cref="Mp4MovieTagCarryOver.Refusal"/>.</param>
+    internal static string? CoverArtRefusal(TranscodeSpec spec, int sourcePictures, string? mp4TagRefusal) =>
+        sourcePictures == 0 || FfmpegCommandBuilder.CopiesSourceMp4TagsAfterEncode(spec) ? null
+        : mp4TagRefusal is not null && TranscodeSpecResolver.IsMp4Container(Path.GetExtension(spec.OutputPath))
+            ? $"Embedded cover art — {mp4TagRefusal}, so the file is left untouched (#598)"
+            : "Embedded cover art — only an MP4, M4V or MOV written into MP4 or MOV can keep it, so the file is left untouched (#598)";
 
     /// <summary>
     /// Why a job's own spec keeps it on this server, or null. Each of these is measured against, or
@@ -2093,7 +2143,6 @@ public sealed partial class QueueDispatcher(
         var audioTrimOnly = media.MediaKind == MediaKind.Audio && !isDisposable
             ? Optimisarr.Core.Rules.CandidateEvaluator.TrimOnlyPlanFor(CandidateService.PropertiesOf(media), rules)
             : null;
-        Id3Layout? trimOnlyId3 = null;
         if (audioTrimOnly is not null)
         {
             // The plan keeps the codec the file has now, which a fresh probe proves; the inventory may
@@ -2108,8 +2157,8 @@ public sealed partial class QueueDispatcher(
                     : $"The file's audio is now {probedCodec}, not the {audioTrimOnly.Codec} it was scanned as, so it is left as it is until the next scan.");
             }
 
-            // Tags FFmpeg would not write back unchanged stop the job before any work, and the reason
-            // stays with the file so Candidates shows it until the file changes.
+            // Tags a trim would not keep unchanged stop the job before any work, and the reason stays
+            // with the file so Candidates shows it until the file changes.
             var tags = await scope.ServiceProvider.GetRequiredService<MusicTagService>().ReadAsync(media.Path, cancellationToken);
             if (TrimOnlyTags.Refusal(tags) is { } tagRefusal)
             {
@@ -2117,7 +2166,24 @@ public sealed partial class QueueDispatcher(
                     .ExecuteUpdateAsync(set => set.SetProperty(file => file.TrimOnlyTagRefusal, tagRefusal), cancellationToken);
                 throw new JobNoLongerEligibleException(tagRefusal);
             }
-            if (tags.Tags is { Layout: MusicTagLayout.Id3 } id3) trimOnlyId3 = new(id3.Id3Version, id3.HasId3v1);
+        }
+
+        // An MP4-family video's own tags are copied into its new file only when reading them now shows
+        // they can be, and the answer stays with the file so Candidates shows it until the file changes.
+        // Without that, FFmpeg writes the tags as it did before #598.
+        var sourcePictures = freshSourceProbe is { Success: true } ? freshSourceProbe.AttachedPictureCount : media.AttachedPictureCount;
+        string? mp4TagRefusal = null;
+        if (isVideoJob && TranscodeSpecResolver.IsMp4Container(Path.GetExtension(media.Path)))
+        {
+            var movieTags = await scope.ServiceProvider.GetRequiredService<MusicTagService>().ReadMovieTagsAsync(media.Path, cancellationToken);
+            mp4TagRefusal = Mp4MovieTagCarryOver.Refusal(movieTags, sourcePictures);
+            if (mp4TagRefusal != media.Mp4TagRefusal)
+                await db.MediaFiles.Where(file => file.Id == media.Id)
+                    .ExecuteUpdateAsync(set => set.SetProperty(file => file.Mp4TagRefusal, mp4TagRefusal), cancellationToken);
+            // FFmpeg reads cover art stored ahead of the video as the first video stream, which every
+            // comparison, picture-only encode and super-resolution pass would take for the film.
+            if (sourcePictures > 0 && movieTags.Tags is { PicturesBeforeTracks: true })
+                throw new JobNoLongerEligibleException($"Embedded cover art — {mp4TagRefusal}, so the file is left untouched (#598)");
         }
 
         var spec = TranscodeSpecResolver.Resolve(
@@ -2150,7 +2216,8 @@ public sealed partial class QueueDispatcher(
             sourceAudioCodecs: freshSourceProbe?.Success == true ? freshSourceProbe.AudioCodecs : null,
             adaptiveImageQuality: !isDisposable && library?.AdaptiveImageQuality == true,
             sourceAudioChannelLayout: sourceAudioChannelLayout,
-            audioTrimOnly: audioTrimOnly) with { TrimOnlyId3 = trimOnlyId3 };
+            audioTrimOnly: audioTrimOnly,
+            sourceMp4TagsCopyable: mp4TagRefusal is null);
         if (spec.VideoCodec is not null && rules.KeyframeIntervalSeconds is { } keyframeSeconds && spec.KeyframeIntervalFrames is null)
         {
             logger.LogInformation(
@@ -2250,6 +2317,12 @@ public sealed partial class QueueDispatcher(
             }
         }
 
+        // Cover art comes through only as the source's own tags copied into an MP4-family file (#598).
+        // The container is now final, and the tags have just been read, so a file whose cover would be
+        // lost stops here, before any work, rather than failing the artwork check after it.
+        if (isVideoJob && !isDisposable && CoverArtRefusal(spec, sourcePictures, mp4TagRefusal) is { } coverArt)
+            throw new JobNoLongerEligibleException(coverArt);
+
         // The inventory made the job eligible, but the mandatory fresh probe is authoritative.
         // If its current track set has nothing to remove, cancel cleanly instead of producing a
         // byte-for-byte no-op that can only fail the size-reduction gate and retry forever.
@@ -2333,6 +2406,7 @@ public sealed partial class QueueDispatcher(
             // would add a full decode pass without providing another safety signal.
             VideoReencoded: spec.VideoCodec is not null,
             IsDolbyVision: media.IsDolbyVision,
+            SourceMp4TagsCopied: FfmpegCommandBuilder.CopiesSourceMp4TagsAfterEncode(spec),
             // ffprobe describes a still's encoded picture as a video stream too. Freeze its
             // codec so a readable file under the requested suffix cannot bypass format checks.
             ExpectedVideoCodec: spec.Kind == MediaKind.Image ? spec.ImageEncoder switch
@@ -2488,7 +2562,11 @@ public sealed partial class QueueDispatcher(
             // but that path is unproven here, and software decode is the one every filter is proven on.
             requiresSoftwareFilter: spec.DownscaleTo is not null
                 || spec.CropTo is not null
-                || spec.TargetFrameRate is not null);
+                || spec.TargetFrameRate is not null,
+            // Codecs outside the common local hardware-decode allowlist (such as XviD/DivX) decode
+            // in software here; remote workers keep their own proved decoders.
+            sourceDecodableHere: placement.IsRemote
+                || HardwareDecodePolicy.LocalHardwareDecodes(modelSourceProbe?.VideoCodec ?? media.VideoCodec));
         string? hardwareToneMapTransfer = null;
         var hardwareToneMapDolbyVision = media.IsDolbyVision;
         var verificationPolicy = ResolveVerificationPolicy(
@@ -2585,7 +2663,9 @@ public sealed partial class QueueDispatcher(
             media.Width is > 0 && media.Height is > 0
                 ? new PictureSize(media.Width.Value, media.Height.Value)
                 : null,
-            SoftwareDecodeRetryReason: job.PreferSoftwareDecode ? HardwareDecodeFallback.SoftwareDecodeRetryReason : null,
+            SoftwareDecodeRetryReason: job.PreferSoftwareDecode
+                ? (job.RetryReason ?? HardwareDecodeFallback.SoftwareDecodeRetryReason)
+                : null,
             BypassSizePreflight: job.BypassSizePreflight,
             AdaptiveAudioQuality: library?.AdaptiveAudioQuality ?? false,
             AdaptiveImageQuality: library?.AdaptiveImageQuality ?? false,
@@ -4237,7 +4317,7 @@ public sealed partial class QueueDispatcher(
         // folder) leaves the job ReadyToReplace for a manual retry rather than touching the original.
         if (!requiresReview && work.AutoReplace && !dryRunMode)
         {
-            var guarded = await pauseManager.TryRunAutomaticActionAsync(async () =>
+            var guarded = await pauseManager.TryRunSerialAutomaticActionAsync(async () =>
             {
                 await using var scope = scopeFactory.CreateAsyncScope();
                 var replacement = scope.ServiceProvider.GetRequiredService<ReplacementService>();

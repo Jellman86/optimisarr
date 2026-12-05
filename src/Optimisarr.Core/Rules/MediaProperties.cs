@@ -47,6 +47,12 @@ public sealed record MediaProperties(
     public string? TrimOnlyTagRefusal { get; init; }
 
     /// <summary>
+    /// Why an MP4-family video's own tags and cover art cannot be copied into a new file, or null; see
+    /// <see cref="Queue.Mp4MovieTagCarryOver.Refusal"/>. Null too when the file was probed before this was read.
+    /// </summary>
+    public string? Mp4TagRefusal { get; init; }
+
+    /// <summary>
     /// Each audio track's size in bytes, in the same order as <see cref="AudioLanguages"/>; an entry
     /// is null when the track reports neither a size nor a bitrate. Null when the probe predates
     /// track sizes. See <see cref="TrackRemovalSaving"/>.

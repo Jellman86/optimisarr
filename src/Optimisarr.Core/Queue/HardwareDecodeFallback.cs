@@ -26,6 +26,7 @@ public static class HardwareDecodeFallback
         "decoder not found",
         "no usable decoder",
         "init_hw_device",
+        "cuvidcreatedecoder",
     ];
 
     /// <summary>
@@ -53,6 +54,14 @@ public static class HardwareDecodeFallback
         "Re-encoded with software decode: the hardware-decoded output failed verification with the "
         + "signature of decoder corruption (frames scoring near zero, or decode errors), which the "
         + "encoder cannot fix at any quality.";
+
+    /// <summary>
+    /// Context note when a remote worker's GPU refused to decode the source (for example NVDEC
+    /// rejecting a 720x576 H.264 stream with cuvidCreateDecoder invalid argument) and the server
+    /// replans the next attempt with software decode.
+    /// </summary>
+    public const string WorkerHardwareDecodeRetryReason =
+        "Re-encoded with software decode: the worker's GPU could not decode this source.";
 
     /// <summary>
     /// True when a hardware-decoded output failed verification in the way a corrupt decode fails,
@@ -83,7 +92,7 @@ public static class HardwareDecodeFallback
             && lowestFrame < catastrophicFloor;
     }
 
-    public static bool ShouldRetryInSoftware(string? ffmpegStderr)
+    public static bool ShouldRetryInSoftware(string? ffmpegStderr, IReadOnlyList<string>? encodeArguments = null)
     {
         if (string.IsNullOrWhiteSpace(ffmpegStderr))
         {
@@ -98,6 +107,19 @@ public static class HardwareDecodeFallback
             }
         }
 
-        return false;
+        var usedXerror = encodeArguments is null
+            || encodeArguments.Contains("-xerror", StringComparer.Ordinal);
+        return usedXerror && IsCopiedAudioTimestampAbort(ffmpegStderr);
     }
+
+    // QSV/VA-API hardware decode passes -xerror so a GPU decode failure stops immediately.
+    // That flag also turns a single backward DTS packet in a copied audio stream ([aost#.../copy])
+    // into a fatal muxer abort instead of FFmpeg's normal timestamp repair. Software decode omits
+    // -xerror while keeping the hardware encoder, and verification still checks the output.
+    private static bool IsCopiedAudioTimestampAbort(string ffmpegStderr) =>
+        ffmpegStderr.Split('\n').Any(line =>
+            line.Contains("aost#", StringComparison.OrdinalIgnoreCase)
+            && line.Contains("/copy", StringComparison.OrdinalIgnoreCase)
+            && line.Contains("Non-monotonic DTS", StringComparison.OrdinalIgnoreCase)
+            && line.Contains("Error submitting a packet to the muxer", StringComparison.OrdinalIgnoreCase));
 }

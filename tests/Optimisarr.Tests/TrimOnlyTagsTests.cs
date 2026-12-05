@@ -5,8 +5,9 @@ using static Optimisarr.Tests.MusicTagFixtures;
 namespace Optimisarr.Tests;
 
 /// <summary>
-/// The tags a trim must keep. The frames and fields here are the ones FFmpeg 7.1 was measured to
-/// lose or rewrite when it copies an MP3, FLAC or Opus file (see TrimOnlyTags).
+/// The tags a trim must keep. The FLAC and Opus fields here are the ones FFmpeg 7.1 was measured to
+/// lose or rewrite when it copies a file (see TrimOnlyTags); an MP3 has its own tags put back byte
+/// for byte instead (#595), so only what that cannot keep is refused.
 /// </summary>
 public sealed class TrimOnlyTagsTests
 {
@@ -33,17 +34,15 @@ public sealed class TrimOnlyTagsTests
     }
 
     [Fact]
-    public void An_mp3_with_both_an_id3v2_and_an_id3v1_tag_is_left_alone()
+    public void An_mp3_with_both_an_id3v2_and_an_id3v1_tag_keeps_both()
     {
         var both = MusicTagReader.Read(".mp3", new MusicTagBytes([.. Id3v2(3, Text(3, "TIT2", "Title")), .. AudioFrames, .. Id3v1("Title", "Artist", 1, 17)]));
-        var v2Only = MusicTagReader.Read(".mp3", new MusicTagBytes([.. Id3v2(3, Text(3, "TIT2", "Title")), .. AudioFrames]));
 
-        Assert.Equal("It has both an ID3v2 and an ID3v1 tag, and trimming without converting would rewrite the ID3v1 tag, so it is left alone.", TrimOnlyTags.Refusal(both));
-        Assert.Null(TrimOnlyTags.Refusal(v2Only));
+        Assert.Null(TrimOnlyTags.Refusal(both));
     }
 
     [Fact]
-    public void Mp3_frames_ffmpeg_loses_or_rewrites_leave_the_file_alone_and_are_named()
+    public void Mp3_frames_ffmpeg_would_lose_or_rewrite_are_kept_byte_for_byte()
     {
         var read = Mp3(4, Text(4, "TIT2", "Title"),
             Frame("POPM", [.. "x@y\0"u8.ToArray(), 196, 0, 0, 0, 5]),
@@ -51,27 +50,46 @@ public sealed class TrimOnlyTagsTests
             Frame("USLT", [3, .. "eng\0la la"u8.ToArray()]),
             Frame("COMM", [0, .. "eng\0A comment"u8.ToArray()]),
             Frame("PCNT", [0, 0, 0, 7]),
-            Frame("SYLT", [0, .. "eng"u8.ToArray(), 2, 1, 0]),
-            Latin1Frame("WOAR", "http://artist.example"));
+            Latin1Frame("WOAR", "http://artist.example"),
+            Frame("APIC", [0, .. "image/jpg\0"u8.ToArray(), 3, 0, 0xFF, 0xD8]));
 
-        var refusal = TrimOnlyTags.Refusal(read);
-
-        Assert.Equal("Trimming it without converting would lose or change some of its tags (POPM, UFID, USLT, COMM, PCNT, SYLT and 1 more), so it is left alone.", refusal);
+        Assert.Null(TrimOnlyTags.Refusal(read));
     }
 
     [Fact]
-    public void Mp3_values_ffmpeg_rewrites_leave_the_file_alone()
+    public void Mp3_values_ffmpeg_would_rewrite_and_repeated_frames_are_kept()
     {
-        // A numeric genre comes back as its name; a 2.3 TCMP or TSOP as TXXX; a second value is joined.
-        Assert.Contains("TCON", TrimOnlyTags.Refusal(Mp3(3, Text(3, "TCON", "(17)"))));
-        Assert.Contains("TCMP", TrimOnlyTags.Refusal(Mp3(3, Text(3, "TCMP", "1"))));
-        Assert.Contains("TSOP", TrimOnlyTags.Refusal(Mp3(3, Text(3, "TSOP", "Sort"))));
-        Assert.Contains("TPE1", TrimOnlyTags.Refusal(Mp3(4, Text(4, "TPE1", "A", "B"))));
-        Assert.Contains("TDRL", TrimOnlyTags.Refusal(Mp3(4, Text(4, "TDRL", "2001"))));
-        Assert.Contains("TIT2", TrimOnlyTags.Refusal(Mp3(4, Text(4, "TIT2", "A"), Text(4, "TIT2", "B"))));
-        Assert.Null(TrimOnlyTags.Refusal(Mp3(4, Text(4, "TSOP", "Sort"))));
-        // FFmpeg's keys ignore case, so a second description differing only in case is lost.
-        Assert.Contains("TXXX:foo", TrimOnlyTags.Refusal(Mp3(4, Frame("TXXX", [3, .. "Foo\0a"u8.ToArray()]), Frame("TXXX", [3, .. "foo\0b"u8.ToArray()]))));
+        Assert.Null(TrimOnlyTags.Refusal(Mp3(3, Text(3, "TCON", "(17)"), Text(3, "TCMP", "1"), Text(3, "TSOP", "Sort"))));
+        Assert.Null(TrimOnlyTags.Refusal(Mp3(4, Text(4, "TPE1", "A", "B"), Text(4, "TDRL", "2001"), Text(4, "TIT2", "A"), Text(4, "TIT2", "B"))));
+        Assert.Null(TrimOnlyTags.Refusal(Mp3(4, Frame("TXXX", [3, .. "Foo\0a"u8.ToArray()]), Frame("TXXX", [3, .. "foo\0b"u8.ToArray()]))));
+    }
+
+    [Fact]
+    public void Mp3_frames_tied_to_moments_or_positions_in_the_audio_leave_the_file_alone()
+    {
+        // Timed lyrics, event and tempo codes, a seek table and chapters would point at the wrong
+        // moment or byte once the start is cut, and they are not rewritten.
+        var read = Mp3(4, Text(4, "TIT2", "Title"),
+            Frame("SYLT", [0, .. "eng"u8.ToArray(), 2, 1, 0]),
+            Frame("ETCO", [2, 1, 0, 0, 0, 5]),
+            Frame("MLLT", new byte[10]),
+            Frame("CHAP", [.. "ch1\0"u8.ToArray(), .. new byte[16]]));
+
+        Assert.Equal("Some of its tags point at moments or places in the audio (SYLT, ETCO, MLLT, CHAP), which a trim would move, so it is left alone.",
+            TrimOnlyTags.Refusal(read));
+    }
+
+    [Fact]
+    public void An_mp3_tag_that_cannot_be_written_back_exactly_leaves_the_file_alone()
+    {
+        // A 2.4 extended header with a checksum of the frames, which leaving out TLEN would break.
+        byte[] extended = [0, 0, 0, 12, 1, 0x20, 5, 1, 2, 3, 4, 5];
+        var plain = Id3v2(4, 0, 0, Text(4, "TIT2", "Title"));
+        byte[] body = [.. extended, .. plain[10..]];
+        var read = MusicTagReader.Read(".mp3", new MusicTagBytes([.. "ID3"u8.ToArray(), 4, 0, 0x40, .. Syncsafe(body.Length), .. body, .. AudioFrames]));
+
+        Assert.Equal("Its ID3v2 tag cannot be written back exactly (an extended header with a checksum), so it is not trimmed without converting it.",
+            TrimOnlyTags.Refusal(read));
     }
 
     [Fact]
@@ -110,14 +128,16 @@ public sealed class TrimOnlyTagsTests
     public void Tags_are_kept_when_every_source_tag_is_in_the_output_with_its_values()
     {
         var source = Set(MusicTagLayout.Id3, new MusicTag("TIT2", ["T"]), new MusicTag("TPE1", ["A"]), new MusicTag("TLEN", ["183000"]), new MusicTag("TSSE", ["LAME"]),
-            new MusicTag("TXXX:iTunSMPB", [" 0 1"]));
-        // FFmpeg adds its encoder and Optimisarr its marker; TLEN and iTunSMPB are cleared on purpose.
-        var output = Set(MusicTagLayout.Id3, new MusicTag("TPE1", ["A"]), new MusicTag("TIT2", ["T"]), new MusicTag("TSSE", ["Lavf61"]), new MusicTag("TXXX:optimisarr", ["v1"]));
+            new MusicTag("TXXX:iTunSMPB", [" 0 1"]), new MusicTag("COMM:eng:iTunSMPB", [" 0 2"]));
+        // Optimisarr adds its marker; TLEN and iTunSMPB describe the untrimmed file and are left out on purpose.
+        var output = Set(MusicTagLayout.Id3, new MusicTag("TPE1", ["A"]), new MusicTag("TIT2", ["T"]), new MusicTag("TSSE", ["LAME"]), new MusicTag("TXXX:optimisarr", ["v1"]));
 
         var comparison = TrimOnlyTags.Compare(source, output);
 
         Assert.True(comparison.Kept, comparison.Detail);
-        Assert.Equal("All 2 source tag(s) are unchanged.", comparison.Detail);
+        Assert.Equal("All 3 source tag(s) are unchanged.", comparison.Detail);
+        // An MP3's encoder frame is its own, so a rewritten one is a change.
+        Assert.Equal("The tags changed TSSE.", TrimOnlyTags.Compare(source, output with { Tags = [.. output.Tags.Where(tag => tag.Key != "TSSE"), new MusicTag("TSSE", ["Lavf61"])] }).Detail);
     }
 
     [Fact]
@@ -155,19 +175,18 @@ public sealed class TrimOnlyTagsTests
     {
         var source = Mp3(3, Text(3, "TIT2", "Café"), Text(3, "TPE1", "Artist")).Tags!;
         var output = Mp3(3, Frame("TIT2", [1, 0xFF, 0xFE, .. System.Text.Encoding.Unicode.GetBytes("Café\0")]), Frame("TPE1", "\0Artist\0"u8.ToArray()),
-            Frame("TXXX", "\0optimisarr\0v1\0"u8.ToArray()), Frame("TSSE", "\0Lavf61.7.103\0"u8.ToArray())).Tags!;
+            Frame("TXXX", "\0optimisarr\0v1\0"u8.ToArray())).Tags!;
 
         Assert.True(TrimOnlyTags.Compare(source, output).Kept);
     }
 
     [Fact]
-    public void Text_in_a_legacy_character_set_leaves_the_file_alone()
+    public void Text_in_a_legacy_character_set_is_kept_as_its_own_bytes()
     {
-        // FFmpeg would read CP1251 bytes as ISO-8859-1 and write them again as Unicode, which says something else.
+        // FFmpeg would read CP1251 bytes as ISO-8859-1 and write them again as Unicode; the bytes go back as they are instead.
         var read = Mp3(3, Frame("TIT2", [0, 0xCA, 0xE8, 0xED, 0xEE]), Frame("TPE1", "\0Artist"u8.ToArray()));
 
-        Assert.Equal("Some of its tags are written in a legacy character set (TIT2), which trimming without converting would rewrite, so it is left alone.",
-            TrimOnlyTags.Refusal(read));
+        Assert.Null(TrimOnlyTags.Refusal(read));
     }
 
     [Fact]
@@ -183,9 +202,8 @@ public sealed class TrimOnlyTagsTests
     public void A_tag_the_output_gains_fails_unless_it_is_written_again_on_purpose()
     {
         var source = Set(MusicTagLayout.Id3, new MusicTag("TIT2", ["Song"]));
-        // FFmpeg merged a second ID3v2 tag the reader did not see.
         var output = Set(MusicTagLayout.Id3, new MusicTag("TIT2", ["Song"]), new MusicTag("TPE1", ["Artist"]), new MusicTag("TXXX:lyrics-eng", ["la"]),
-            new MusicTag("TSSE", ["Lavf"]), new MusicTag("TXXX:optimisarr", ["v1"]));
+            new MusicTag("TXXX:optimisarr", ["v1"]));
         var flac = TrimOnlyTags.Compare(Set(MusicTagLayout.Flac, new MusicTag("TITLE", ["T"])),
             Set(MusicTagLayout.Flac, new MusicTag("TITLE", ["T"]), new MusicTag("ENCODER", ["Lavf"]), new MusicTag("OPTIMISARR", ["v1"]), new MusicTag("ARTIST", ["A"])));
 
@@ -198,20 +216,16 @@ public sealed class TrimOnlyTagsTests
         new("ID3V1:COMMENT", ["Comment"]), new("ID3V1:TRACK", ["5"]), new("ID3V1:GENRE", ["17"])], Id3Version: null, HasId3v1: true);
 
     [Fact]
-    public void An_id3v1_only_file_may_gain_the_same_fields_as_id3v2_frames()
+    public void An_id3v1_only_file_gains_an_id3v2_tag_holding_only_the_marker()
     {
-        // FFmpeg 7.1 reads the ID3v1 fields and writes them as ID3v2.4 frames as well, with the genre by its name.
-        var output = new MusicTagSet(MusicTagLayout.Id3, [
-            new("TIT2", ["Title"]), new("TPE1", ["Artist"]), new("TALB", ["Album"]), new("TDRC", ["1999"]), new("TXXX:comment", ["Comment"]),
-            new("TRCK", ["5"]), new("TCON", ["Rock"]), new("TXXX:optimisarr", ["v1"]), new("TSSE", ["Lavf61.7.103"]), .. Id3v1Only.Tags], 4, true);
+        var marked = new MusicTagSet(MusicTagLayout.Id3, [new("TXXX:optimisarr", ["v1"]), .. Id3v1Only.Tags], 4, true);
+        // FFmpeg would have copied the ID3v1 fields into ID3v2 frames; nothing does that any more.
+        var mirrored = marked with { Tags = [new("TIT2", ["Title"]), .. marked.Tags] };
 
-        var comparison = TrimOnlyTags.Compare(Id3v1Only, output);
+        var comparison = TrimOnlyTags.Compare(Id3v1Only, marked);
 
         Assert.True(comparison.Kept, comparison.Detail);
-        Assert.False(TrimOnlyTags.Compare(Id3v1Only, output with { Tags = [.. output.Tags.Where(tag => tag.Key != "TCON"), new("TCON", ["Blues"])] }).Kept);
-        Assert.False(TrimOnlyTags.Compare(Id3v1Only, output with { Tags = [.. output.Tags, new("TPE2", ["Artist"])] }).Kept);
-        // With an ID3v2 tag of its own, the source's frames are the only ones expected.
-        Assert.False(TrimOnlyTags.Compare(Id3v1Only with { Id3Version = 4 }, output).Kept);
+        Assert.Equal("The tags gained TIT2.", TrimOnlyTags.Compare(Id3v1Only, mirrored).Detail);
     }
 
     [Fact]
@@ -232,20 +246,17 @@ public sealed class TrimOnlyTagsTests
     [InlineData("(Rock)")]
     [InlineData("17")]
     [InlineData(" (17)")]
-    public void A_genre_ffmpeg_might_read_as_a_number_leaves_the_file_alone(string genre)
+    public void A_genre_ffmpeg_might_read_as_a_number_is_kept_as_written(string genre)
     {
-        Assert.Contains("TCON", TrimOnlyTags.Refusal(Mp3(4, Text(4, "TCON", genre))));
+        Assert.Null(TrimOnlyTags.Refusal(Mp3(4, Text(4, "TCON", genre))));
     }
 
     [Fact]
-    public void A_picture_whose_mime_type_ffmpeg_rewrites_leaves_the_file_alone()
+    public void A_flac_picture_whose_mime_type_ffmpeg_rewrites_leaves_the_file_alone()
     {
-        var jpg = Mp3(3, Frame("APIC", [0, .. "image/jpg\0"u8.ToArray(), 3, 0, 0xFF, 0xD8]));
         var flac = MusicTagReader.Read(".flac", new MusicTagBytes(Flac(FlacBlock(0, new byte[34]), FlacBlock(6, FlacPicture(3, "", [0xFF, 0xD8], "image/jpg"), last: true))));
 
-        Assert.Contains("APIC", TrimOnlyTags.Refusal(jpg));
         Assert.Contains("PICTURE", TrimOnlyTags.Refusal(flac));
-        Assert.Null(TrimOnlyTags.Refusal(Mp3(3, Frame("APIC", [0, .. "image/png\0"u8.ToArray(), 3, 0, 0x89, 0x50]))));
     }
 
     [Fact]
@@ -260,16 +271,14 @@ public sealed class TrimOnlyTagsTests
     }
 
     [Theory]
-    [InlineData(17, true)]
-    [InlineData(191, true)]
-    [InlineData(255, true)]
-    [InlineData(192, false)]
-    [InlineData(254, false)]
-    public void An_id3v1_genre_ffmpeg_has_no_name_for_is_written_back_as_none(byte genre, bool kept)
+    [InlineData(17)]
+    [InlineData(192)]
+    [InlineData(254)]
+    public void An_id3v1_tag_is_kept_whatever_genre_number_it_holds(byte genre)
     {
-        // FFmpeg 7.1 writes the genres it names (0 to 191) back as they were, and every other number as 255.
+        // FFmpeg would write any number it has no name for back as 255; the tag goes back as it is instead.
         var read = MusicTagReader.Read(".mp3", new MusicTagBytes([.. AudioFrames, .. Id3v1("Title", "Artist", 1, genre)]));
 
-        Assert.Equal(kept, TrimOnlyTags.Refusal(read) is null);
+        Assert.Null(TrimOnlyTags.Refusal(read));
     }
 }
