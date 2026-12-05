@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.2.29 - 2026-12-05
+
 - Fix three false encode and verification failures. The decode stall watchdog now also counts advancing `frame=` lines, so a Matroska file whose `out_time` stays at zero (such as one with an embedded cover image) is no longer cut off. An encode with `-xerror` under hardware decode that aborts on a backward timestamp in a copied audio stream is retried with software decode. A source AVI that declares a start time of zero while leading padding delays its first packet no longer triggers a false A/V sync drift failure, including when verified on a macOS worker. No migration. Contributed by [Sonnyvitus](https://github.com/Sonnyvitus) in [#636](https://github.com/Jellman86/optimisarr/pull/636).
 
 - Avoid re-hashing settled files in full after a same-filesystem replacement rename. A rename advances a file's change time, so the original moving into quarantine and a settled output moving into place were previously read in full again afterwards. Optimisarr now carries a settled proof locally across a same-filesystem rename when the file's atomic identity, size, and modification time are unchanged; a newly staged cross-filesystem copy, any write, a copy, or a file changed within the last two seconds is still read in full. Contributed by [Sonnyvitus](https://github.com/Sonnyvitus) in [#633](https://github.com/Jellman86/optimisarr/pull/633). No migration.
