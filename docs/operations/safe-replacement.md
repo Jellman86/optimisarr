@@ -45,10 +45,22 @@ quarantines the original, moves the verified output into its place, and validate
 the final path. If the process stops between those steps, startup recovery uses
 the pending record to restore the original or finish the already-completed
 replacement before queue processing resumes. Same-filesystem paths use atomic
-moves; cross-filesystem copy-plus-delete is an opt-in fallback.
+moves (`RENAME_NOREPLACE`); on Linux filesystems that reject `RENAME_NOREPLACE`
+with `EINVAL` (such as Unraid `shfs` / FUSE user shares), Optimisarr falls back
+to creating a hard link at the destination and removing the old name without
+copying data. Verified cross-filesystem copy-plus-delete is allowed by default
+(and can be turned off in **Settings → Files & safety**). When the work folder
+and library sit on different filesystems and the library folder supports atomic
+rename, Optimisarr copies and verifies the output beside the original as a
+hidden `.optimisarr-incoming-<job>.partial` file before moving the original,
+keeping the library path filled while the copy runs.
 
 The source and candidate must still match the SHA-256 identities that earned the
-passing verdict. Both are checked again before replacement and after their moves.
+passing verdict. Both are checked again before replacement and verified after
+their moves; after a same-filesystem rename, Optimisarr carries a settled
+SHA-256 proof locally when the file's atomic identity, size, and modification
+time are unchanged, while a newly staged cross-filesystem copy, any write, a
+copy, or a file changed within the last two seconds is still hashed in full.
 Historical ready outputs without those identities require a fresh verified attempt;
 the upgrade does not invent evidence from an old pass flag or matching file size.
 Refusal records a failed **File identity** gate, so the job can be retried normally.
