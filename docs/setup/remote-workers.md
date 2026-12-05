@@ -105,9 +105,12 @@ automatic disk fallback or shared RAM reservation manager; see
 
 GPU encoding does not require RAM working storage. Windows can keep CUDA-decoded frames on the
 GPU for NVENC when no software picture filter is needed. Cropping, resizing and frame-rate changes
-use software decoding with hardware encoding. Mac VideoToolbox decoding returns frames to system
-memory for the existing filter pipeline. Bundled Windows FFmpeg provides CPU VMAF rather than
-`libvmaf_cuda`; this does not prevent CUDA decoding or NVENC encoding.
+use software decoding with hardware encoding. If a remote worker's GPU refuses to decode a source
+(for example NVDEC returning `cuvidCreateDecoder` invalid argument), the server archives the failed
+attempt on handback and marks the job to decode in software on its next claim while keeping the
+worker's hardware encoder; this requires no worker update. Mac VideoToolbox decoding returns frames
+to system memory for the existing filter pipeline. Bundled Windows FFmpeg provides CPU VMAF rather
+than `libvmaf_cuda`; this does not prevent CUDA decoding or NVENC encoding.
 
 See the [RAM and GPU validation report](../engineering/hardware-validation/2026-09-27-sidecar-memory.md)
 for tested paths and remaining limitations.
