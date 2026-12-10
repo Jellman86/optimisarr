@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Detect black bars in 10-bit and 12-bit video, such as HDR or 10-bit HEVC (#644). The black threshold was passed to FFmpeg's `cropdetect` as a raw pixel value of 24, which is darker than black in 10-bit video (64), so letterboxing in those files was never found and **Remove black bars** left them uncropped. It is now passed as 24/255 of full range, which FFmpeg scales to each file's bit depth: 8-bit detection is unchanged, and 10-bit and 12-bit files are now cropped like 8-bit ones. No migration.
+
 - Build the macOS worker with .NET 10.0.16. That runtime's `libclrgc.dylib` carries a Microsoft signature whose signing time is 182 seconds after its own secure timestamp, and macOS 15's `codesign` refused to re-sign it, so the macOS worker could not be packaged. Each bundled binary's upstream signature is now removed just before Optimisarr signs it, which leaves the final signature unchanged. No migration.
 
 ## 0.2.29 - 2026-12-05
