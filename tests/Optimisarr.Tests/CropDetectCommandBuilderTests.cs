@@ -1,3 +1,4 @@
+using System.Globalization;
 using Optimisarr.Core.Queue;
 
 namespace Optimisarr.Tests;
@@ -35,6 +36,24 @@ public sealed class CropDetectCommandBuilderTests
         Assert.StartsWith("cropdetect=", filter);
         Assert.Contains("round=2", filter);
         Assert.Contains("reset=0", filter);
+    }
+
+    [Fact]
+    public void The_black_threshold_is_a_fraction_of_full_range_so_it_scales_with_bit_depth()
+    {
+        // #644. cropdetect reads a limit of 1 or more as a raw pixel value but scales a fraction
+        // to the frame's bit depth. A raw 24 sits above 10-bit video black (64), so letterboxed
+        // HDR and 10-bit HEVC were never cropped. 24/255 keeps 8-bit behaviour identical.
+        var args = CropDetectCommandBuilder.Build("/data/film.mkv", startSeconds: 0, durationSeconds: 40);
+        var filter = args[args.ToList().IndexOf("-vf") + 1];
+
+        var limitOption = filter.Split(['=', ':'], 2)[1]
+            .Split(':')
+            .Single(option => option.StartsWith("limit=", StringComparison.Ordinal));
+        var limit = double.Parse(limitOption["limit=".Length..], CultureInfo.InvariantCulture);
+
+        Assert.InRange(limit, 0, 1);
+        Assert.Equal(24.0 / 255, limit, precision: 5);
     }
 
     [Fact]
