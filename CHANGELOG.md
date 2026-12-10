@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.30 - 2026-12-10
 
 - Detect black bars in 10-bit and 12-bit video, such as HDR or 10-bit HEVC (#644). The black threshold was passed to FFmpeg's `cropdetect` as a raw pixel value of 24, which is darker than black in 10-bit video (64), so letterboxing in those files was never found and **Remove black bars** left them uncropped. It is now passed as 24/255 of full range, which FFmpeg scales to each file's bit depth: 8-bit detection is unchanged, and 10-bit and 12-bit files are now cropped like 8-bit ones. No migration.
 
