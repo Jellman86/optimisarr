@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Build the macOS worker with .NET 10.0.16. That runtime's `libclrgc.dylib` carries a Microsoft signature whose signing time is 182 seconds after its own secure timestamp, and macOS 15's `codesign` refused to re-sign it, so the macOS worker could not be packaged. Each bundled binary's upstream signature is now removed just before Optimisarr signs it, which leaves the final signature unchanged. No migration.
+
 ## 0.2.29 - 2026-12-05
 
 - Fix three false encode and verification failures. The decode stall watchdog now also counts advancing `frame=` lines, so a Matroska file whose `out_time` stays at zero (such as one with an embedded cover image) is no longer cut off. An encode with `-xerror` under hardware decode that aborts on a backward timestamp in a copied audio stream is retried with software decode. A source AVI that declares a start time of zero while leading padding delays its first packet no longer triggers a false A/V sync drift failure, including when verified on a macOS worker. No migration. Contributed by [Sonnyvitus](https://github.com/Sonnyvitus) in [#636](https://github.com/Jellman86/optimisarr/pull/636).

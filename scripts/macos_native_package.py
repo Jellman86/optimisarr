@@ -142,6 +142,10 @@ def sign_bundle(app, identity, run=subprocess.run, keychain=None):
     binaries = [path for path in paths if path.is_file() and is_mach_o(path)
                 and path != main]
     for binary in binaries:
+        # --force still validates the signature it replaces, and an upstream one can be
+        # malformed: .NET 10.0.16's libclrgc.dylib is signed 182 seconds after its own secure
+        # timestamp, which macOS 15's codesign refuses. Ours replaces it entirely either way.
+        run(['codesign', '--remove-signature', str(binary)], check=True)
         args = ['codesign', '--force', '--sign', identity, *(['--keychain', str(keychain)] if keychain else [])]
         if identity != '-':
             args.extend(['--options', 'runtime', '--timestamp'])
