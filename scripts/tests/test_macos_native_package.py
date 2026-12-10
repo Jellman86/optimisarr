@@ -115,6 +115,18 @@ class NativePackageTests(unittest.TestCase):
         self.assertTrue(all('--options' in args and 'runtime' in args for args in signed))
         self.assertTrue(all('--timestamp' in args for args in signed))
 
+    def test_each_nested_binary_has_its_upstream_signature_removed_just_before_it_is_signed(self):
+        # .NET 10.0.16 shipped libclrgc.dylib with a signing time 182 seconds after its secure
+        # timestamp, and macOS 15's codesign refuses to replace that signature even with --force.
+        calls = []
+        package.sign_bundle(self.app, '-', run=lambda args, **kwargs: calls.append(args))
+        nested = [Path(args[-1]) for args in calls if '--sign' in args and Path(args[-1]) != self.app]
+        self.assertTrue(nested)
+        for binary in nested:
+            signing = next(index for index, args in enumerate(calls)
+                           if '--sign' in args and Path(args[-1]) == binary)
+            self.assertEqual(['codesign', '--remove-signature', str(binary)], calls[signing - 1])
+
     def test_explicit_keychain_is_used_for_every_signature_without_global_preferences(self):
         calls = []
         keychain = self.root / 'signing.keychain-db'
