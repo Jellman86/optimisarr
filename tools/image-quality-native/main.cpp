@@ -7,6 +7,7 @@
 #include <memory>
 #include <map>
 #include <stdexcept>
+#include <string>
 #include <vector>
 
 #include <jxl/cms.h>
@@ -29,11 +30,24 @@ void Require(bool condition, const char* reason) {
     if (!condition) throw std::runtime_error(reason);
 }
 
+std::filesystem::path NativePath(const std::filesystem::path& path) {
+#ifdef _WIN32
+    // Owned sample paths must work without changing machine-wide long-path policy.
+    auto value = std::filesystem::absolute(path).lexically_normal().make_preferred().native();
+    if (value.rfind(L"\\\\?\\", 0) == 0 || value.rfind(L"\\\\.\\", 0) == 0) return value;
+    if (value.rfind(L"\\\\", 0) == 0) return L"\\\\?\\UNC\\" + value.substr(2);
+    return L"\\\\?\\" + value;
+#else
+    return path;
+#endif
+}
+
 std::vector<uint8_t> Read(const std::filesystem::path& path) {
-    const auto length = std::filesystem::file_size(path);
+    const auto native_path = NativePath(path);
+    const auto length = std::filesystem::file_size(native_path);
     Require(length >= 12 && length <= kMaximumFileBytes, "Input must be between 12 bytes and 128 MiB.");
     std::vector<uint8_t> bytes(static_cast<size_t>(length));
-    std::ifstream stream(path, std::ios::binary);
+    std::ifstream stream(native_path, std::ios::binary);
     Require(static_cast<bool>(stream.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(length))), "Could not read the complete image.");
     return bytes;
 }

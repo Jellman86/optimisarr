@@ -92,6 +92,58 @@ class NativeImageQualityTests(unittest.TestCase):
                 shutil.copyfile(fixtures / name, self.candidate)
                 self.measure(success=False)
 
+    @unittest.skipUnless(sys.platform == 'win32', 'Windows extended-length paths')
+    def test_long_unicode_paths_are_measured_without_changing_machine_policy(self):
+        root = Path(self.root.name)
+        directory = root
+        while len(str(directory.relative_to(root))) < 300:
+            directory /= 'image assessment 日本語 ' + 'x' * 24
+        extended = Path('\\\\?\\' + str(directory))
+        extended.mkdir(parents=True)
+        self.addCleanup(shutil.rmtree, Path('\\\\?\\' + str(root)))
+        fixture = Path(__file__).with_name('fixtures') / 'colour.webp'
+        names = ['reference 日本語.webp', 'candidate.webp']
+        for name in names:
+            shutil.copyfile(fixture, extended / name)
+
+        for form in ('absolute', 'relative', 'extended', 'unc', 'extended-unc'):
+            with self.subTest(form=form):
+                share = '\\\\localhost\\' + directory.drive[0] + '$'
+                if form in ('unc', 'extended-unc') and not Path(share).is_dir():
+                    self.skipTest('Loopback administrative share is unavailable')
+
+                def argument(name):
+                    if form == 'extended':
+                        return str(extended / name)
+                    if form in ('unc', 'extended-unc'):
+                        path = share + str(directory)[len(directory.drive):] + '\\' + name
+                        return '\\\\?\\UNC\\' + path[2:] if form == 'extended-unc' else path
+                    path = directory / name
+                    return str(path.relative_to(root) if form == 'relative' else path)
+
+                result = subprocess.run([TOOL, *map(argument, names)], cwd=root, capture_output=True, text=True, timeout=30)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertAlmostEqual(json.loads(result.stdout)['score'], 100, places=6)
+                for name in names:
+                    self.assertEqual((extended / name).read_bytes(), fixture.read_bytes())
+
+    @unittest.skipUnless(sys.platform == 'win32', 'Windows extended-length paths')
+    def test_the_longest_ordinary_path_and_the_next_one_are_both_measured(self):
+        root = Path(self.root.name)
+        self.addCleanup(shutil.rmtree, Path('\\\\?\\' + str(root)))
+        directory = root / ('d' * 100)
+        directory.mkdir()
+        fixture = Path(__file__).with_name('fixtures') / 'colour.webp'
+        shutil.copyfile(fixture, self.reference)
+        for length in (259, 260):
+            with self.subTest(length=length):
+                name = 'c' * (length - len(str(directory)) - len('\\.webp')) + '.webp'
+                candidate = str(directory / name)
+                self.assertEqual(len(candidate), length)
+                shutil.copyfile(fixture, '\\\\?\\' + candidate)
+                result = subprocess.run([TOOL, str(self.reference), candidate], capture_output=True, text=True, timeout=30)
+                self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_pinned_codec_and_metric_parity(self):
         for name, expected in [('colour.jpg', 44.7604820629), ('colour.webp', 43.035274496)]:
             with self.subTest(name=name):
