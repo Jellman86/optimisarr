@@ -4,12 +4,12 @@ from __future__ import annotations
 import json
 import math
 from fractions import Fraction
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
 
 from .dts_fixture import vfw_matroska
 from .picture_identity import parse_picture_ids, validate_picture_ids
-from .core import Blocked, command, require, save, sha256, statistics
+from .core import Blocked, command, inside, require, save, sha256, statistics
 
 
 def validate_uneven_timing_fixture(probe, times):
@@ -133,6 +133,13 @@ class Tools:
     def path(self, path):
         path = Path(path).resolve()
         return "/acceptance/" + str(path.relative_to(self.root)) if self.container else str(path)
+
+    def host_path(self, server_path, *, within):
+        if self.container:
+            path = PurePosixPath(server_path)
+            require(path.is_relative_to("/acceptance"), f"Path escapes test root: {server_path}")
+            server_path = self.root.joinpath(*path.relative_to("/acceptance").parts)
+        return inside(within, server_path)
 
     def run(self, executable, args, cwd=None, timeout=600, include_stderr=False):
         prefix = []

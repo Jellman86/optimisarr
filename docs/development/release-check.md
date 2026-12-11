@@ -46,14 +46,22 @@ source-distribution qualification alongside this report; this command does not p
 
 ## Coverage and remote workers
 
-The command runs smoke with diagnostics and VMAF shadow evidence, all 18 focused regressions,
-the house corpus (a run without one is blocked), and a fleet run with **every** `requiredWorkers` identity paired
-beside the same isolated server (mixed Docker, local and SSH launchers).
-The regression inventory is tested against both the harness choices and every CI workflow.
-`quality-first-ownership` uses `native.path` and its configured tools; without a native POSIX
-instance it is blocked. `interactive-lifecycle` and `quality-first-workers` run on each required
-worker. Soundtrack selection and the house corpus also repeat with each worker. Successful
-preflight alone, an empty/partial report, a missing worker or a child that exits nonzero cannot pass.
+The command runs smoke with diagnostics and VMAF shadow evidence, the focused regressions,
+and the house corpus. A missing corpus blocks the check. The focused crop regression uses
+generated 8-bit, 10-bit and 12-bit letterboxed HEVC, including 10-bit HDR. It also checks a
+disabled crop setting and mixed framing. It verifies the candidate against the known picture
+area and checks that rollback restores the original bytes.
+
+The release check pairs **every** `requiredWorkers` identity beside the same isolated server.
+It runs the fleet matrix once with strict worker verification and once with server verification.
+It also runs preview and calibration, lifecycle checks, quality-first encoding, soundtrack
+selection and the house corpus with each required worker in strict mode.
+
+The regression inventory is checked against the harness choices and the CI workflows.
+`quality-first-ownership` requires a native Linux instance and its tools in `native.path`.
+Run the harness from a Linux filesystem shared directly with its local Docker daemon. A
+successful preflight alone, an empty or partial report, a missing worker or a child that
+exits nonzero cannot pass.
 
 Each worker selects one encoder and gets its exact configured name. The release command writes
 a private `--worker-config` list for the harness; standalone runs can use `--worker-name`.
