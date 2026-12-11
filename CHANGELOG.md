@@ -8,6 +8,8 @@
 
 - Build the macOS worker with .NET 10.0.16. That runtime's `libclrgc.dylib` carries a Microsoft signature whose signing time is 182 seconds after its own secure timestamp, and macOS 15's `codesign` refused to re-sign it, so the macOS worker could not be packaged. Each bundled binary's upstream signature is now removed just before Optimisarr signs it, which leaves the final signature unchanged. No migration.
 
+- Measure images on a Windows worker when the sample's path is 260 characters or longer. The bundled SSIMULACRA2 tool could not open such a path, so with a long custom work folder the image quality search stopped and used the library's own quality setting. Final verification still ran and no original was at risk. The default `C:\OptimisarrWork` folder is short enough that it was not affected. The audio tool already handled long paths. No migration.
+
 - Update the web tooling's WebSocket dependency `ws` to 7.5.14 (#643).
 
 - Expand release verification to cover black-bar cropping, preview and calibration on the physical worker fleet, and both server and strict worker verification. Generate edited FLAC fixtures at a fresh path so the test container can open them on shared filesystems.
