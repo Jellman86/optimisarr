@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from acceptance.core import Blocked, Report, inside, quality_failures, statistics
+from acceptance.core import Blocked, Report, inside, quality_failures, sha256, statistics
 from acceptance.media import compare_report, validate_shadow_report, vmaf_policy, validate_soundtrack_report
 from acceptance.corpus import import_corpus
 from acceptance.runner import missing_workers, Harness
@@ -20,6 +20,31 @@ def frames(values):
 
 
 class AcceptanceTests(unittest.TestCase):
+
+    def test_edited_soundtrack_fixture_is_never_a_replacement_for_a_file_the_container_created(self):
+        # A container on a shared folder briefly loses a file it created when the host replaces it.
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "fixtures").mkdir()
+            created = []
+
+            class Probed(Exception):
+                pass
+
+            def encode(args):
+                created.append(Path(args[-1]))
+                created[-1].write_bytes(b"\x45\xa3\x88DURATION\x44\x87" * 3)
+
+            def probe(path):
+                self.assertNotIn(path, created)
+                self.assertEqual(b"\x45\xa3\x88IGNORED_\x44\x87" * 3, path.read_bytes())
+                raise Probed
+
+            tools = Mock(path=str, encode=encode, probe=probe)
+            harness = Harness(Mock(), tools, root, Mock())
+            with patch.object(harness, "select_worker"), patch.object(harness, "configure"), self.assertRaises(Probed):
+                harness.soundtrack(timing="flac-statistics")
+            self.assertFalse(created[0].exists())
 
     def test_dts_fixture_preserves_packet_order_when_decode_timestamps_repeat(self):
         import struct
@@ -249,6 +274,31 @@ class AcceptanceTests(unittest.TestCase):
         self.assertTrue(strict_worker_verification_for_run("fleet", server_verification=False))
         self.assertFalse(strict_worker_verification_for_run("fleet", server_verification=True))
         self.assertFalse(strict_worker_verification_for_run("smoke", server_verification=False))
+
+    def test_worker_video_requires_the_verification_location_selected_for_the_run(self):
+        for strict in (False, True):
+            for location in ("Server", "Worker", None):
+                with self.subTest(strict=strict, location=location), tempfile.TemporaryDirectory() as directory:
+                    root = Path(directory)
+                    source = root / "test.mkv"
+                    source.write_bytes(b"original")
+                    worker = {"name": "test-worker"}
+                    harness = Harness(Mock(), Mock(), root, Mock(root=root))
+                    harness.strict_worker_verification = strict
+                    harness.select_worker = Mock()
+                    harness.configure = Mock()
+                    harness.create_job = Mock(return_value={"jobId": 1, "source": source,
+                        "sourceSha256": sha256(source)})
+                    harness.wait_job = Mock(return_value={"status": "Failed", "verificationPassed": False,
+                        "workerName": worker["name"], "videoEncoder": "libx265", "errorMessage": "quality rejection",
+                        "verificationReportJson": json.dumps({"context": {"verificationLocation": location},
+                            "checks": [{"name": "VMAF", "outcome": "Failed", "detail": "quality rejection"}]})})
+                    harness.api.request.return_value = []
+                    if location == ("Worker" if strict else "Server"):
+                        self.assertTrue(harness.video("case", source, worker=worker, reject=True)["expectedRejection"])
+                    else:
+                        with self.assertRaisesRegex(AssertionError, "verification"):
+                            harness.video("case", source, worker=worker, reject=True)
 
     def test_expected_offline_revoked_and_empty_workers_cannot_disappear_from_coverage(self):
         workers = [{"name": "online", "online": True, "videoEncoders": ["libx265"]},

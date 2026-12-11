@@ -7,9 +7,8 @@ import sqlite3
 import shutil
 import time
 import urllib.request
-from pathlib import Path
 
-from .core import Blocked, inside, require, save, sha256
+from .core import Blocked, require, save, sha256
 
 
 def rows(harness, query, parameters=()):
@@ -52,8 +51,9 @@ def check_job(harness, row, encoder, worker):
                 "Strict worker measurements are missing")
         frozen = json.loads(leases[-1]["VerificationWorkJson"])
         sample = frozen["workerSample"]
-        reference = inside(harness.root / "work", Path(sample["path"]))
-        candidate = inside(harness.root / "work", Path(row["WorkOutputPath"]))
+        workspace = harness.root / "work"
+        reference = harness.tools.host_path(sample["path"], within=workspace)
+        candidate = harness.tools.host_path(row["WorkOutputPath"], within=workspace)
         require(sha256(reference) == row["SourceSha256"], "The transferred reference identity changed")
         require(reference.stat().st_size == sample["bytes"], "Sample scratch accounting used another source size")
         # The independent oracle counts every decoded frame and checks lossless copied audio.
