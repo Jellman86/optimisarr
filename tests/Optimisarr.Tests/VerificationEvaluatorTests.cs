@@ -1112,6 +1112,33 @@ public sealed class VerificationEvaluatorTests
         Assert.Equal(CheckOutcome.Failed, Outcome(report, "Video structure"));
     }
 
+    [Theory]
+    [InlineData("hevc", "Rext", "yuv420p12le", "yuv420p12le", null, CheckOutcome.Passed)]
+    [InlineData("hevc", "Main", "yuv420p12le", "yuv420p12le", null, CheckOutcome.Failed)]
+    [InlineData("h264", "Rext", "yuv420p12le", "yuv420p12le", null, CheckOutcome.Failed)]
+    [InlineData("hevc", "Rext", "yuv420p12le", "yuv420p10le", null, CheckOutcome.Failed)]
+    [InlineData("hevc", "Rext", "yuv420p12le", "yuv420p10le", 12, CheckOutcome.Failed)]
+    [InlineData("hevc", "Rext", "yuv444p12le", "yuv420p12le", null, CheckOutcome.Failed)]
+    public void Hevc_range_extensions_profile_is_valid_for_preserved_12_bit_video(
+        string codec, string profile, string sourcePixelFormat, string outputPixelFormat,
+        int? outputBitsPerRawSample, CheckOutcome expected)
+    {
+        var input = Healthy() with
+        {
+            OriginalPixelFormat = sourcePixelFormat,
+            OriginalBitsPerRawSample = null,
+            ExpectedVideoCodec = codec,
+            OutputVideoCodec = codec,
+            OutputVideoProfile = profile,
+            OutputPixelFormat = outputPixelFormat,
+            OutputBitsPerRawSample = outputBitsPerRawSample
+        };
+
+        var report = VerificationEvaluator.Evaluate(input, VerificationPolicy.Default);
+
+        Assert.Equal(expected, Outcome(report, "Video structure"));
+    }
+
     [Fact]
     public void Video_chroma_subsampling_reduction_fails()
     {
