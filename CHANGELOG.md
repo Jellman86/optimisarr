@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.2.30 - 2026-12-11
+
+- Detect black bars in 10-bit and 12-bit video, such as HDR or 10-bit HEVC (#644). FFmpeg's `cropdetect` now receives the black threshold as a fraction of the pixel range. New jobs with **Remove black bars** enabled use a threshold matched to the video's bit depth. Thanks to [maxs-rose](https://github.com/maxs-rose) for reproducing the issue and identifying the threshold that led to the fix. No migration.
+
+- Verify eligible 12-bit HEVC outputs when FFprobe reports the profile as `Rext`. The decoded pixel format must confirm 12-bit output, and chroma and the other verification checks still apply. No migration.
+
+- Build the macOS worker with .NET 10.0.16. That runtime's `libclrgc.dylib` carries a Microsoft signature whose signing time is 182 seconds after its own secure timestamp, and macOS 15's `codesign` refused to re-sign it, so the macOS worker could not be packaged. Each bundled binary's upstream signature is now removed just before Optimisarr signs it, which leaves the final signature unchanged. No migration.
+
+- Measure images on a Windows worker when the sample's path is 260 characters or longer. The bundled SSIMULACRA2 tool could not open such a path, so with a long custom work folder the image quality search stopped and used the library's own quality setting. Final verification still ran and no original was at risk. The default `C:\OptimisarrWork` folder is short enough that it was not affected. The audio tool already handled long paths. No migration.
+
+- Update the web tooling's WebSocket dependency `ws` to 7.5.14 (#643).
+
+- Expand release verification to cover black-bar cropping, preview and calibration on the physical worker fleet, and both server and strict worker verification. Generate edited FLAC fixtures at a fresh path so the test container can open them on shared filesystems.
+
 ## 0.2.29 - 2026-12-05
 
 - Fix three false encode and verification failures. The decode stall watchdog now also counts advancing `frame=` lines, so a Matroska file whose `out_time` stays at zero (such as one with an embedded cover image) is no longer cut off. An encode with `-xerror` under hardware decode that aborts on a backward timestamp in a copied audio stream is retried with software decode. A source AVI that declares a start time of zero while leading padding delays its first packet no longer triggers a false A/V sync drift failure, including when verified on a macOS worker. No migration. Contributed by [Sonnyvitus](https://github.com/Sonnyvitus) in [#636](https://github.com/Jellman86/optimisarr/pull/636).
