@@ -31,14 +31,19 @@ The image is `ghcr.io/jellman86/optimisarr:latest`. It exposes port **8787** and
 
 **Why one mapping matters.** After a converted file passes verification, Optimisarr moves the
 original into quarantine (recoverable by rollback) and moves the verified output into place.
-Keeping media, work, and quarantine below the single `/data` container mapping lets those be atomic
-moves. Separate container bind mounts are distinct move boundaries even when their host paths are
-on the same filesystem, so Optimisarr must use its slower verified copy-plus-delete fallback.
+Keeping media, work, and quarantine below the single `/data` container mapping lets those stay
+same-filesystem moves without copying data: when Unraid user shares (`shfs` / FUSE) reject
+`RENAME_NOREPLACE` with `EINVAL`, Optimisarr falls back to a hard link followed by removing the
+old name, never overwriting an existing file. Separate container bind mounts are distinct move
+boundaries even when their host paths are on the same filesystem, so Optimisarr must use its
+slower verified copy-plus-delete fallback (staging the verified copy beside the original first
+so Plex or Sonarr do not see the title missing while the copy runs).
 
 The template sets `OPTIMISARR_WORK_DIR=/data/.optimisarr/work` and
 `OPTIMISARR_TRASH_DIR=/data/.optimisarr/trash`. You can move work to fast scratch storage, but doing
-so intentionally gives up atomic work-to-library moves; keep the verified cross-filesystem fallback
-enabled in **Settings → Files & safety** and use setup's **Test again** action to confirm the effective relationship.
+so intentionally gives up same-filesystem work-to-library moves; keep the verified cross-filesystem
+fallback enabled in **Settings → Files & safety** and use setup's **Test again** action to confirm
+the effective relationship.
 
 No original is ever deleted or overwritten until a verified replacement exists — a failed or
 re-eligible job leaves the source untouched.

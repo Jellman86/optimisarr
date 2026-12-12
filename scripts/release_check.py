@@ -18,13 +18,13 @@ from acceptance.core import Blocked, require, save, sha256
 from acceptance.house_corpus import HOUSE_PROPERTIES
 
 REPOSITORY = Path(__file__).resolve().parents[1]
-REGRESSIONS = ("interactive-samples", "interactive-lifecycle", "subtitle-mux", "fractional-timing",
+REGRESSIONS = ("crop-black-bars", "interactive-samples", "interactive-lifecycle", "subtitle-mux", "fractional-timing",
     "uneven-timing", "initial-pictures", "subtitle-overlap", "alac-copy", "audio", "video-tags", "soundtrack-quality",
     "image-quality", "quality-first", "quality-first-workers", "quality-first-source", "quality-first-webp",
     "quality-first-metadata", "quality-first-retry", "quality-first-ownership", "super-resolution")
-WORKER_REGRESSIONS = {"interactive-lifecycle", "quality-first-workers"}
-PROPERTIES = set(REGRESSIONS) | HOUSE_PROPERTIES | {"smoke", "fleet", "house-corpus", "image", "macos-package", "windows-package",
-    "release-check"}
+WORKER_REGRESSIONS = ("interactive-lifecycle", "quality-first-workers")
+PROPERTIES = set(REGRESSIONS) | HOUSE_PROPERTIES | {"smoke", "fleet", "fleet-server-verification", "interactive-samples-fleet",
+    "house-corpus", "image", "macos-package", "windows-package", "release-check"}
 
 
 def token(value, pattern):
@@ -237,11 +237,18 @@ class ReleaseCheck:
             report_path = step / "report/report.json"
             report = json.loads(report_path.read_text()) if report_path.is_file() else {}
             summary, results = report.get("summary", {}), report.get("results", [])
+            environment = report.get("environment", {})
             status = "failed" if result.returncode not in (0, 2) or summary.get("status") == "failed" else (
                 "passed" if result.returncode == 0 and summary.get("completed") is True and summary.get("status") == "passed"
                 and results and all(r.get("status") == "passed" for r in results) else "blocked")
+            details = {"evidenceRoot": str(step), "worker": worker}
+            if worker and status == "passed":
+                expected_strict = "--server-verification" not in extra
+                if environment.get("strictWorkerVerification") is not expected_strict:
+                    status = "blocked"
+                    details["detail"] = "Harness did not report the requested fleet verification mode"
             for worker_name in ([worker] if isinstance(worker, str) else worker or []):
-                observed = [w for w in report.get("environment", {}).get("workers", []) if w.get("name") == worker_name]
+                observed = [w for w in environment.get("workers", []) if w.get("name") == worker_name]
                 spec = self.config.get("workers", {}).get(worker_name, {})
                 if not observed or not observed[0].get("online") or not observed[0].get("videoEncoders"):
                     status = "blocked" if status != "failed" else status
@@ -263,10 +270,9 @@ class ReleaseCheck:
                     tool_receipt = package or self.artifacts
                     if has_tools and tool_receipt and any(bound.get(key) != tool_receipt.get(key) for key in ("ffmpegRevision", "nativeHelperRevision")):
                         status = "failed"
-            actual_version = report.get("environment", {}).get("health", {}).get("version")
+            actual_version = environment.get("health", {}).get("version")
             if self.artifacts.get("version") and not same_version(actual_version, self.artifacts["version"]):
                 status = "failed"
-            details = {"evidenceRoot": str(step), "worker": worker}
             if prop == "house-corpus":
                 details["corpus"] = []
                 for clip in json.loads(Path(self.corpus).read_text())["clips"]:
@@ -321,9 +327,19 @@ class ReleaseCheck:
         else:
             # Real-media properties are what generated fixtures missed; a release cannot skip them.
             self.record("house-corpus", "blocked", detail="No house corpus manifest supplied")
+        fleet_matrices = [
+            ("fleet", ["--sidecar-verification"]),
+            ("fleet-server-verification", ["--server-verification"]),
+            ("interactive-samples-fleet", ["--sidecar-verification", "--regression", "interactive-samples"]),
+            *((regression, ["--sidecar-verification", "--regression", regression])
+              for regression in (*WORKER_REGRESSIONS, "soundtrack-quality")),
+        ]
+        if self.corpus:
+            fleet_matrices.append(("house-corpus", ["--sidecar-verification", "--regression", "house-corpus",
+                                                   "--corpus", str(self.corpus)]))
         required = self.config.get("requiredWorkers", [])
         if not required:
-            for prop in ("fleet", *sorted(WORKER_REGRESSIONS)):
+            for prop, _ in fleet_matrices:
                 self.record(prop, "blocked", detail="No required workers configured")
             return
         launchers = []
@@ -333,7 +349,7 @@ class ReleaseCheck:
             except Exception as exc:
                 self.record("fleet", "blocked", detail=str(exc), worker=name)
         if not launchers:
-            for prop in ("fleet", *sorted(WORKER_REGRESSIONS)):
+            for prop, _ in fleet_matrices:
                 self.record(prop, "blocked", detail="No usable worker launchers")
             return
         worker_config = self.root / "worker-launchers.json"
@@ -344,12 +360,8 @@ class ReleaseCheck:
             args += ["--port", str(self.config["port"])]
         for name in required:
             args += ["--expected-worker", name]
-        self.acceptance("fleet", args, worker=required)
-        for regression in sorted(WORKER_REGRESSIONS):
-            self.acceptance(regression, [*args, "--regression", regression], worker=required)
-        self.acceptance("soundtrack-quality", [*args, "--regression", "soundtrack-quality"], worker=required)
-        if self.corpus:
-            self.acceptance("house-corpus", [*args, "--regression", "house-corpus", "--corpus", str(self.corpus)], worker=required)
+        for prop, extra in fleet_matrices:
+            self.acceptance(prop, [*args, *extra], worker=required)
 
     def finish(self):
         self.completed = True

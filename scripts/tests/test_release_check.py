@@ -84,9 +84,9 @@ class ReleaseCheckTests(unittest.TestCase):
                 root = Path(argv[argv.index("--root") + 1])
                 path = root / "report/report.json"
                 report = json.loads(path.read_text())
-                report["environment"] = {"health": {"version": "0.2.24.0"}, "workers": [
+                report["environment"].update({"health": {"version": "0.2.24.0"}, "workers": [
                     {"name": name, "operatingSystem": name, "online": True, "protocolVersion": 13,
-                     "sidecarVersion": "0.2.24", "videoEncoders": ["libx265"]} for name in config["requiredWorkers"]]}
+                     "sidecarVersion": "0.2.24", "videoEncoders": ["libx265"]} for name in config["requiredWorkers"]]})
                 path.write_text(json.dumps(report))
                 if "house-corpus" in argv:
                     report["results"] = [{"name": "house-clip-a", "status": "passed"}]
@@ -105,6 +105,9 @@ class ReleaseCheckTests(unittest.TestCase):
             summary = json.loads((check.root / "release-check.json").read_text())
             self.assertTrue(all(w["protocolVersion"] == 13 for w in summary["workers"]))
             self.assertEqual({"macos", "windows"}, {key for key in summary["artifacts"] if key in ("macos", "windows")})
+            for property_name in ("fleet", "fleet-server-verification", "interactive-samples",
+                                  "interactive-samples-fleet", "crop-black-bars"):
+                self.assertIn((property_name, "passed"), [(s["property"], s["status"]) for s in summary["steps"]])
 
     def test_shareable_report_cannot_pass_until_the_run_finishes(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -120,7 +123,8 @@ class ReleaseCheckTests(unittest.TestCase):
             root.mkdir()
             (root / "report").mkdir()
             (root / "report" / "report.json").write_text(json.dumps({"summary": {"completed": True, "status": "passed"},
-                "environment": {"workers": [{"name": "named-worker", "online": True, "protocolVersion": 13,
+                "environment": {"strictWorkerVerification": "fleet" in argv and "--server-verification" not in argv,
+                    "workers": [{"name": "named-worker", "online": True, "protocolVersion": 13,
                     "sidecarVersion": "0.2.24", "videoEncoders": ["libx265"]}]},
                 "results": [{"status": "passed"}]}))
         return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
@@ -135,6 +139,44 @@ class ReleaseCheckTests(unittest.TestCase):
             fleet = [c.args[0] for c in run.call_args_list if "--worker-config" in c.args[0]]
             self.assertTrue(fleet)
             self.assertTrue(all(argv[argv.index("--port") + 1] == "18787" for argv in fleet))
+
+    def test_release_runs_both_fleet_modes_and_interactive_samples_on_each_worker(self):
+        with tempfile.TemporaryDirectory() as directory:
+            names = ["linux", "macos", "windows"]
+            config = {"requiredWorkers": names, "workers": {
+                name: {"command": [f"/fake/{name}"], "encoder": "libx265"} for name in names}}
+            run = Mock(side_effect=self.fake_run)
+            check = ReleaseCheck(Path(directory) / "release", DIGEST, config, run=run)
+            check.run_matrices()
+            fleet = [c.args[0] for c in run.call_args_list if "--worker-config" in c.args[0]]
+            full = [argv for argv in fleet if "--regression" not in argv]
+            self.assertCountEqual(
+                [(True, False), (False, True)],
+                [("--sidecar-verification" in argv, "--server-verification" in argv) for argv in full])
+            interactive = [argv for argv in fleet if "interactive-samples" in argv]
+            self.assertEqual(1, len(interactive))
+            self.assertIn("--sidecar-verification", interactive[0])
+            self.assertNotIn("--server-verification", interactive[0])
+            for argv in [*full, *interactive]:
+                expected_workers = [argv[i + 1] for i, arg in enumerate(argv) if arg == "--expected-worker"]
+                self.assertEqual(names, expected_workers)
+
+    def test_wrong_or_missing_verification_mode_cannot_pass_a_fleet_step(self):
+        for mode in (True, None):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as directory:
+                def run(argv, **kwargs):
+                    result = self.fake_run(argv, **kwargs)
+                    path = Path(argv[argv.index("--root") + 1]) / "report/report.json"
+                    report = json.loads(path.read_text())
+                    report["environment"]["strictWorkerVerification"] = mode
+                    path.write_text(json.dumps(report))
+                    return result
+                config = {"workers": {"named-worker": {"ffmpegRevision": "c" * 40,
+                    "nativeHelperRevision": "d" * 40}}}
+                check = ReleaseCheck(Path(directory) / "release", DIGEST, config, run=run)
+                check.acceptance("fleet-server-verification", ["--tier", "fleet", "--server-verification"],
+                                 worker=["named-worker"])
+                self.assertEqual("blocked", check.steps[0]["status"])
 
     def test_every_matrix_runs_new_roots_and_native_only_coverage_cannot_disappear(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -155,6 +197,8 @@ class ReleaseCheckTests(unittest.TestCase):
             self.assertIn("absent", fleet)
             self.assertTrue(any(s["property"] == "quality-first-ownership" and s["status"] == "blocked" for s in check.steps))
             self.assertTrue(any(s["property"] == "fleet" and s["status"] == "blocked" for s in check.steps))
+            self.assertTrue(any(s["property"] == "fleet-server-verification" and s["status"] == "blocked" for s in check.steps))
+            self.assertTrue(any(s["property"] == "interactive-samples-fleet" and s["status"] == "blocked" for s in check.steps))
             self.assertNotEqual(0, check.finish())
 
     def test_native_ownership_and_house_corpus_are_explicit_and_worker_absence_is_blocked(self):

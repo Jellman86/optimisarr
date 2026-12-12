@@ -964,9 +964,15 @@ public static class VerificationEvaluator
                 $"Remux changed the video profile from {Describe(input.OriginalVideoProfile)} to {input.OutputVideoProfile}.");
         }
 
+        // FFprobe calls HEVC Main 12 "Rext". Distinguish it by the decoded 12-bit pixel format.
+        var hevc12BitRangeExtension = outputFormat.Value.BitDepth == 12
+            && string.Equals(input.OutputVideoCodec, "hevc", StringComparison.OrdinalIgnoreCase)
+            && string.Equals(input.OutputVideoProfile, "Rext", StringComparison.OrdinalIgnoreCase)
+            && PixelFormatInfo.Parse(input.OutputPixelFormat, null) is { BitDepth: 12 };
         if (outputFormat.Value.BitDepth > 8
             && !input.OutputVideoProfile.Contains("10", StringComparison.OrdinalIgnoreCase)
             && !input.OutputVideoProfile.Contains("12", StringComparison.OrdinalIgnoreCase)
+            && !hevc12BitRangeExtension
             && !string.Equals(input.OutputVideoCodec, "av1", StringComparison.OrdinalIgnoreCase))
         {
             return Fail(name,

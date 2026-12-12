@@ -272,9 +272,10 @@ class Harness:
         verification = json.loads(job["verificationReportJson"] or "{}")
         if getattr(self, "vmaf_shadow", False):
             save(directory / "shadow-check.json", validate_shadow_report(verification))
-        if worker and getattr(self, "strict_worker_verification", False):
-            require(verification.get("context", {}).get("verificationLocation") == "Worker",
-                    "Strict sidecar verification was not recorded; server fallback cannot satisfy this run")
+        if worker:
+            location = "Worker" if self.strict_worker_verification else "Server"
+            require(verification.get("context", {}).get("verificationLocation") == location,
+                    f"Expected {location} verification for the worker encode")
         if reject:
             require(job["status"] == "Failed" and job["verificationPassed"] is False,
                     f"Expected a recorded VMAF rejection, got {job['status']}, verificationPassed={job['verificationPassed']}: {job['errorMessage']}")
@@ -367,12 +368,8 @@ class Harness:
         replacements = [r for r in self.api.request("/api/replacements") if r["jobId"] == case["jobId"]]
         require(len(replacements) == 1, "Repeated replace created duplicate history")
         replacement = replacements[0]
-        def local(server_path):
-            if self.tools.container:
-                require(server_path.startswith("/acceptance/"), "Unexpected replacement path")
-                server_path = self.root / server_path.removeprefix("/acceptance/")
-            return inside(self.root, server_path)
-        quarantine, final = local(replacement["quarantinePath"]), local(replacement["finalPath"])
+        quarantine = self.tools.host_path(replacement["quarantinePath"], within=self.root)
+        final = self.tools.host_path(replacement["finalPath"], within=self.root)
         require(sha256(quarantine) == case["sourceSha256"], "Quarantine original hash mismatch")
         require(sha256(final) == candidate_hash, "Installed candidate hash mismatch")
         self.api.post(f"/api/replacements/{replacement['id']}/rollback")
@@ -445,24 +442,26 @@ class Harness:
             font.write_bytes(b"\x00\x01\x00\x00" + bytes(2 * 1024 * 1024 - 4))
             attachment = ["-attach", self.tools.path(font), "-metadata:s:t:0", "mimetype=application/x-truetype-font",
                           "-metadata:s:t:0", "filename=regression.ttf"]
+        # The edited fixture gets a name the container has never seen: on a shared folder (Colima's virtiofs)
+        # a file the container created goes missing there for about a second once the host replaces it.
+        encoded = fixture.with_suffix(".encoded.mkv") if timing == "flac-statistics" else fixture
         self.tools.encode(["-f", "lavfi", "-i", f"testsrc2=size=320x180:rate=10:duration={seconds}",
             *audio_offset, "-f", "lavfi", "-i", main,
             *audio_offset, "-f", "lavfi", "-i", f"sine=frequency=700:sample_rate=48000:duration={commentary_seconds}",
             "-map", "0:v:0", "-map", "1:a:0", "-map", "2:a:0", "-c:v", "libx264", *channels,
             "-metadata:s:a:0", "language=eng", "-metadata:s:a:0", "title=" if short else "title=Main",
             "-metadata:s:a:1", "language=fra", "-metadata:s:a:1", "title=" if short else "title=Commentary",
-            *(mkvpropedit_metadata(seconds, 2) if statistics else []), *timing_tags, *attachment, self.tools.path(fixture)])
+            *(mkvpropedit_metadata(seconds, 2) if statistics else []), *timing_tags, *attachment, self.tools.path(encoded)])
         if timing == "flac-statistics":
             # Simulate mkvpropedit's statistics without adding MKVToolNix to the runtime image.
             # Rename only the EBML TagName for FFmpeg's plain DURATION, without changing element sizes.
-            data = fixture.read_bytes()
+            data = encoded.read_bytes()
             # A suffixed tag is stored as DURATION + TagLanguage, while a plain tag's value follows
             # its name immediately. Keep the language-tagged statistics intact.
             marker = b"\x45\xa3\x88DURATION\x44\x87"
             require(data.count(marker) == 3, "Generated FLAC fixture has unexpected duration tags")
-            edited = fixture.with_suffix(".statistics.mkv")
-            edited.write_bytes(data.replace(marker, b"\x45\xa3\x88IGNORED_\x44\x87"))
-            edited.replace(fixture)
+            fixture.write_bytes(data.replace(marker, b"\x45\xa3\x88IGNORED_\x44\x87"))
+            encoded.unlink()
         if attached_font:
             probe = self.tools.probe(fixture)
             require(len(json.dumps(probe)) < 16384, "Metadata probe dumped the font attachment")
@@ -1550,6 +1549,9 @@ class Harness:
                 from .super_resolution import run
                 return run(self, local_encoders, variants, fixture_seconds,
                            *getattr(self, "super_resolution_paths", (None, None)))
+            if regression == "crop-black-bars":
+                from .crop_black_bars import run
+                return run(self, fixture_seconds)
             if regression == "video-tags":
                 for extension in (".mp4", ".mov"):
                     self.report.case(f"local-video-itunes-{extension[1:]}", lambda e=extension: self.video_itunes(e))

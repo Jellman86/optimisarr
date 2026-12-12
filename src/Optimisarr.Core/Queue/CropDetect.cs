@@ -128,11 +128,13 @@ public static class CropPlanner
 /// </summary>
 public static class CropDetectCommandBuilder
 {
-    // limit=24 is the filter's default black threshold, which tolerates the slightly-lifted
-    // blacks of real transfers. round=2 keeps every reported edge on a chroma boundary. reset=0
-    // accumulates over the whole window rather than restarting per frame, so a single dark frame
-    // cannot narrow the report.
-    private const string Filter = "cropdetect=limit=24:round=2:reset=0";
+    // limit=0.094118 is the filter's default black threshold of 24/255, which tolerates the
+    // slightly-lifted blacks of real transfers. It must stay a fraction: cropdetect scales a limit
+    // below 1 to the frame's bit depth but reads 1 or more as a raw pixel value, and a raw 24 is
+    // darker than 10-bit video black (64), so 10-bit letterboxing was never found (#644).
+    // round=2 keeps every reported edge on a chroma boundary. reset=0 accumulates over the whole
+    // window rather than restarting per frame, so a single dark frame cannot narrow the report.
+    private const string Filter = "cropdetect=limit=0.094118:round=2:reset=0";
 
     /// <param name="durationSeconds">
     /// How much to analyse from <paramref name="startSeconds"/>; null reads to the end, which is

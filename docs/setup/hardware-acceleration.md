@@ -204,11 +204,18 @@ with software decoding. HDR-to-SDR work currently uses the software tone-map pat
 
 For systems with no GPU, use the [CPU-only Compose example](../../compose.cpu.example.yml).
 
-Hardware decode is used with hardware encoders when possible and retries with
-software decode when a source cannot be decoded on the GPU. Eligible SDR VMAF passes use the same
-selection: Intel QSV and VA-API can decode both inputs before downloading frames for CPU scoring.
-That GPU-to-RAM copy means hardware decode is not guaranteed to be faster; benchmark it on the host.
-There is no Intel/AMD/NPU backend for VMAF's feature extractors.
+Hardware decode is used with hardware encoders on this server for common
+hardware-decodable video codecs (`h264`, `hevc`, `av1`, `vp8`, `vp9`,
+`mpeg2video`, `vc1`, `wmv3`, `mjpeg`). Uncommon codecs such as XviD and DivX
+(MPEG-4 Part 2) decode directly in software on this server, while remote workers
+keep their own proved decoder choices. If a source cannot be decoded on the GPU,
+or a hardware-decoded encode using `-xerror` aborts on a backward timestamp in a
+copied audio stream, Optimisarr retries once with software decode while keeping
+the hardware encoder. Eligible SDR VMAF passes use the same hardware-decode
+selection: Intel QSV and VA-API can decode both inputs before downloading frames
+for CPU scoring. That GPU-to-RAM copy means hardware decode is not guaranteed to
+be faster; benchmark it on the host. There is no Intel/AMD/NPU backend for
+VMAF's feature extractors.
 
 The always-on video bit-depth gate also keeps the H.264 compatibility promise honest. Normal,
 preview, and personal-quality work never queues H.264 output for a source above 8-bit; the source is

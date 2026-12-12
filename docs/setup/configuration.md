@@ -605,6 +605,22 @@ it* or *… copied into MP4 or MOV can keep it*, and left untouched. A remux or 
 nothing to change keeps its usual reason. A Matroska file's own tags are copied by FFmpeg as before,
 and a non-MP4 file going into MP4 still has its tags stored as QuickTime keys.
 
+### Remove black bars
+
+**Libraries → Configure → Video → Picture → Remove black bars** crops black borders
+when Optimisarr re-encodes a video. It is off by default. From 0.2.30, detection works
+on eligible 10-bit and 12-bit video, including HDR and 10-bit HEVC, when the option
+is enabled.
+
+Optimisarr samples several parts of the source and keeps the area shown in any
+sample. It ignores very small borders and rejects crops that would remove most of
+the frame. Leave this option off for videos that change aspect ratio, since the
+detector can miss a scene with a taller picture. VMAF compares the encode against
+the original cropped the same way, so it measures the picture that the crop keeps.
+
+Use **Preview** on a representative file to check the crop before queueing. A
+retried job keeps the crop decision already recorded for it.
+
 ### Interlaced video
 
 A source that ffprobe reports as interlaced is **left untouched by default**, and the inventory says
