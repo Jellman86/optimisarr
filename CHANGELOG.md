@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.2.30 - 2026-12-11
+
 - Detect black bars in 10-bit and 12-bit video, such as HDR or 10-bit HEVC (#644). FFmpeg's `cropdetect` now receives the black threshold as a fraction of the pixel range. New jobs with **Remove black bars** enabled use a threshold matched to the video's bit depth. Thanks to [maxs-rose](https://github.com/maxs-rose) for reproducing the issue and identifying the threshold that led to the fix. No migration.
 
 - Verify eligible 12-bit HEVC outputs when FFprobe reports the profile as `Rext`. The decoded pixel format must confirm 12-bit output, and chroma and the other verification checks still apply. No migration.
