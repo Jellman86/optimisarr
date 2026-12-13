@@ -31,8 +31,9 @@ public static class FramePairing
     ];
 
     /// <summary>
-    /// What to ask ffmpeg for, to count the same pictures on the GPU the encode already used. Decoding
-    /// on the GPU counted a 30-minute 1080p H.264 file in under 2 minutes, where four CPU threads took 8.
+    /// What to ask ffmpeg for, to count an output's pictures on the GPU the encode already used; never a
+    /// source's (see <see cref="TimestampIntegrityCheck.CountSourceAndCandidateAsync"/>). A 30-minute 1080p
+    /// file took 57 seconds on the GPU, where four CPU threads took 2 minutes 50.
     /// Passthrough timing keeps ffmpeg from duplicating or dropping frames to fit a rate, so every
     /// decoded picture is counted once, as ffprobe counts them. Null without a hardware path.
     /// </summary>
