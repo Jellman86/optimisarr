@@ -60,6 +60,15 @@ internal sealed class MonitorViewModel : INotifyPropertyChanged
     public string Last => Available ? Snapshot?.LastOutcome ?? "No jobs completed since the worker started." : "";
     public string Server => Available ? Snapshot?.ServerAddress ?? "Not paired" : "Unavailable";
     public string Version => Snapshot?.Version ?? "Unavailable";
+    public string WorkLocation => !Available ? "Unavailable"
+        : Snapshot!.WorkLocation ?? (HasWorkLocationProblem ? "Refused (no jobs taken)" : Core.Session.WorkLocation.DefaultPath);
+    public string WorkLocationProblem => Available ? Snapshot!.WorkLocationProblem ?? "" : "";
+    public bool HasWorkLocationProblem => Available && !string.IsNullOrWhiteSpace(Snapshot!.WorkLocationProblem);
+    public string ConcurrencySummary => !Available || Snapshot!.MaxConcurrency is not { } jobs
+        ? "Unavailable"
+        : jobs == 1 ? "1 job at once" : $"{jobs} jobs at once";
+    public string ConcurrencyProblem => Available ? Snapshot!.ConcurrencyProblem ?? "" : "";
+    public bool HasConcurrencyProblem => Available && !string.IsNullOrWhiteSpace(Snapshot!.ConcurrencyProblem);
     /// <summary>The release page, re-checked here: the tray opens it, so it must be the project's own.</summary>
     public Uri? UpdateReleasePage => Available
         ? SidecarUpdate.TryCreate(Snapshot!.UpdateVersion, Snapshot.UpdateUrl)?.ReleasePage

@@ -231,6 +231,7 @@ public partial class MonitorWindow : Window
     private void Quit_Click(object sender, RoutedEventArgs e) => Application.Current.Shutdown();
     private void Pair_Click(object sender, RoutedEventArgs e) => Elevate("--setup");
     private void Start_Click(object sender, RoutedEventArgs e) => Elevate("--start-worker");
+    private void Settings_Click(object sender, RoutedEventArgs e) => Elevate("--settings");
     private static string TrayExecutable => Path.Combine(AppContext.BaseDirectory, "Optimisarr.Sidecar.Tray.exe");
 
     private void Elevate(string command)

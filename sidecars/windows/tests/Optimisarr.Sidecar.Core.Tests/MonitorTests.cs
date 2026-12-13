@@ -289,4 +289,86 @@ public sealed class MonitorTests
             "PC", "Working", "Ready", false, "http://test", null, null, jobs, null, "test"));
         Assert.True(bytes.Length < MonitorProtocol.MaximumResponseBytes);
     }
+
+    [Fact]
+    public void Preferences_view_model_shows_active_work_folder_concurrency_and_refusal_reasons()
+    {
+        var model = new Optimisarr.Sidecar.Tray.MonitorViewModel();
+        model.Update(new MonitorSnapshot("PC", "Connected", "Ready", false, "http://test", null, null, [], null, "test",
+            WorkLocation: @"D:\OptimisarrWork", MaxConcurrency: 3));
+
+        Assert.Equal(@"D:\OptimisarrWork", model.WorkLocation);
+        Assert.False(model.HasWorkLocationProblem);
+        Assert.Equal("3 jobs at once", model.ConcurrencySummary);
+        Assert.False(model.HasConcurrencyProblem);
+
+        model.Update(new MonitorSnapshot("PC", "Connected", "Ready", false, "http://test", null, null, [], null, "test",
+            WorkLocation: null,
+            WorkLocationProblem: "The work folder is owned by somebody else.",
+            MaxConcurrency: 1,
+            ConcurrencyProblem: "The concurrency file is not trusted."));
+
+        Assert.Equal("Refused (no jobs taken)", model.WorkLocation);
+        Assert.True(model.HasWorkLocationProblem);
+        Assert.Contains("owned by somebody else", model.WorkLocationProblem);
+        Assert.Equal("1 job at once", model.ConcurrencySummary);
+        Assert.True(model.HasConcurrencyProblem);
+        Assert.Contains("not trusted", model.ConcurrencyProblem);
+
+        model.Disconnect("Offline");
+        Assert.Equal("Unavailable", model.WorkLocation);
+        Assert.Equal("Unavailable", model.ConcurrencySummary);
+        Assert.False(model.HasWorkLocationProblem);
+        Assert.False(model.HasConcurrencyProblem);
+    }
+
+    [Fact]
+    public void Settings_apply_feedback_reports_applied_only_when_restarted_worker_accepts_both_settings()
+    {
+        var accepted = new MonitorSnapshot("PC", "Connected", "Ready", false, "http://test", null, null, [], null, "test",
+            WorkLocation: @"D:\OptimisarrWork", MaxConcurrency: 2);
+
+        var outcome = SettingsApplyFeedback.Evaluate(accepted, @"d:\OptimisarrWork\", 2);
+
+        Assert.True(outcome.Succeeded);
+        Assert.StartsWith("Applied.", outcome.Message);
+        Assert.Contains(@"D:\OptimisarrWork", outcome.Message);
+        Assert.Contains("2", outcome.Message);
+    }
+
+    [Fact]
+    public void Settings_apply_feedback_never_claims_applied_when_work_folder_is_refused_or_concurrency_falls_back()
+    {
+        var refusedWork = new MonitorSnapshot("PC", "Connected", "Ready", false, "http://test", null, null, [], null, "test",
+            WorkLocation: @"D:\OptimisarrWork",
+            WorkLocationProblem: "The folder is owned by another user.",
+            MaxConcurrency: 2);
+        var workOutcome = SettingsApplyFeedback.Evaluate(refusedWork, @"D:\OptimisarrWork", 2);
+        Assert.False(workOutcome.Succeeded);
+        Assert.DoesNotContain("Applied", workOutcome.Message);
+        Assert.Contains("refused the work folder", workOutcome.Message);
+        Assert.Contains("owned by another user", workOutcome.Message);
+
+        var fallbackConcurrency = new MonitorSnapshot("PC", "Connected", "Ready", false, "http://test", null, null, [], null, "test",
+            WorkLocation: @"D:\OptimisarrWork",
+            MaxConcurrency: 1,
+            ConcurrencyProblem: "The concurrency file is a link.");
+        var concurrencyOutcome = SettingsApplyFeedback.Evaluate(fallbackConcurrency, @"D:\OptimisarrWork", 3);
+        Assert.False(concurrencyOutcome.Succeeded);
+        Assert.DoesNotContain("Applied", concurrencyOutcome.Message);
+        Assert.Contains("fell back to 1", concurrencyOutcome.Message);
+        Assert.Contains("concurrency file is a link", concurrencyOutcome.Message);
+
+        var mismatched = new MonitorSnapshot("PC", "Connected", "Ready", false, "http://test", null, null, [], null, "test",
+            WorkLocation: @"C:\OptimisarrWork", MaxConcurrency: 1);
+        var mismatchOutcome = SettingsApplyFeedback.Evaluate(mismatched, @"D:\OptimisarrWork", 2);
+        Assert.False(mismatchOutcome.Succeeded);
+        Assert.DoesNotContain("Applied", mismatchOutcome.Message);
+        Assert.Contains(@"C:\OptimisarrWork", mismatchOutcome.Message);
+
+        var unreadable = SettingsApplyFeedback.Evaluate(null, @"D:\OptimisarrWork", 2);
+        Assert.False(unreadable.Succeeded);
+        Assert.DoesNotContain("Applied", unreadable.Message);
+        Assert.Contains("could not read back", unreadable.Message);
+    }
 }
