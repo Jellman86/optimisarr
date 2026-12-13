@@ -76,8 +76,14 @@ packaged media tools/helpers. The operator must verify those paths refer to the 
 A bare macOS `AcceptanceWorker` has no bundle and reports its version as `unknown`, which fails
 the version check. Copy the packaged app to a scratch location, place the `AcceptanceWorker` built at
 the release commit in that copy's `Contents/MacOS`, and run it from there so it reports the package's
-`X.Y.Z (<build>)` version. It keeps pairing in memory and never writes the installed app's
-preferences, though it shares the user's diagnostic journal location. Worker version checks accept
+`X.Y.Z (<build>)` version. When qualifying a Developer ID signed and notarised macOS app, adding
+`AcceptanceWorker` breaks the outer bundle's code-signature seal and macOS Gatekeeper can hang on
+launch; re-sign only the outer scratch bundle locally (`codesign --force --sign - /scratch/OptimisarrSidecar.app`)
+before first launch (leaving the bundled FFmpeg and quality tools untouched and byte-identical, and
+using a fresh scratch folder path if macOS already cached a blocked launch). On a 16 GiB Mac, stop
+idle Docker VMs such as Colima before running the fleet check so available native memory stays above
+the 3.5 GiB requirement for image quality-first jobs. It keeps pairing in memory and never writes
+the installed app's preferences, though it shares the user's diagnostic journal location. Worker version checks accept
 a numeric Mac build suffix and Windows `+<commit>` metadata; a reported commit (at least seven hex
 digits) must be the release commit. The server health version is compared numerically only.
 The remote host needs Python (`ssh.python`, a simple executable path without spaces), the

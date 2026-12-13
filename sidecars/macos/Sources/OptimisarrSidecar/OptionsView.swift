@@ -9,6 +9,7 @@ import SwiftUI
 /// anything is happening.
 struct OptionsView: View {
     @ObservedObject var settings: SidecarSettings
+    var jobConcurrency: Binding<Int>
 
     var embedded = false
 
@@ -87,6 +88,27 @@ struct OptionsView: View {
                     // Said plainly, because the obvious expectation is that memory is faster.
                     note("The budget is shared by all running jobs, including filesystem overhead. Jobs use disk when the budget is full, the candidate has no size limit, or a quality search needs unbounded scratch space. A RAM disk holds real memory for as long as the job runs, and most films will not fit in any sensible budget. It is also rarely faster: a download is limited by the network and an encode by the encoder, not by an Apple SSD.")
                 }
+            }
+
+            Rectangle()
+                .fill(Instrument.separator)
+                .frame(height: 1)
+
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 12) {
+                    Text("Jobs at once").font(.system(size: 13, weight: .semibold))
+                    Spacer(minLength: 8)
+                    Picker("Jobs at once", selection: jobConcurrency) {
+                        ForEach(Array(SidecarSession.concurrencyRange), id: \.self) { count in
+                            Text("\(count)").tag(count)
+                                .accessibilityLabel("\(count) job\(count == 1 ? "" : "s") at once")
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .fixedSize()
+                }
+                note("How many jobs this Mac runs in parallel. Reported on the next check-in; current jobs are not interrupted.")
             }
 
             Spacer(minLength: 0)
