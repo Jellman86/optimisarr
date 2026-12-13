@@ -10,6 +10,11 @@ namespace Optimisarr.Sidecar.Core.Tests;
 public sealed class SidecarConcurrencyTests
 {
     private const long GiB = 1024L * 1024 * 1024;
+    private const string SystemSid = "S-1-5-18";
+    private const string AdministratorsSid = "S-1-5-32-544";
+    private const string UsersSid = "S-1-5-32-545";
+    private const uint FullControl = 0x1F01FF;
+    private const uint ReadAndExecute = 0x1200A9;
     private readonly string _root = Path.Combine(Path.GetTempPath(), "optimisarr-concurrency", Guid.NewGuid().ToString("N"));
 
     [Theory]
@@ -41,6 +46,84 @@ public sealed class SidecarConcurrencyTests
         Assert.Equal(1, jobs);
         Assert.Contains(SidecarConcurrency.Variable, problem);
         Assert.Contains(configured, problem);
+    }
+
+    [Fact]
+    public void The_durable_concurrency_file_wins_over_env_and_default()
+    {
+        var choice = SidecarConcurrency.Resolve(fromOverrideFile: "3", fromEnvironment: "2");
+
+        Assert.Equal(3, choice.Jobs);
+        Assert.Equal(ConcurrencySource.OverrideFile, choice.Source);
+        Assert.Null(choice.Problem);
+    }
+
+    [Fact]
+    public void The_environment_variable_is_used_when_the_concurrency_file_is_absent_or_blank()
+    {
+        var fromAbsent = SidecarConcurrency.Resolve(fromOverrideFile: null, fromEnvironment: "4");
+        var fromBlank = SidecarConcurrency.Resolve(fromOverrideFile: "  \r\n ", fromEnvironment: "2");
+        var fromDefault = SidecarConcurrency.Resolve(fromOverrideFile: null, fromEnvironment: null);
+
+        Assert.Equal(new ConcurrencyChoice(4, ConcurrencySource.Environment, null), fromAbsent);
+        Assert.Equal(new ConcurrencyChoice(2, ConcurrencySource.Environment, null), fromBlank);
+        Assert.Equal(new ConcurrencyChoice(1, ConcurrencySource.Default, null), fromDefault);
+    }
+
+    [Fact]
+    public void An_unusable_or_untrusted_concurrency_file_falls_back_to_one_without_reading_the_environment()
+    {
+        var invalidFile = SidecarConcurrency.Resolve(fromOverrideFile: "8", fromEnvironment: "3");
+        var untrustedFile = SidecarConcurrency.Resolve(fromOverrideFile: "4", fromEnvironment: "3", overrideFileProblem: "not trusted");
+
+        Assert.Equal(1, invalidFile.Jobs);
+        Assert.Equal(ConcurrencySource.OverrideFile, invalidFile.Source);
+        Assert.Contains("concurrency file", invalidFile.Problem);
+
+        Assert.Equal(1, untrustedFile.Jobs);
+        Assert.Equal(ConcurrencySource.OverrideFile, untrustedFile.Source);
+        Assert.Equal("not trusted", untrustedFile.Problem);
+    }
+
+    [Fact]
+    public void A_concurrency_file_only_administrators_and_system_control_is_trusted()
+    {
+        Assert.Null(SidecarConcurrency.OverrideFileTrustProblem(AdministratorsSid, [new(SystemSid, FullControl), new(AdministratorsSid, FullControl)]));
+        Assert.Null(SidecarConcurrency.OverrideFileTrustProblem(SystemSid, [new(SystemSid, FullControl), new(UsersSid, ReadAndExecute)]));
+    }
+
+    [Fact]
+    public void A_concurrency_file_an_ordinary_user_owns_or_can_change_is_not_trusted()
+    {
+        Assert.Contains("not owned", SidecarConcurrency.OverrideFileTrustProblem("S-1-5-21-1-2-3-1001", [new(SystemSid, FullControl)]));
+        Assert.Contains("not owned", SidecarConcurrency.OverrideFileTrustProblem(null, []));
+        Assert.Contains("can be changed", SidecarConcurrency.OverrideFileTrustProblem(AdministratorsSid, [new(SystemSid, FullControl), new(UsersSid, 0x1301BFu)]));
+    }
+
+    [Theory]
+    [InlineData(false, false, 1u, null)]
+    [InlineData(true, false, 1u, "link")]
+    [InlineData(false, true, 1u, "folder")]
+    [InlineData(false, false, 2u, "hard link")]
+    public void Only_an_ordinary_singly_linked_concurrency_file_is_read(bool isLink, bool isDirectory, uint links, string? problem)
+    {
+        var found = SidecarConcurrency.OverrideFileShapeProblem(isLink, isDirectory, links);
+
+        if (problem is null) Assert.Null(found);
+        else Assert.Contains(problem, found);
+    }
+
+    [Fact]
+    public void The_concurrency_override_file_accepts_utf8_and_utf16_single_line_and_refuses_multiple_lines()
+    {
+        var utf8 = global::System.Text.Encoding.UTF8.GetBytes(" 3 \r\n");
+        var utf16 = global::System.Text.Encoding.Unicode.GetPreamble().Concat(global::System.Text.Encoding.Unicode.GetBytes("2\r\n")).ToArray();
+        var multiLine = SidecarConcurrency.ReadOverrideText("2\r\n3\r\n");
+
+        Assert.Equal(("3", null), SidecarConcurrency.ReadOverrideBytes(utf8));
+        Assert.Equal(("2", null), SidecarConcurrency.ReadOverrideBytes(utf16));
+        Assert.Null(multiLine.Configured);
+        Assert.Contains("more than one line", multiLine.Problem);
     }
 
     [Fact]

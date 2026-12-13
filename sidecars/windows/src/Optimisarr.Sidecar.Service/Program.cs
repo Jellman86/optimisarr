@@ -59,7 +59,7 @@ public static class Program
 
     public static async Task PairForTrayAsync(string address, string pin, CancellationToken token)
     {
-        var session = Build(ScratchLocation, OpenWorkFolder(ScratchLocation, mayChange: false, notice: null), out _);
+        var session = Build(ScratchLocation, OpenWorkFolder(ScratchLocation, mayChange: false, notice: null), out _, concurrencyChoice: Concurrency);
         try
         {
             await session.PairAsync(address, pin, token);
@@ -114,7 +114,8 @@ public static class Program
                 monitor: services.GetRequiredService<WorkerMonitor>(),
                 warn: warn,
                 // Named by the start-up line just below: logged there once, not again at the first check-in.
-                reportedWorkFolderProblem: _workRoot?.Problem);
+                reportedWorkFolderProblem: _workRoot?.Problem,
+                concurrencyChoice: Concurrency);
             var (line, sound) = DescribeScratchLocationAtStart();
             logger.Log(sound ? LogLevel.Information : LogLevel.Warning, "{Line}", line);
             return session;
@@ -171,7 +172,7 @@ public static class Program
             return 2;
         }
 
-        var session = Build(ScratchLocation, OpenWorkFolder(ScratchLocation, mayChange: false, notice: Console.Error.WriteLine), out var probe);
+        var session = Build(ScratchLocation, OpenWorkFolder(ScratchLocation, mayChange: false, notice: Console.Error.WriteLine), out var probe, concurrencyChoice: Concurrency);
         try
         {
             var pairing = await session.PairAsync(serverAddress, pin, cancellationToken);
@@ -255,6 +256,36 @@ public static class Program
     /// <summary>The override file's one line, or why it must not be used: see <see cref="WindowsWorkLocationFile.Read"/>.</summary>
     internal static (string? Configured, string? Problem) ReadOverrideFile(string path) => WindowsWorkLocationFile.Read(path);
 
+    /// <summary>The concurrency override file's one line, or why it must not be used: see <see cref="WindowsConcurrencyFile.Read"/>.</summary>
+    internal static (string? Configured, string? Problem) ReadConcurrencyOverrideFile(string path) => WindowsConcurrencyFile.Read(path);
+
+    /// <summary>
+    /// How many jobs this machine takes at once: read once per start from the administrator-controlled
+    /// <c>concurrency</c> override file, then machine-wide <c>OPTIMISARR_SIDECAR_CONCURRENCY</c>,
+    /// then one job. See <see cref="SidecarConcurrency.Resolve"/>.
+    /// </summary>
+    internal static ConcurrencyChoice Concurrency => StartConcurrency.Value;
+
+    private static readonly Lazy<ConcurrencyChoice> StartConcurrency = new(() =>
+    {
+        var (configured, problem) = ReadConcurrencyOverrideFile(Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
+            "Optimisarr", "Sidecar", SidecarConcurrency.OverrideFileName));
+        return SidecarConcurrency.Resolve(configured,
+            Environment.GetEnvironmentVariable(SidecarConcurrency.Variable, EnvironmentVariableTarget.Machine), problem);
+    });
+
+    /// <summary>What the running service actually chose for its work folder, or why it was refused.</summary>
+    internal static (string? Path, string? Problem) CurrentWorkLocationStatus()
+    {
+        var location = ScratchLocation;
+        return (location.Path, location.Problem ?? _workRoot?.Problem);
+    }
+
+    /// <summary>What the running service actually chose for concurrent jobs, or why it fell back to one.</summary>
+    internal static (int Jobs, string? Problem) CurrentConcurrencyStatus() =>
+        (Concurrency.Jobs, Concurrency.Problem);
+
     /// <summary>The tray's free-space figure: none when there is no usable work location or folder.</summary>
     internal static long FreeScratchBytesNow() =>
         ScratchLocation.Path is { } scratch && _workRoot is { Problem: null } ? FreeScratchBytes(scratch) : 0;
@@ -273,12 +304,11 @@ public static class Program
     }
 
     /// <summary>
-    /// How many jobs this machine takes at once: one unless the machine-wide
-    /// <c>OPTIMISARR_SIDECAR_CONCURRENCY</c> says otherwise, for a machine with the accelerators
-    /// and working space to run several. See <see cref="SidecarConcurrency.Parse"/>.
+    /// How many jobs this machine takes at once: one unless the <c>concurrency</c> override file or
+    /// machine-wide <c>OPTIMISARR_SIDECAR_CONCURRENCY</c> says otherwise. See <see cref="SidecarConcurrency.Resolve"/>.
     /// </summary>
     internal static (int Jobs, string? Problem) ConfiguredConcurrency() =>
-        SidecarConcurrency.Parse(Environment.GetEnvironmentVariable(SidecarConcurrency.Variable));
+        (Concurrency.Jobs, Concurrency.Problem);
 
     /// <summary>
     /// Free space where the work would actually happen, not on the system drive. The server uses
@@ -415,7 +445,8 @@ public static class Program
         WorkerMonitor? monitor = null,
         Action<string>? warn = null,
         BuildSeams? seams = null,
-        string? reportedWorkFolderProblem = null)
+        string? reportedWorkFolderProblem = null,
+        ConcurrencyChoice? concurrencyChoice = null)
     {
         warn ??= Console.Error.WriteLine;
         var prober = new CapabilityProber(new ProcessCommandRunner());
@@ -423,7 +454,8 @@ public static class Program
         // space and no slots, and claims nothing, rather than working somewhere nobody chose.
         var scratch = location.Path;
         // Read once: the number offered to the server and the admission guarding it must agree.
-        var (concurrency, concurrencyProblem) = ConfiguredConcurrency();
+        var chosenConcurrency = concurrencyChoice ?? new ConcurrencyChoice(1, ConcurrencySource.Default, null);
+        var (concurrency, concurrencyProblem) = (chosenConcurrency.Jobs, chosenConcurrency.Problem);
         if (concurrencyProblem is not null)
         {
             warn(concurrencyProblem);

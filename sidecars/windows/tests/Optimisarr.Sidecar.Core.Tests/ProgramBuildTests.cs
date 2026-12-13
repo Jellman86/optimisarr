@@ -194,4 +194,33 @@ public sealed class ProgramBuildTests : IDisposable
         Assert.DoesNotContain(server.Requests, path => path.EndsWith("/source", StringComparison.Ordinal));
         Assert.Contains(warnings, line => line.Contains("It became a junction."));
     }
+
+    [Fact]
+    public async Task A_valid_concurrency_override_offers_that_many_slots()
+    {
+        var server = new Server();
+        var usable = new WorkLocationChoice(_scratch, WorkLocationSource.Default, null);
+        var concurrency = new ConcurrencyChoice(3, ConcurrencySource.OverrideFile, null);
+
+        await Run(Program.Build(usable, workFolderProblem: () => null, out _, seams: Seams(server),
+            concurrencyChoice: concurrency));
+
+        Assert.All(server.Slots, slots => Assert.Equal(3, slots));
+    }
+
+    [Fact]
+    public async Task A_refused_concurrency_override_logs_its_reason_and_offers_one_slot()
+    {
+        var server = new Server();
+        var usable = new WorkLocationChoice(_scratch, WorkLocationSource.Default, null);
+        var warnings = new List<string>();
+        var concurrency = new ConcurrencyChoice(1, ConcurrencySource.OverrideFile,
+            "The concurrency file is a link, so it was not trusted and one job at a time is used.");
+
+        await Run(Program.Build(usable, workFolderProblem: () => null, out _, warn: warnings.Add, seams: Seams(server),
+            concurrencyChoice: concurrency));
+
+        Assert.All(server.Slots, slots => Assert.Equal(1, slots));
+        Assert.Contains(warnings, line => line.Contains("concurrency file is a link", StringComparison.Ordinal));
+    }
 }
