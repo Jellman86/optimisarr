@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Fix large-file replacements losing their verified output and staying stuck in **Ready to replace** when an HTTP request times out or disconnects mid-verification (#657). Manual replacement, below-target acceptance, bulk replace, and rollback endpoints now follow server shutdown (`ApplicationStopping`) instead of HTTP `RequestAborted`, so a reverse-proxy timeout or closed browser tab cannot interrupt an in-flight replacement. Fixed `FileMover.CanMoveAtomically` probing with distinct filenames so cross-filesystem staging actually runs and keeps the verified work copy intact until commit. On non-staged rollbacks after the output moved into place, Optimisarr now moves the verified output back to `/work` instead of deleting it (falling back to deleting only if `/work` cannot accept it so original restoration is never blocked), and transitions any `ReadyToReplace` job whose verified output is missing to a retryable `Failed` state. Reported by [skeketo](https://github.com/skeketo). No migration.
+
 - Update the Windows worker MSI's bundled .NET and Windows Desktop runtimes to 10.0.16 and align the server and sidecar Microsoft NuGet packages to the December 2026 10.0.16 servicing release. No migration.
 
 - Group the macOS worker's **Jobs at once** (1 to 4) control with its work-location settings inside **Preferences** so the Activity panel stays focused on live jobs and matches the Windows Preferences layout. No migration.
