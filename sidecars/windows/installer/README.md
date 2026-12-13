@@ -7,7 +7,7 @@ Build from a Windows checkout with .NET 10 SDK, PowerShell 7 and Python 3:
 ```
 
 The script publishes the worker and WPF tray companion, bundles private Microsoft .NET and
-Windows Desktop runtimes 10.0.12, verifies pinned download hashes, fetches the existing pinned
+Windows Desktop runtimes 10.0.16, verifies pinned download hashes, fetches the existing pinned
 FFmpeg bundle, generates stable file components, and builds an MSI with WiX 4.0.6. No global
 runtime or WiX installation is changed. The MSI and SHA-256 sidecar appear in
 `sidecars/windows/artifacts/`. Installation is offline once the MSI has been built.
