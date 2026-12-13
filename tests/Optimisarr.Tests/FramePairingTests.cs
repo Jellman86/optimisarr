@@ -108,6 +108,24 @@ public class FramePairingTests
         finally { Directory.Delete(root, true); }
     }
 
+    [PosixFact]
+    public async Task The_source_is_counted_on_the_cpu_even_when_the_job_decodes_on_the_gpu()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "optimisarr-frame-count-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            // A GPU that lost a picture during the encode loses it again while counting; only the CPU sees it.
+            var ffmpeg = Tool(root, "ffmpeg", "print('frame=42964\\nprogress=end')");
+            var ffprobe = Tool(root, "ffprobe", "print('42965')");
+            var (source, candidate) = await new TimestampIntegrityCheck(ffprobe, ffmpeg)
+                .CountSourceAndCandidateAsync("/media/a.mkv", "/work/a.mkv", VmafAcceleration.Qsv, CancellationToken.None);
+            Assert.Equal(42965, source);
+            Assert.Equal(42964, candidate);
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
     private static string Tool(string root, string name, string script)
     {
         var path = Path.Combine(root, name);

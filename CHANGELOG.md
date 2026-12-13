@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Count frames for verification on the GPU when the job already decodes there. A server job whose encoder runs on Intel Quick Sync (QSV), VA-API or NVIDIA (NVENC) with hardware decode now counts the source's and output's frames with the server's FFmpeg on that GPU. On an Intel Arc A310, counting a 30-minute 1080p H.264 episode took under 2 minutes instead of about 8 on four CPU threads, with the same 42,965 frames. If the GPU count fails or reports no total, the CPU count runs as before. CPU-encoded jobs, software-decode retries and workers are unchanged. Contributed by [ModestoHagney](https://github.com/ModestoHagney). No migration.
+- Count the output's frames for verification on the GPU when the job already decodes there, while the source is counted on the CPU at the same time. A server job whose encoder runs on Intel Quick Sync (QSV), VA-API or NVIDIA (NVENC) with hardware decode now counts the output with the server's FFmpeg on that GPU. The source stays on the CPU because it is the independent reference: a GPU decoder that dropped pictures during the encode could drop the same ones while counting. On an Intel Arc A310, the output of a 30-minute 1080p H.264 episode was counted in 57 seconds instead of 2 minutes 50 on four CPU threads, with the same 42,965 frames, so both counts now take about as long as the source's alone. If the GPU count fails or reports no total, the CPU count runs as before. CPU-encoded jobs, software-decode retries and workers are unchanged. Contributed by [ModestoHagney](https://github.com/ModestoHagney). No migration.
 
 ## 0.2.30 - 2026-12-11
 

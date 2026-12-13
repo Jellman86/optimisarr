@@ -64,9 +64,24 @@ public sealed class TimestampIntegrityCheck
         => await CheckAsync(path, "a:0", false, cancellationToken);
 
     /// <summary>
-    /// Counts decoded pictures on the GPU when the job has a hardware path and an ffmpeg to use it,
-    /// and on the CPU with ffprobe otherwise or when that fails. A wrong count cannot pass a bad
-    /// encode: unequal counts only keep timestamp pairing (see <see cref="FramePairing"/>).
+    /// Counts the source's and the candidate's decoded pictures at the same time. The source is always
+    /// counted on the CPU: it is the independent reference for picture retention, and a GPU decoder that
+    /// dropped pictures during the encode could drop the same ones while counting, so equal counts would
+    /// hide the loss. Only the candidate uses the job's GPU, where a short count fails the gate.
+    /// </summary>
+    public async Task<(int? Source, int? Candidate)> CountSourceAndCandidateAsync(
+        string source, string candidate, VmafAcceleration acceleration, CancellationToken cancellationToken)
+    {
+        var sourceCount = CountDecodedFramesAsync(source, cancellationToken);
+        var candidateCount = CountDecodedFramesAsync(candidate, cancellationToken, acceleration);
+        await Task.WhenAll(sourceCount, candidateCount);
+        return (await sourceCount, await candidateCount);
+    }
+
+    /// <summary>
+    /// Counts decoded pictures on the GPU when given the job's hardware path and an ffmpeg to use it,
+    /// and on the CPU with ffprobe otherwise or when that fails. Never pass a hardware path for a
+    /// source; see <see cref="CountSourceAndCandidateAsync"/>.
     /// </summary>
     public async Task<int?> CountDecodedFramesAsync(
         string path, CancellationToken cancellationToken, VmafAcceleration acceleration = VmafAcceleration.None)
