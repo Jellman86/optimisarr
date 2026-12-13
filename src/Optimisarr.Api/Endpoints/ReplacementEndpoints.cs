@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Runtime.InteropServices;
+using Microsoft.AspNetCore.SignalR;
 using Microsoft.AspNetCore.StaticFiles;
 using Microsoft.EntityFrameworkCore;
 using Optimisarr.Api;
@@ -89,9 +90,11 @@ internal static class ReplacementEndpoints
         app.MapPost("/api/replacements/{id:int}/rollback", async (
             int id,
             ReplacementService replacement,
-            CancellationToken cancellationToken) =>
+            IHubContext<JobsHub> hub,
+            IHostApplicationLifetime lifetime) =>
         {
-            var result = await replacement.RollbackAsync(id, cancellationToken);
+            var result = await replacement.RollbackAsync(id, lifetime.ApplicationStopping);
+            await hub.Clients.All.SendAsync("jobsChanged", CancellationToken.None);
             return ReplacementResults.ToHttp(result);
         })
         .WithName("RollbackReplacement");
