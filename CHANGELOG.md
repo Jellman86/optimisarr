@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Group the macOS worker's **Jobs at once** (1 to 4) control with its work-location settings inside **Preferences** so the Activity panel stays focused on live jobs and matches the Windows Preferences layout. No migration.
+
 - Configure the Windows worker's work folder and concurrent job limit (1 to 4) directly from the tray app without editing files or environment variables by hand. Open **Preferences** and choose **Change work folder & jobs…** (or **Work folder & jobs… (administrator)** from the tray menu) to pick a local folder and job limit, write administrator-locked `work-location` and `concurrency` files under `%ProgramData%\Optimisarr\Sidecar`, restart the service, and report back what the restarted worker actually accepted (or why a setting was refused). The service reads `%ProgramData%\Optimisarr\Sidecar\concurrency` with the same single-handle owner, access-list, and link checks as `work-location`, taking precedence over `OPTIMISARR_SIDECAR_CONCURRENCY`. Inspired by and carried over from [gnolnos](https://github.com/gnolnos) in [#603](https://github.com/Jellman86/optimisarr/pull/603). No migration.
 
 ## 0.2.30 - 2026-12-11

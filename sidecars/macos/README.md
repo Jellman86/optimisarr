@@ -73,7 +73,7 @@ the source size). Updated Mac sidecars reject a smaller finished candidate befor
 with a terminal **Compression ceiling** result; blank leaves compression unrestricted.
 
 Scratch lives under `~/Library/Application Support/OptimisarrSidecar/work` and is removed on every
-exit path. **Jobs at once** in the menu chooses how many jobs run in parallel (one to four); the
+exit path. **Jobs at once** in **Preferences** chooses how many jobs run in parallel (one to four); the
 number is reported on every check-in and the server holds the worker to it. The machine is probed
 again on every launch, not only at pairing, so a relaunched app reports what it can do today.
 
@@ -151,13 +151,14 @@ stay unavailable; macOS does not expose VideoToolbox media-engine utilisation, s
 must not be interpreted as encoder utilisation.
 
 **Processing details** expands the technical readout and previews. The gear opens **Preferences**
-inside the same panel; **Diagnostics** opens connection and capability details with a route back to
+inside the same panel (work location, **Jobs at once** from one to four concurrent jobs, and
+**Start at login**); **Diagnostics** opens connection and capability details with a route back to
 activity. The native popover stays anchored to the menu-bar item when its content changes size,
 keeps its rounded corners, and cannot be detached into a floating window.
 
-**Jobs at once** selects one to four concurrent jobs. **Pause new jobs** (or **Pause after current
-jobs** while working) lets current leases finish; it does not cancel them. Closing the panel leaves
-work running. Quitting the application hands current leases back to the server.
+**Pause new jobs** (or **Pause after current jobs** while working) lets current leases finish; it
+does not cancel them. Closing the panel leaves work running. Quitting the application hands current
+leases back to the server.
 
 The panel uses native macOS controls and system colours, with glass buttons on the macOS 26 glass
 popover, and follows the light/dark appearance and accent. Status colours match the web interface

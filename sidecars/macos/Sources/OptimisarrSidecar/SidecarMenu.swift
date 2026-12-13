@@ -44,7 +44,12 @@ struct SidecarMenu: View {
                             Label("Back to activity", systemImage: "chevron.left")
                         }.buttonStyle(.borderless)
                         Text("Preferences").font(.title3.weight(.semibold))
-                        OptionsView(settings: previewSettings ?? AppState.shared.settings, embedded: true)
+                        OptionsView(
+                            settings: previewSettings ?? AppState.shared.settings,
+                            jobConcurrency: Binding(
+                                get: { session.jobConcurrency },
+                                set: { session.setJobConcurrency($0) }),
+                            embedded: true)
                         loginControl
                     } else if page == "diagnostics" {
                         Button { page = "activity" } label: {
@@ -216,17 +221,6 @@ struct SidecarMenu: View {
                 Label("New assignments stopped", systemImage: "checkmark.shield")
                     .font(.system(size: 12, weight: .semibold)).foregroundStyle(Instrument.warn)
             } else {
-                HStack {
-                    Text("Jobs at once").font(.system(size: 12, weight: .medium)).foregroundStyle(Instrument.ink2)
-                    Spacer()
-                    Picker("Jobs at once", selection: Binding(
-                        get: { session.jobConcurrency }, set: { session.setJobConcurrency($0) })) {
-                        ForEach(Array(SidecarSession.concurrencyRange), id: \.self) { count in
-                            Text("\(count)").tag(count)
-                                .accessibilityLabel("\(count) job\(count == 1 ? "" : "s") at once")
-                        }
-                    }.pickerStyle(.segmented).labelsHidden().fixedSize()
-                }
                 Button { session.setPaused(!session.isPaused) } label: {
                     Label(session.isPaused ? "Resume accepting jobs" : session.workReadinessNotice != nil ? "New jobs paused" : session.activeJobs.isEmpty ? "Pause new jobs" : "Pause after current jobs",
                           systemImage: session.isPaused ? "play.fill" : "pause.fill")
