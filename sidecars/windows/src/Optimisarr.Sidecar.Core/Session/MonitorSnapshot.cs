@@ -9,7 +9,9 @@ public sealed record MonitorSnapshot(
     string Machine, string State, string Detail, bool Paused, string? ServerAddress,
     MachineLoad? Load, long? FreeBytes, IReadOnlyList<MonitorJob> Jobs, string? LastOutcome,
     string Version, bool ShutdownArmed = false, string? ShutdownDetail = null, int? ShutdownSeconds = null,
-    bool ShutdownCanCancel = true, string? UpdateVersion = null, string? UpdateUrl = null);
+    bool ShutdownCanCancel = true, string? UpdateVersion = null, string? UpdateUrl = null,
+    string? WorkLocation = null, string? WorkLocationProblem = null,
+    int? MaxConcurrency = null, string? ConcurrencyProblem = null);
 
 public static class MonitorProtocol
 {

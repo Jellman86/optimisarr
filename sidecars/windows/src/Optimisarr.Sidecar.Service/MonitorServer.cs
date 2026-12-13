@@ -33,10 +33,13 @@ public sealed class MonitorServer(SidecarSession session, WorkerMonitor monitor,
                     var (jobs, last) = monitor.Read(command == MonitorProtocol.ReadPreview);
                     var status = session.Status;
                     var ending = shutdown.Read();
+                    var (workPath, workProblem) = Program.CurrentWorkLocationStatus();
+                    var (maxConcurrency, concurrencyProblem) = Program.CurrentConcurrencyStatus();
                     var snapshot = new MonitorSnapshot(Environment.MachineName, status.State.ToString(), status.Detail,
                         session.IsPaused, MonitorProtocol.PublicServerAddress(session.ServerAddress), load.Sample(), Program.FreeScratchBytesNow(),
                         jobs, last, SidecarBuild.Version, ending.Armed, ending.Detail, ending.Seconds, ending.CanCancel,
-                        session.AvailableUpdate?.Version, session.AvailableUpdate?.ReleasePage.AbsoluteUri);
+                        session.AvailableUpdate?.Version, session.AvailableUpdate?.ReleasePage.AbsoluteUri,
+                        workPath, workProblem, maxConcurrency, concurrencyProblem);
                     return snapshot;
                 }, timeout.Token);
             }

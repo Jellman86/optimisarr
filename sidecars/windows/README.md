@@ -88,16 +88,28 @@ is offered.
 
 ### Running more than one job at a time
 
-The worker takes one job at a time. To let it run up to four together, set the machine-wide
-environment variable `OPTIMISARR_SIDECAR_CONCURRENCY` from an administrator PowerShell window, then
-restart Windows so the service starts with it:
+The worker takes one job at a time by default. To let it run up to four together, change it in one
+of two ways (the file takes precedence over the environment variable, and both are read when the
+service starts):
+
+1. **From the tray (recommended):** open **Preferences** and choose **Change work folder & jobs…**,
+   or right-click the notification-area icon and choose **Work folder & jobs… (administrator)**.
+   Saving writes `%ProgramData%\Optimisarr\Sidecar\concurrency` (locked to SYSTEM and Administrators),
+   restarts `OptimisarrSidecar`, and reads back what the restarted service actually accepted.
+2. **From an administrator PowerShell window:** set the machine-wide environment variable
+   `OPTIMISARR_SIDECAR_CONCURRENCY` (or write `%ProgramData%\Optimisarr\Sidecar\concurrency` and
+   lock it to SYSTEM and Administrators with `icacls`), then restart the service (or restart Windows
+   so the service picks up a changed environment variable):
 
 ```powershell
 [Environment]::SetEnvironmentVariable('OPTIMISARR_SIDECAR_CONCURRENCY', '2', 'Machine')
 ```
 
-A value other than a whole number from 1 to 4 is ignored: the worker keeps taking one job and
-writes a warning to the Event Log. Remove the variable and restart to return to one job.
+The service trusts the `concurrency` override file only under the same rules as `work-location`: it
+must be an ordinary file with one name, owned by Administrators or SYSTEM, and changeable by no
+other account. An unusable or untrusted value is ignored: the worker keeps taking one job and writes
+a warning to the Event Log (and shows the reason in Preferences). Remove the override file, or the
+variable, and restart to return to one job.
 
 The worker reports this number to the server as its job slots. It does not assign jobs to a
 particular GPU: two jobs use whichever encoders their libraries chose, so they can share one
@@ -173,8 +185,10 @@ disable Smart App Control or other Windows protections to run a preview.
 
 Each job downloads its source and writes its candidate into its own folder under the work
 directory, `C:\OptimisarrWork` by default. That sits on the system drive, which is rarely where
-anyone wants tens of gigabytes of scratch. Move it in one of two ways, both read when the service
-starts, with the file taking precedence:
+anyone wants tens of gigabytes of scratch. Move it from **Preferences -> Change work folder & jobs…**
+in the tray (which prompts for administrator approval, writes the locked override file, restarts the
+service, and checks what the restarted worker accepted), or in one of two headless ways, both read
+when the service starts, with the file taking precedence:
 
 1. **The work-location file**, `%ProgramData%\Optimisarr\Sidecar\work-location`, holding one
    line: the folder, for example `D:\OptimisarrWork`. Upgrades and uninstalls leave this folder in

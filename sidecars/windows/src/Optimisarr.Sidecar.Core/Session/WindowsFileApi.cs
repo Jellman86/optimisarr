@@ -39,6 +39,7 @@ internal static class WindowsFileApi
     public const uint Delete = 0x10000;
     public const uint ReadControl = 0x20000;
     public const uint WriteDac = 0x40000;
+    public const uint GenericWrite = 0x40000000;
     public const uint GenericRead = 0x80000000;
 
     public const uint ShareRead = 0x1;
@@ -128,6 +129,19 @@ internal static class WindowsFileApi
     /// <summary>The named file directly inside <paramref name="parent"/>, created if it is missing; never a folder.</summary>
     public static SafeFileHandle? OpenOrCreateChildFile(SafeFileHandle parent, string name, uint access, uint share, out int error) =>
         OpenRelative(parent, name, access, share, FileOpenIf, NonDirectoryFileOption, null, out error);
+
+    /// <summary>
+    /// Creates a new file directly inside <paramref name="parent"/> already locked to SYSTEM and
+    /// Administrators, owned by Administrators where this account may give it to them, and failing
+    /// if anything already has that name.
+    /// </summary>
+    public static SafeFileHandle? CreateAdministratorOnlyChildFile(SafeFileHandle parent, string name, uint access, uint share, out int error)
+    {
+        var created = OpenRelative(parent, name, access, share, FileCreate, NonDirectoryFileOption, AdministratorOnlyDescriptor(ownedByAdministrators: true), out error);
+        return created is null && error == ErrorInvalidOwner
+            ? OpenRelative(parent, name, access, share, FileCreate, NonDirectoryFileOption, AdministratorOnlyDescriptor(), out error)
+            : created;
+    }
 
     /// <summary>
     /// The names directly inside the folder the handle holds, read through the handle, so they are
