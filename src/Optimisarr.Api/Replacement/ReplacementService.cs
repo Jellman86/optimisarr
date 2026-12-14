@@ -153,6 +153,7 @@ public sealed class ReplacementService
         var failures = new List<BulkReplacementFailure>();
         foreach (var jobId in jobIds)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             ReplacementActionResult result;
             try
             {
@@ -307,6 +308,34 @@ public sealed class ReplacementService
         return ReplacementActionResult.Failed(message, permanent: true, failureAlreadyRecorded: true);
     }
 
+    private async Task<ReplacementActionResult> RecordMissingWorkOutputFailureAsync(
+        Job job, string message, CancellationToken token)
+    {
+        var now = DateTimeOffset.UtcNow;
+        await using var write = await _db.BeginDiagnosticWriteAsync(token);
+        // Keep VerificationPassed intact: verification gates passed, and the failure is that the
+        // work file vanished rather than a verification gate failing. Every readiness check requires
+        // Status == ReadyToReplace && VerificationPassed == true, so Status = Failed stops reuse.
+        var written = await _db.Jobs.Where(row => row.Id == job.Id && row.Status == JobStatus.ReadyToReplace
+                && row.ExecutionAttempt == job.ExecutionAttempt)
+            .ExecuteUpdateAsync(setters => setters
+                .SetProperty(row => row.Status, JobStatus.Failed)
+                .SetProperty(row => row.WorkOutputPath, (string?)null)
+                .SetProperty(row => row.VerifiedSourceSha256, (string?)null)
+                .SetProperty(row => row.VerifiedOutputSha256, (string?)null)
+                .SetProperty(row => row.ErrorMessage, message)
+                .SetProperty(row => row.FailureCategory, FailureCategory.SourceMissing)
+                .SetProperty(row => row.FinishedAt, now)
+                .SetProperty(row => row.UpdatedAt, now), token);
+        await _db.Entry(job).ReloadAsync(token);
+        if (written == 0)
+            return ReplacementActionResult.Failed(message, permanent: true);
+        await DiagnosticEventCapture.AppendJobTransitionAsync(_db, job, JobStatus.ReadyToReplace, now, token);
+        await _db.SaveChangesAsync(token);
+        await write.CommitAsync(token);
+        return ReplacementActionResult.Failed(message, permanent: true, failureAlreadyRecorded: true);
+    }
+
     /// <summary>
     /// Null when this failed job may be accepted below its picture-quality target; otherwise the
     /// refusal. Uses the same rule the Queue shows the button by, against the job as it is now.
@@ -432,8 +461,18 @@ public sealed class ReplacementService
 
         if (string.IsNullOrEmpty(job.WorkOutputPath) || !File.Exists(job.WorkOutputPath))
         {
-            return ReplacementActionResult.Failed(
-                "The verified output is missing from the work directory.", permanent: true);
+            const string missingMessage = "The verified output is missing from the work directory.";
+            if (job.Status == JobStatus.ReadyToReplace)
+            {
+                return await RecordMissingWorkOutputFailureAsync(job, missingMessage, cancellationToken);
+            }
+            if (!string.IsNullOrEmpty(job.WorkOutputPath))
+            {
+                job.WorkOutputPath = null;
+                job.UpdatedAt = DateTimeOffset.UtcNow;
+                await _db.SaveChangesAsync(cancellationToken);
+            }
+            return ReplacementActionResult.Failed(missingMessage, permanent: true);
         }
 
         if (!File.Exists(media.Path))
@@ -683,6 +722,12 @@ public sealed class ReplacementService
         }
         catch (Exception ex)
         {
+            // Release open file handles before rollback unlinks or renames files: on Windows/SMB
+            // open handles can leave files in DELETE_PENDING, and on FUSE/NFS they leave hidden
+            // silly-rename files behind.
+            await outputGuard.DisposeAsync();
+            await sourceGuard.DisposeAsync();
+
             // A staged copy that never took the original's place is a spare; the work output
             // it came from is still there for the next attempt.
             if (staged is not null)
@@ -690,12 +735,21 @@ public sealed class ReplacementService
                 DiscardStagedOutput(staged);
             }
 
-            var restored = await RestoreFromQuarantineAsync(plan, media.Path, replacement.OutputSha256, replacement.OriginalSha256, media.Id);
+            var restored = await RestoreFromQuarantineAsync(
+                plan, media.Path, replacement.OutputSha256, replacement.OriginalSha256, media.Id, job.WorkOutputPath);
+            var outputLost = restored
+                && !string.IsNullOrEmpty(job.WorkOutputPath)
+                && !File.Exists(job.WorkOutputPath);
             if (restored)
             {
                 _db.Replacements.Remove(replacement);
                 // The original is back, so nothing was accepted; the job stays a plain failure.
                 ForgetUnfinishedAcceptance(job);
+                if (outputLost && job.Status != JobStatus.ReadyToReplace)
+                {
+                    job.WorkOutputPath = null;
+                    job.UpdatedAt = DateTimeOffset.UtcNow;
+                }
                 await _db.SaveChangesAsync(CancellationToken.None);
             }
 
@@ -705,6 +759,12 @@ public sealed class ReplacementService
                     ? "Replacement of job {JobId} failed; original restored from quarantine"
                     : "Replacement of job {JobId} failed; pending rollback record retained for startup recovery",
                 jobId);
+            if (outputLost && job.Status == JobStatus.ReadyToReplace)
+            {
+                var lostMessage =
+                    $"Replacement failed and the original was restored, but the verified output is missing from the work directory ({ex.Message}). Retry the job to encode it again.";
+                return await RecordMissingWorkOutputFailureAsync(job, lostMessage, CancellationToken.None);
+            }
             var recovery = restored
                 ? "the original was restored"
                 : "the original remains protected by the recorded pending rollback path";
@@ -725,6 +785,11 @@ public sealed class ReplacementService
             await _lifetime.ApplyReplacementAsync(originalSize, outputSize, cancellationToken);
             await CommitInventoryClaimAsync(finalization, cancellationToken);
         }
+
+        // Release guards before deleting the spare work output and pruning empty scratch folders
+        // so FUSE/NFS/SMB mounts do not hold silly-rename entries open.
+        await outputGuard.DisposeAsync();
+        await sourceGuard.DisposeAsync();
 
         // Only remove the spare work output once the staged replacement is verified and committed,
         // so any failure or rollback before commit still has the verified candidate intact.
@@ -994,7 +1059,13 @@ public sealed class ReplacementService
         return source is not null && paths.All(path => LibraryPathSafety.IsSafeFile(path, source.Root, allowMissingLeaf: true));
     }
 
-    private async Task<bool> RestoreFromQuarantineAsync(ReplacementPlan plan, string originalPath, string? expectedOutputHash, string? expectedOriginalHash, int mediaFileId)
+    private async Task<bool> RestoreFromQuarantineAsync(
+        ReplacementPlan plan,
+        string originalPath,
+        string? expectedOutputHash,
+        string? expectedOriginalHash,
+        int mediaFileId,
+        string? workOutputPath = null)
     {
         if (!await AreLibraryPathsSafeAsync(mediaFileId, [originalPath, plan.FinalPath], CancellationToken.None))
             return false;
@@ -1020,13 +1091,13 @@ public sealed class ReplacementService
                 if (!string.Equals(plan.FinalPath, originalPath, StringComparison.Ordinal)
                     || !await FileContentIdentity.MatchesAsync(originalPath, expectedOutputHash, CancellationToken.None))
                     return false;
-                File.Delete(originalPath);
+                await RelocateOrDeleteVerifiedOutputAsync(originalPath, workOutputPath, expectedOutputHash);
             }
             if (!string.Equals(plan.FinalPath, originalPath, StringComparison.Ordinal) && File.Exists(plan.FinalPath))
             {
                 if (!await FileContentIdentity.MatchesAsync(plan.FinalPath, expectedOutputHash, CancellationToken.None))
                     return false;
-                File.Delete(plan.FinalPath);
+                await RelocateOrDeleteVerifiedOutputAsync(plan.FinalPath, workOutputPath, expectedOutputHash);
             }
 
             FileMover.Move(plan.QuarantinePath, originalPath);
@@ -1039,6 +1110,96 @@ public sealed class ReplacementService
                 plan.QuarantinePath, originalPath);
             return false;
         }
+    }
+
+    private async Task RelocateOrDeleteVerifiedOutputAsync(
+        string placedPath,
+        string? workOutputPath,
+        string? expectedOutputHash)
+    {
+        // When a non-staged replacement moved the work output into the library before failing,
+        // move that verified output back to /work instead of deleting it so the job can retry
+        // replacement without re-encoding. Restoring the original always takes priority: if
+        // moving back to /work is unsafe or fails, remove the placed copy so quarantine restore
+        // can proceed.
+        if (string.IsNullOrWhiteSpace(workOutputPath)
+            || string.Equals(placedPath, workOutputPath, StringComparison.Ordinal))
+        {
+            File.Delete(placedPath);
+            return;
+        }
+
+        if (_workRoot is not null
+            && (!WorkPaths.IsUnderRoot(_workRoot, workOutputPath)
+                || !LibraryPathSafety.IsSafeFile(workOutputPath, _workRoot, allowMissingLeaf: true)))
+        {
+            _logger.LogWarning(
+                "Refusing to return verified output to unsafe work path {WorkOutput}; removing placed copy {Placed} so the original can be restored",
+                workOutputPath,
+                placedPath);
+            File.Delete(placedPath);
+            return;
+        }
+
+        string? tempWork = null;
+        try
+        {
+            if (File.Exists(workOutputPath))
+            {
+                // Keep an already-complete work copy (for example from a staged replacement).
+                // Remove a partial/truncated copy (for example after SIGKILL mid-rollback copy)
+                // before moving the intact placed copy back.
+                if (FileContentIdentity.IsHash(expectedOutputHash)
+                    && await FileContentIdentity.MatchesAsync(workOutputPath, expectedOutputHash, CancellationToken.None))
+                {
+                    File.Delete(placedPath);
+                    return;
+                }
+                File.Delete(workOutputPath);
+            }
+
+            var workDirectory = Path.GetDirectoryName(workOutputPath);
+            if (!string.IsNullOrEmpty(workDirectory))
+            {
+                Directory.CreateDirectory(workDirectory);
+                if (_workRoot is not null
+                    && !LibraryPathSafety.IsSafeFile(workOutputPath, _workRoot, allowMissingLeaf: true))
+                {
+                    File.Delete(placedPath);
+                    return;
+                }
+            }
+
+            if (RenameOnly.Rename(placedPath, workOutputPath) == RenameOutcome.Renamed)
+            {
+                return;
+            }
+
+            // Cross-filesystem return: copy to a sibling temp path in /work and rename into place
+            // so a crash mid-copy never leaves a truncated file at workOutputPath.
+            tempWork = Path.Combine(
+                workDirectory ?? string.Empty,
+                $".optimisarr-restore-{Guid.NewGuid():N}.tmp");
+            FileMover.CopyVerified(placedPath, tempWork);
+            FileMover.Move(tempWork, workOutputPath);
+            tempWork = null;
+            File.Delete(placedPath);
+            return;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            if (tempWork is not null)
+            {
+                DiscardStagedOutput(tempWork);
+            }
+            _logger.LogWarning(
+                ex,
+                "Could not return verified output from {Placed} to {WorkOutput}; removing the placed copy so the original can be restored",
+                placedPath,
+                workOutputPath);
+        }
+
+        File.Delete(placedPath);
     }
 
     private async Task<bool> RecoverPendingReplacementAsync(
@@ -1068,11 +1229,27 @@ public sealed class ReplacementService
                 replacement.OriginalPath,
                 replacement.FinalPath,
                 replacement.QuarantinePath);
-            if (await RestoreFromQuarantineAsync(plan, replacement.OriginalPath, replacement.OutputSha256, replacement.OriginalSha256, replacement.MediaFileId))
+            if (await RestoreFromQuarantineAsync(
+                plan, replacement.OriginalPath, replacement.OutputSha256, replacement.OriginalSha256, replacement.MediaFileId, replacement.Job?.WorkOutputPath))
             {
                 _db.Replacements.Remove(replacement);
                 ForgetUnfinishedAcceptance(replacement.Job);
+                if (replacement.Job is { Status: not JobStatus.ReadyToReplace } failedJob
+                    && !string.IsNullOrEmpty(failedJob.WorkOutputPath)
+                    && !File.Exists(failedJob.WorkOutputPath))
+                {
+                    failedJob.WorkOutputPath = null;
+                    failedJob.UpdatedAt = DateTimeOffset.UtcNow;
+                }
                 await _db.SaveChangesAsync(cancellationToken);
+                if (replacement.Job is { Status: JobStatus.ReadyToReplace } recoveredJob
+                    && (string.IsNullOrEmpty(recoveredJob.WorkOutputPath) || !File.Exists(recoveredJob.WorkOutputPath)))
+                {
+                    await RecordMissingWorkOutputFailureAsync(
+                        recoveredJob,
+                        "Interrupted replacement was rolled back and the original was restored, but the verified output is missing from the work directory. Retry the job to encode it again.",
+                        cancellationToken);
+                }
                 _logger.LogWarning(
                     "Restored original for interrupted pending replacement {ReplacementId}",
                     replacement.Id);
@@ -1085,6 +1262,38 @@ public sealed class ReplacementService
             _db.Replacements.Remove(replacement);
             ForgetUnfinishedAcceptance(replacement.Job);
             await _db.SaveChangesAsync(cancellationToken);
+            return true;
+        }
+        else if (File.Exists(replacement.OriginalPath)
+            && !workOutputExists
+            && (string.Equals(replacement.FinalPath, replacement.OriginalPath, StringComparison.Ordinal)
+                || !File.Exists(replacement.FinalPath))
+            && FileContentIdentity.IsHash(replacement.OriginalSha256)
+            && await FileContentIdentity.MatchesAsync(replacement.OriginalPath, replacement.OriginalSha256, cancellationToken))
+        {
+            // The process stopped before quarantining the original (for example during Step 0
+            // staging) and ephemeral /work storage (such as tmpfs) lost the work output on reboot.
+            // Because OriginalPath is proven intact, clear the Pending row so the caller also
+            // discards any leftover staged .partial file and the job can be retried cleanly.
+            _db.Replacements.Remove(replacement);
+            ForgetUnfinishedAcceptance(replacement.Job);
+            if (replacement.Job is { Status: not JobStatus.ReadyToReplace } failedJob
+                && !string.IsNullOrEmpty(failedJob.WorkOutputPath))
+            {
+                failedJob.WorkOutputPath = null;
+                failedJob.UpdatedAt = DateTimeOffset.UtcNow;
+            }
+            await _db.SaveChangesAsync(cancellationToken);
+            if (replacement.Job is { Status: JobStatus.ReadyToReplace } strandedJob)
+            {
+                await RecordMissingWorkOutputFailureAsync(
+                    strandedJob,
+                    "Interrupted replacement left the original untouched, but the verified output is missing from the work directory. Retry the job to encode it again.",
+                    cancellationToken);
+            }
+            _logger.LogWarning(
+                "Cleared interrupted pending replacement {ReplacementId}: original is untouched, verified output is missing from work directory",
+                replacement.Id);
             return true;
         }
 

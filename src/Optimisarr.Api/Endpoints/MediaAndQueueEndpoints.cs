@@ -738,9 +738,14 @@ internal static class MediaAndQueueEndpoints
 
         app.MapPost("/api/jobs/replace-ready", async (
             ReplacementService replacement,
-            CancellationToken cancellationToken) =>
+            IHubContext<JobsHub> hub,
+            IHostApplicationLifetime lifetime) =>
         {
-            var result = await replacement.ReplaceReadyAsync(cancellationToken);
+            // Large-file hashing and cross-filesystem staging can exceed reverse-proxy timeouts.
+            // Bind the replacement lifecycle to host shutdown rather than HTTP RequestAborted,
+            // and broadcast jobsChanged so clients that timed out still see the completed state.
+            var result = await replacement.ReplaceReadyAsync(lifetime.ApplicationStopping);
+            await hub.Clients.All.SendAsync("jobsChanged", CancellationToken.None);
             return Results.Ok(result);
         })
         .WithName("ReplaceReadyJobs")
@@ -752,9 +757,11 @@ internal static class MediaAndQueueEndpoints
         app.MapPost("/api/jobs/{id:int}/replace", async (
             int id,
             ReplacementService replacement,
-            CancellationToken cancellationToken) =>
+            IHubContext<JobsHub> hub,
+            IHostApplicationLifetime lifetime) =>
         {
-            var result = await replacement.ReplaceAsync(id, cancellationToken);
+            var result = await replacement.ReplaceAsync(id, lifetime.ApplicationStopping);
+            await hub.Clients.All.SendAsync("jobsChanged", CancellationToken.None);
             return ReplacementResults.ToHttp(result);
         })
         .WithName("ReplaceFromJob");
@@ -765,9 +772,11 @@ internal static class MediaAndQueueEndpoints
             int id,
             AcceptBelowTargetRequest request,
             ReplacementService replacement,
-            CancellationToken cancellationToken) =>
+            IHubContext<JobsHub> hub,
+            IHostApplicationLifetime lifetime) =>
         {
-            var result = await replacement.AcceptBelowTargetAsync(id, request.ExecutionAttempt, cancellationToken);
+            var result = await replacement.AcceptBelowTargetAsync(id, request.ExecutionAttempt, lifetime.ApplicationStopping);
+            await hub.Clients.All.SendAsync("jobsChanged", CancellationToken.None);
             return ReplacementResults.ToHttp(result);
         })
         .WithName("AcceptJobBelowTarget");
