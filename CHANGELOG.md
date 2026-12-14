@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Update web development dependencies (`@playwright/test` 1.66.0, `@types/node` 26.6.12, `vite` 8.4.2) and keep sticky action bars 1px clear of the scrollport bottom so Chromium's integer sticky-offset snapping does not clip the bottom edge when content above ends on a subpixel. No migration.
+
 - Fix large-file replacements losing their verified output and staying stuck in **Ready to replace** when an HTTP request times out or disconnects mid-verification (#657). Manual replacement, below-target acceptance, bulk replace, and rollback endpoints now follow server shutdown (`ApplicationStopping`) instead of HTTP `RequestAborted`, so a reverse-proxy timeout or closed browser tab cannot interrupt an in-flight replacement. Fixed `FileMover.CanMoveAtomically` probing with distinct filenames so cross-filesystem staging actually runs and keeps the verified work copy intact until commit. On non-staged rollbacks after the output moved into place, Optimisarr now moves the verified output back to `/work` instead of deleting it (falling back to deleting only if `/work` cannot accept it so original restoration is never blocked), and transitions any `ReadyToReplace` job whose verified output is missing to a retryable `Failed` state. Reported by [skeketo](https://github.com/skeketo). No migration.
 
 - Update the Windows worker MSI's bundled .NET and Windows Desktop runtimes to 10.0.16 and align the server and sidecar Microsoft NuGet packages to the December 2026 10.0.16 servicing release. No migration.

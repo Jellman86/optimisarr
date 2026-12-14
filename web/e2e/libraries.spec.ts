@@ -1301,7 +1301,7 @@ test('unsaved changes pin the save bar to the bottom of a desktop window; saved,
   await page.getByLabel('Name', { exact: true }).fill('Films archive')
   await expect(actions).toHaveClass(/\bsticky-actions\b/)
   await expect(actions).toHaveCSS('position', 'sticky')
-  await expect(actions).toHaveCSS('bottom', '0px')
+  await expect(actions).toHaveCSS('bottom', '1px')
   await expect(actions).toBeInViewport()
   const [actionsBox, mainBox] = [(await actions.boundingBox())!, (await page.locator('main').boundingBox())!]
   expect(actionsBox.y + actionsBox.height).toBeLessThanOrEqual(mainBox.y + mainBox.height + 1)
