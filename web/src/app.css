@@ -501,7 +501,9 @@ p {
      covering half of it. */
   .sticky-actions {
     position: sticky;
-    bottom: 0;
+    /* Leave 1px above the scrollport bottom: Chromium snaps sticky paint offsets to integer
+       pixels, so bottom: 0 clips up to 0.5px past main whenever content above ends on a subpixel. */
+    bottom: 1px;
     z-index: 10;
     padding-bottom: 1rem;
     box-shadow: var(--lift-3);
