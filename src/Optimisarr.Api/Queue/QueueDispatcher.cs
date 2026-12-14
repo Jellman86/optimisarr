@@ -693,7 +693,7 @@ public sealed partial class QueueDispatcher(
     /// bound evidence without repeating media checks; older leases run the full server verification
     /// path. Neither route can replace a source until every required gate passes.
     /// </summary>
-    private async Task VerifyDeliveredAsync(int jobId, int executionAttempt, CancellationToken cancellationToken)
+    internal async Task VerifyDeliveredAsync(int jobId, int executionAttempt, CancellationToken cancellationToken)
     {
         try
         {
@@ -820,7 +820,8 @@ public sealed partial class QueueDispatcher(
                 // cannot happen on the worker, so it is a requeue with software decode required.
                 softwareDecodeRetryAvailable: deliveredLease!.HardwareDecoder is not null,
                 remoteQuality: delivered.Accepted,
-                remoteEvidence: fullEvidence);
+                remoteEvidence: fullEvidence,
+                encodedRemotely: true);
             if (disposition == VerificationDisposition.RetryWithSoftwareDecode)
             {
                 if (!await RetryAfterCleanupAsync(jobId, executionAttempt, candidatePath, job =>
@@ -3946,6 +3947,14 @@ public sealed partial class QueueDispatcher(
         RetryWithSoftwareDecode
     }
 
+    internal static VmafAcceleration SelectServerVerificationAcceleration(
+        string? videoEncoder,
+        bool usedHardwareDecode,
+        bool encodedRemotely) =>
+        encodedRemotely
+            ? VmafAcceleration.None
+            : VmafAccelerationSelector.Select(videoEncoder, usedHardwareDecode);
+
     private async Task<VerificationDisposition> VerifyAndFinishAsync(
         int jobId,
         int executionAttempt,
@@ -3954,7 +3963,8 @@ public sealed partial class QueueDispatcher(
         CancellationToken cancellationToken,
         bool softwareDecodeRetryAvailable = false,
         RemoteQuality? remoteQuality = null,
-        RemoteVerificationEvidence? remoteEvidence = null)
+        RemoteVerificationEvidence? remoteEvidence = null,
+        bool encodedRemotely = false)
     {
         await WithJobAsync(jobId, job =>
         {
@@ -4011,9 +4021,10 @@ public sealed partial class QueueDispatcher(
         VerificationOutcome outcome;
         using (remoteEvidence is null ? encodes.TrackVerification() : null)
         {
-            var vmafAcceleration = VmafAccelerationSelector.Select(
+            var vmafAcceleration = SelectServerVerificationAcceleration(
                 work.VideoEncoder,
-                work.UsedHardwareDecode);
+                work.UsedHardwareDecode,
+                encodedRemotely);
             outcome = await verification.VerifyAsync(
                 work.Original,
                 outputPath,

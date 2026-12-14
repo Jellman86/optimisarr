@@ -186,7 +186,7 @@ public static class QualityScoreCommandBuilder
                 && context.MeasureDurationSeconds is > 0);
 
     private const int SampleSeekPrerollSeconds = 5;
-    private const string DefaultRenderDevice = "/dev/dri/renderD128";
+    internal const string DefaultRenderDevice = "/dev/dri/renderD128";
 
     public static QualityScoreCommand Build(
         string distortedPath,

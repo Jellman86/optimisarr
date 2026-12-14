@@ -61,7 +61,7 @@ builder.Services.AddSingleton(new CropDetectService(transcodeFfmpeg));
 builder.Services.AddSingleton(new SilenceDetectService(transcodeFfmpeg));
 builder.Services.AddSingleton(new KeptAudioComparisonService(transcodeFfmpeg));
 builder.Services.AddSingleton<MusicTagService>();
-var timestampIntegrity = new TimestampIntegrityCheck(ffprobe);
+var timestampIntegrity = new TimestampIntegrityCheck(ffprobe, transcodeFfmpeg);
 builder.Services.AddSingleton(timestampIntegrity);
 builder.Services.AddSingleton<ISourceTimelinePreflight>(
     new SourceTimelinePreflight(mediaProbe, timestampIntegrity, ffprobe));

@@ -221,4 +221,38 @@ public sealed class QueueDispatcherSafetyTests
         // samples: none of them use the engine, so none of them may be pinned to this server.
         Assert.Equal(placement, QueueDispatcher.EffectivePlacement(placement, superResolution: false));
     }
+
+    [Theory]
+    [InlineData("hevc_nvenc")]
+    [InlineData("h264_qsv")]
+    [InlineData("hevc_vaapi")]
+    [InlineData("libx265")]
+    public void Remote_worker_deliveries_never_apply_worker_gpu_acceleration_to_server_verification(string workerEncoder)
+    {
+        Assert.Equal(
+            Optimisarr.Core.Verification.VmafAcceleration.None,
+            QueueDispatcher.SelectServerVerificationAcceleration(
+                workerEncoder,
+                usedHardwareDecode: true,
+                encodedRemotely: true));
+    }
+
+    [Theory]
+    [InlineData("hevc_nvenc", true, Optimisarr.Core.Verification.VmafAcceleration.Cuda)]
+    [InlineData("h264_qsv", true, Optimisarr.Core.Verification.VmafAcceleration.Qsv)]
+    [InlineData("hevc_vaapi", true, Optimisarr.Core.Verification.VmafAcceleration.Vaapi)]
+    [InlineData("hevc_nvenc", false, Optimisarr.Core.Verification.VmafAcceleration.None)]
+    [InlineData("libx265", true, Optimisarr.Core.Verification.VmafAcceleration.None)]
+    public void Local_encodes_keep_matching_server_verification_acceleration(
+        string encoder,
+        bool usedHardwareDecode,
+        Optimisarr.Core.Verification.VmafAcceleration expected)
+    {
+        Assert.Equal(
+            expected,
+            QueueDispatcher.SelectServerVerificationAcceleration(
+                encoder,
+                usedHardwareDecode,
+                encodedRemotely: false));
+    }
 }
