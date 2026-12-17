@@ -268,6 +268,95 @@ public sealed class QueueOutputCleanupTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Unrelated_media_file_claim_does_not_block_queue_output_cleanup()
+    {
+        var unrelated = Path.Combine(_root, "library", "other.mkv");
+        await File.WriteAllTextAsync(unrelated, "other file being replaced");
+        using var held = _claims.TryAcquire(FileOperationClaims.Keys(999, unrelated));
+        Assert.NotNull(held);
+
+        Assert.True(await CleanAsync());
+        Assert.False(File.Exists(Output));
+    }
+
+    [Theory]
+    [InlineData("same-media")]
+    [InlineData("recursive-cleanup")]
+    public async Task Same_media_or_recursive_claim_still_blocks_queue_output_cleanup(string kind)
+    {
+        using var held = kind == "same-media"
+            ? _claims.TryAcquire(FileOperationClaims.Keys(1, Output))
+            : _claims.TryAcquireRecursiveCleanup();
+        Assert.NotNull(held);
+
+        Assert.False(await CleanAsync());
+        await AssertRetainedAsync();
+    }
+
+    [Fact]
+    public async Task Resting_quarantined_duplicate_in_same_library_allows_unrelated_cleanup_and_blocks_reserved_source()
+    {
+        var libraryDir = Path.Combine(_root, "library");
+        var source = Path.Combine(libraryDir, "source.mkv");
+        var keeper = Path.Combine(libraryDir, "other-keeper.mkv");
+        var quarantined = Path.Combine(_root, "trash", "other-copy.mkv");
+        Directory.CreateDirectory(Path.GetDirectoryName(quarantined)!);
+        await File.WriteAllTextAsync(source, "source");
+        await File.WriteAllTextAsync(keeper, "keeper");
+        await File.WriteAllTextAsync(quarantined, "quarantined");
+
+        var actionId = Guid.NewGuid();
+        await using (var db = new OptimisarrDbContext(_options))
+        {
+            db.DedupeActions.Add(new()
+            {
+                Id = actionId,
+                State = DedupeActionState.Quarantined,
+                ReviewKey = new('a', 64),
+                ScopeKey = new('b', 64),
+                PlanHash = new('c', 64)
+            });
+            db.DedupeActionFiles.Add(new()
+            {
+                ActionId = actionId,
+                MediaFileId = 999,
+                LibraryId = 1,
+                IsKeeper = false,
+                Root = libraryDir,
+                Path = keeper,
+                QuarantinePath = quarantined,
+                Identity = Optimisarr.Api.Library.ExactFileIdentity.Read(quarantined)!
+            });
+            db.DedupeFileClaims.Add(new() { ActionId = actionId, Key = FileClaimKeys.Media(999) });
+            await db.SaveChangesAsync();
+        }
+
+        Assert.True(await CleanAsync());
+        Assert.False(File.Exists(Output));
+
+        // Recreate output and reserve this file's own physical identity -> blocked.
+        Directory.CreateDirectory(Path.GetDirectoryName(Output)!);
+        await File.WriteAllTextAsync(Output, "candidate evidence");
+        await using (var db = new OptimisarrDbContext(_options))
+        {
+            (await db.Jobs.SingleAsync(j => j.Id == 1)).WorkOutputPath = Output;
+            db.DedupeFileClaims.Add(new() { ActionId = actionId, Key = FileClaimKeys.Identity(Optimisarr.Api.Library.ExactFileIdentity.Read(source)!) });
+            await db.SaveChangesAsync();
+        }
+        Assert.False(await CleanAsync());
+        await AssertRetainedAsync();
+    }
+
+    [Fact]
+    public async Task Same_output_path_claim_under_different_media_id_still_blocks_queue_output_cleanup()
+    {
+        using var held = _claims.TryAcquire(FileOperationClaims.Keys(999, Output));
+        Assert.NotNull(held);
+        Assert.False(await CleanAsync());
+        await AssertRetainedAsync();
+    }
+
+    [Fact]
     public async Task Cancelled_sibling_job_with_held_lease_still_protects_existing_work_output()
     {
         await using (var db = new OptimisarrDbContext(_options))

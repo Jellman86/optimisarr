@@ -182,7 +182,8 @@ public sealed class DedupeDisposableCleanupTests(AdminTokenAuthEndpointTests.Tok
         Directory.CreateDirectory(Path.GetDirectoryName(output)!);
         await File.WriteAllTextAsync(output, "candidate evidence");
         await fixture.SetOutputAsync(jobId, output);
-        using var held = busy ? api.Services.GetRequiredService<FileOperationClaims>().TryAcquire(["concurrent operation"]) : null;
+        using var held = busy ? api.Services.GetRequiredService<FileOperationClaims>()
+            .TryAcquire(FileOperationClaims.Keys(fixture.MediaId, output)) : null;
         // An unrelated intent still fences ancestor pruning, including absent destinations.
         if (!busy) await fixture.ReserveAsync(FileClaimKeys.Media(int.MaxValue), unknown: true);
         using (var blocked = await SendAsync())
@@ -283,7 +284,8 @@ public sealed class DedupeDisposableCleanupTests(AdminTokenAuthEndpointTests.Tok
             job.ExecutionAttempt = 2;
             await db.SaveChangesAsync();
         }
-        using var held = busy ? api.Services.GetRequiredService<FileOperationClaims>().TryAcquire(["concurrent operation"]) : null;
+        using var held = busy ? api.Services.GetRequiredService<FileOperationClaims>()
+            .TryAcquire(FileOperationClaims.Keys(fixture.MediaId, output)) : null;
         if (!busy) await fixture.ReserveAsync(FileClaimKeys.Media(int.MaxValue), unknown: true);
         await api.Services.GetRequiredService<QueueDispatcher>().QueueHigherQualityRetryAsync(jobId, 2, output);
         Assert.Equal("rejected evidence", await File.ReadAllTextAsync(output));

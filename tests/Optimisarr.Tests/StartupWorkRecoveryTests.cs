@@ -488,6 +488,191 @@ public sealed class StartupWorkRecoveryTests : IAsyncLifetime
         busy = false;
         Assert.True((await _recovery.RunAsync(default)).Complete);
         Assert.False(Directory.Exists(workspace));
+        Assert.False(Directory.Exists(mediaRoot));
+    }
+
+    [Theory]
+    [InlineData(JobStatus.Completed)]
+    [InlineData(JobStatus.Failed)]
+    [InlineData(JobStatus.Cancelled)]
+    public async Task Terminal_jobs_stranded_marked_workspaces_are_reclaimed_and_empty_parents_pruned(JobStatus status)
+    {
+        var job = new Job
+        {
+            MediaFileId = 1,
+            LibraryId = 1,
+            Type = JobType.Normal,
+            Status = status,
+            Attempt = 1,
+            EnqueuedAt = DateTimeOffset.UtcNow,
+            FinishedAt = DateTimeOffset.UtcNow
+        };
+        await InDb(async db => { db.Jobs.Add(job); await db.SaveChangesAsync(); });
+        const string nonce = "0123456789abcdef0123456789abcdef";
+        var mediaRoot = Path.Combine(WorkRoot, "1");
+        var workspace = Path.Combine(mediaRoot, OwnedScratchNames.DirectoryName("adaptive-quality", job.Id, nonce));
+        Directory.CreateDirectory(workspace);
+        File.WriteAllText(Path.Combine(workspace, OwnedScratchNames.MarkerFileName), nonce);
+        File.WriteAllText(Path.Combine(workspace, "q24-window0.mp4"), "stranded sample");
+
+        Assert.True((await _recovery.RunAsync(default)).Complete);
+        Assert.False(Directory.Exists(workspace));
+        Assert.False(Directory.Exists(mediaRoot));
+    }
+
+    [Fact]
+    public async Task Active_or_leased_jobs_marked_workspaces_are_not_reclaimed_as_terminal()
+    {
+        var ready = new Job
+        {
+            MediaFileId = 1,
+            LibraryId = 1,
+            Type = JobType.Normal,
+            Status = JobStatus.ReadyToReplace,
+            Attempt = 1,
+            EnqueuedAt = DateTimeOffset.UtcNow
+        };
+        var leased = new Job
+        {
+            MediaFileId = 2,
+            LibraryId = 1,
+            Type = JobType.Normal,
+            Status = JobStatus.Cancelled,
+            Attempt = 1,
+            EnqueuedAt = DateTimeOffset.UtcNow
+        };
+        await InDb(async db =>
+        {
+            db.Workers.Add(new Worker { Id = 1, Name = "Fixture" });
+            db.Jobs.AddRange(ready, leased);
+            await db.SaveChangesAsync();
+            db.JobLeases.Add(new JobLease { Id = Guid.NewGuid(), JobId = leased.Id, WorkerId = 1, State = LeaseState.Held });
+            await db.SaveChangesAsync();
+        });
+        const string nonce = "0123456789abcdef0123456789abcdef";
+        var readyWorkspace = Path.Combine(WorkRoot, "1", OwnedScratchNames.DirectoryName("adaptive-quality", ready.Id, nonce));
+        var leasedWorkspace = Path.Combine(WorkRoot, "2", OwnedScratchNames.DirectoryName("adaptive-quality", leased.Id, nonce));
+        Directory.CreateDirectory(readyWorkspace);
+        Directory.CreateDirectory(leasedWorkspace);
+        File.WriteAllText(Path.Combine(readyWorkspace, OwnedScratchNames.MarkerFileName), nonce);
+        File.WriteAllText(Path.Combine(leasedWorkspace, OwnedScratchNames.MarkerFileName), nonce);
+
+        Assert.True((await _recovery.RunAsync(default)).Complete);
+        Assert.True(Directory.Exists(readyWorkspace));
+        Assert.True(Directory.Exists(leasedWorkspace));
+    }
+
+    [Fact]
+    public async Task Interrupted_verifying_job_kept_for_verification_still_reclaims_its_workspace()
+    {
+        var job = new Job
+        {
+            MediaFileId = 1,
+            LibraryId = 1,
+            Type = JobType.Normal,
+            Status = JobStatus.Verifying,
+            Attempt = 1,
+            ExecutionAttempt = 2,
+            EnqueuedAt = DateTimeOffset.UtcNow
+        };
+        await InDb(async db => { db.Jobs.Add(job); await db.SaveChangesAsync(); });
+        var mediaRoot = Path.Combine(WorkRoot, "1");
+        var delivered = RemoteCandidate.PathFor(mediaRoot, job.Id, ".mkv");
+        await WriteOutput(delivered);
+        await InDb(async db =>
+        {
+            (await db.Jobs.SingleAsync(j => j.Id == job.Id)).WorkOutputPath = delivered;
+            await db.SaveChangesAsync();
+        });
+        const string nonce = "0123456789abcdef0123456789abcdef";
+        var workspace = Path.Combine(mediaRoot, OwnedScratchNames.DirectoryName("verification-reference", job.Id, nonce));
+        Directory.CreateDirectory(workspace);
+        File.WriteAllText(Path.Combine(workspace, OwnedScratchNames.MarkerFileName), nonce);
+        File.WriteAllText(Path.Combine(workspace, "reference.mkv"), "sample");
+
+        Assert.True((await _recovery.RunAsync(default)).Complete);
+        Assert.Equal(JobStatus.AwaitingVerification, (await ReadJob(job.Id)).Status);
+        Assert.True(File.Exists(delivered));
+        Assert.False(Directory.Exists(workspace));
+    }
+
+    [Theory]
+    [InlineData(JobStatus.Queued)]
+    [InlineData(JobStatus.ReadyToReplace)]
+    [InlineData(JobStatus.AwaitingSizeReview)]
+    [InlineData((JobStatus)999)]
+    public async Task Deferred_terminal_workspace_is_retired_if_job_leaves_terminal_state_before_retry_pass(JobStatus newStatus)
+    {
+        var job = new Job
+        {
+            MediaFileId = 1,
+            LibraryId = 1,
+            Type = JobType.Normal,
+            Status = JobStatus.Failed,
+            Attempt = 1,
+            EnqueuedAt = DateTimeOffset.UtcNow,
+            FinishedAt = DateTimeOffset.UtcNow
+        };
+        await InDb(async db => { db.Jobs.Add(job); await db.SaveChangesAsync(); });
+        const string nonce = "0123456789abcdef0123456789abcdef";
+        var mediaRoot = Path.Combine(WorkRoot, "1");
+        var workspace = Path.Combine(mediaRoot, OwnedScratchNames.DirectoryName("adaptive-quality", job.Id, nonce));
+        Directory.CreateDirectory(workspace);
+        File.WriteAllText(Path.Combine(workspace, OwnedScratchNames.MarkerFileName), nonce);
+        File.WriteAllText(Path.Combine(workspace, "sample.mp4"), "sample");
+
+        // Block pass #1 with a claim so the terminal workspace stays pending for pass #2.
+        using (var held = _claims.TryAcquire(["blocking-pass-1"]))
+        {
+            Assert.False((await _recovery.RunAsync(default)).Complete);
+        }
+
+        // Transition the job out of terminal state before pass #2.
+        await InDb(async db =>
+        {
+            (await db.Jobs.SingleAsync(j => j.Id == job.Id)).Status = newStatus;
+            await db.SaveChangesAsync();
+        });
+
+        Assert.True((await _recovery.RunAsync(default)).Complete);
+        Assert.True(Directory.Exists(workspace));
+    }
+
+    [Fact]
+    public async Task Deferred_terminal_workspace_removed_by_live_job_does_not_prune_its_parent_directory()
+    {
+        var job = new Job
+        {
+            MediaFileId = 1,
+            LibraryId = 1,
+            Type = JobType.Normal,
+            Status = JobStatus.Failed,
+            Attempt = 1,
+            EnqueuedAt = DateTimeOffset.UtcNow,
+            FinishedAt = DateTimeOffset.UtcNow
+        };
+        await InDb(async db => { db.Jobs.Add(job); await db.SaveChangesAsync(); });
+        const string nonce = "0123456789abcdef0123456789abcdef";
+        var mediaRoot = Path.Combine(WorkRoot, "1");
+        var workspace = Path.Combine(mediaRoot, OwnedScratchNames.DirectoryName("adaptive-quality", job.Id, nonce));
+        Directory.CreateDirectory(workspace);
+        File.WriteAllText(Path.Combine(workspace, OwnedScratchNames.MarkerFileName), nonce);
+
+        using (var held = _claims.TryAcquire(["blocking-pass-1"]))
+        {
+            Assert.False((await _recovery.RunAsync(default)).Complete);
+        }
+
+        // Simulate the job being retried and disposing the workspace itself while still active.
+        Directory.Delete(workspace, recursive: true);
+        await InDb(async db =>
+        {
+            (await db.Jobs.SingleAsync(j => j.Id == job.Id)).Status = JobStatus.Transcoding;
+            await db.SaveChangesAsync();
+        });
+
+        Assert.True((await _recovery.RunAsync(default)).Complete);
+        Assert.True(Directory.Exists(mediaRoot));
     }
 
     private StartupWorkRecovery NewRecovery() => new(_services.GetRequiredService<IServiceScopeFactory>(), WorkRoot, _claims, NullLogger.Instance, _ => false);

@@ -78,7 +78,7 @@ public sealed partial class QueueDispatcher
         SoundtrackSearchPlan plan, string sourceHash, IServiceProvider services, CancellationToken token)
     {
         await using var scratch = await OwnedScratchWorkspace.CreateAsync(scopeFactory, claims, _workRoot,
-            jobId, attempt, Path.GetDirectoryName(work.Spec.OutputPath)!, "adaptive-quality", logger, token);
+            jobId, attempt, Path.GetDirectoryName(work.Spec.OutputPath)!, "adaptive-quality", logger, token, IsWorkDirectoryReserved);
         var host = new SoundtrackSearchHost(scratch.Root,
             async (arguments, output, seconds, cancellation) =>
             {

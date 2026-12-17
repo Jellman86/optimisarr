@@ -154,6 +154,22 @@ public sealed class WorkPathsTests : IDisposable
         Assert.True(Directory.Exists(workRoot));
     }
 
+    [PosixFact]
+    public void Stops_walking_up_at_a_symlinked_ancestor_under_work_root()
+    {
+        var workRoot = Path.Combine(_root, "work");
+        var outside = Path.Combine(_root, "outside-empty");
+        var link = Path.Combine(workRoot, "7139");
+        Directory.CreateDirectory(workRoot);
+        Directory.CreateDirectory(outside);
+        Directory.CreateSymbolicLink(link, outside);
+
+        WorkPaths.PruneEmptyAncestors(workRoot, Path.Combine(link, "gone.mp4"));
+
+        Assert.NotNull(new DirectoryInfo(link).LinkTarget);
+        Assert.True(Directory.Exists(outside));
+    }
+
     [Fact]
     public void Retry_recreates_the_output_directory_pruned_after_a_failed_attempt()
     {
