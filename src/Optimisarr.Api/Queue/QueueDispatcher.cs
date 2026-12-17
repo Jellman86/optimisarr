@@ -3782,7 +3782,7 @@ public sealed partial class QueueDispatcher(
 
             if (discardStoppedOutput && executionAttempt is { } owner)
                 await RuntimeOutputCleanup.TryDiscardAsync(db, claims, job, owner, _workRoot,
-                    IsWorkDirectoryReserved, CancellationToken.None);
+                    IsWorkDirectoryReserved, CancellationToken.None, _running.ContainsKey);
             job.Status = status;
             if (progress is { } value)
             {
@@ -4388,7 +4388,8 @@ public sealed partial class QueueDispatcher(
             var db = scope.ServiceProvider.GetRequiredService<OptimisarrDbContext>();
             await using var write = await db.BeginDiagnosticWriteAsync(token);
             result = await RuntimeOutputCleanup.TryRetryAsync(db, claims, jobId, executionAttempt,
-                outputPath, _workRoot, IsWorkDirectoryReserved, prepareRetry, token, rejectedProcessLog, rejectedError);
+                outputPath, _workRoot, IsWorkDirectoryReserved, prepareRetry, token, rejectedProcessLog, rejectedError,
+                _running.ContainsKey);
             await write.CommitAsync(token);
         }
         finally { _dbLock.Release(); }
@@ -4779,7 +4780,8 @@ public sealed partial class QueueDispatcher(
     /// </summary>
     public Task<bool> TryDiscardWorkOutputAsync(OptimisarrDbContext db, Job job, CancellationToken token) =>
         _running.ContainsKey(job.Id) ? Task.FromResult(false)
-            : QueueOutputCleanup.TryDiscardAsync(db, claims, job, _workRoot, IsWorkDirectoryReserved, token);
+            : QueueOutputCleanup.TryDiscardAsync(db, claims, job, _workRoot, IsWorkDirectoryReserved, token,
+                isJobRunning: _running.ContainsKey);
 
     // Held for as long as FFmpeg is writing into the directory. Reference counted, because two
     // concurrent jobs on the same media file legitimately share one.
