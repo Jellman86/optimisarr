@@ -12,7 +12,7 @@ from package_sidecar_sources import METADATA_SOURCES
 
 REVISION = METADATA_SOURCES['exiftool'][1]
 SOURCE_URL = f'https://codeload.github.com/exiftool/exiftool/tar.gz/{REVISION}'
-SOURCE_SHA256 = 'fbda54fe81de806214f050bdc6a9d4dc27f314a969bcd863fe191c419620d7ea'
+SOURCE_SHA256 = '7fbb7d0a2b12ce9a582c16a0c5b45faee3dcb468e29a3a7bdb10664ac430f274'
 
 
 def extract(data, destination, expected_hash=SOURCE_SHA256):
