@@ -14,29 +14,46 @@ internal static class QueueOutputCleanup
         Func<string, bool> isDirectoryReserved, CancellationToken token, bool owningProcessStopped = false,
         Func<int, bool>? isJobRunning = null) =>
         TryDiscardPathAsync(db, claims, job, job.WorkOutputPath, workRoot, isDirectoryReserved, token,
-            owningProcessStopped, prune: true, isOwned: null, isJobRunning);
+            owningProcessStopped, prune: true, isOwned: null, isJobRunning, callerHoldsScopedGuard: false);
 
     internal static Task<bool> TryDiscardScratchAsync(
         OptimisarrDbContext db, FileOperationClaims claims, Job job, string path, string workRoot,
         Func<bool> isOwned, CancellationToken token) =>
         TryDiscardPathAsync(db, claims, job, path, workRoot, _ => false, token,
-            owningProcessStopped: true, prune: false, isOwned, isJobRunning: null);
+            owningProcessStopped: true, prune: false, isOwned, isJobRunning: null, callerHoldsScopedGuard: false);
+
+    internal static Task<bool> TryDiscardScratchWithHeldGuardAsync(
+        OptimisarrDbContext db, FileOperationClaims claims, Job job, string path, string workRoot,
+        Func<bool> isOwned, CancellationToken token) =>
+        TryDiscardPathAsync(db, claims, job, path, workRoot, _ => false, token,
+            owningProcessStopped: true, prune: false, isOwned, isJobRunning: null, callerHoldsScopedGuard: true);
 
     private static async Task<bool> TryDiscardPathAsync(
         OptimisarrDbContext db, FileOperationClaims claims, Job job, string? path, string workRoot,
         Func<string, bool> isDirectoryReserved, CancellationToken token, bool owningProcessStopped,
-        bool prune, Func<bool>? isOwned, Func<int, bool>? isJobRunning)
+        bool prune, Func<bool>? isOwned, Func<int, bool>? isJobRunning, bool callerHoldsScopedGuard)
     {
         // The caller must retain the writer through its job transition and commit. This also
         // fences independent coordinators, which do not share the in-memory claims registry.
-        using var held = await FileMutationGuard.TryAcquireRecursiveCleanupAsync(db, claims, token, path ?? workRoot);
-        if (held is null) return false;
+        var sourcePath = await db.MediaFiles.AsNoTracking().Where(f => f.Id == job.MediaFileId)
+            .Select(f => f.Path).SingleOrDefaultAsync(token);
+        var pathInWork = !string.IsNullOrEmpty(path) && WorkPaths.IsUnderRoot(workRoot, path);
+        IDisposable? held = null;
+        if (!callerHoldsScopedGuard)
+        {
+            var mutationTargets = pathInWork ? new[] { path! } : new[] { workRoot };
+            var claimExtras = new[] { sourcePath, pathInWork ? null : path }.OfType<string>().ToArray();
+            held = await FileMutationGuard.TryAcquireScopedAsync(db, claims, job.MediaFileId,
+                mutationTargets, claimExtras, token);
+            if (held is null) return false;
+        }
+        using var ownedGuard = held;
         if (await db.JobLeases.AsNoTracking().AnyAsync(l => l.JobId == job.Id && l.State == LeaseState.Held, token)
             || await db.Replacements.AsNoTracking().AnyAsync(r => r.JobId == job.Id
                 && JobClearing.LiveReplacementStatuses.Contains(r.Status), token)) return false;
 
         // Completed move-to-folder outputs are retained when their queue history is cleared.
-        if (string.IsNullOrEmpty(path) || !WorkPaths.IsUnderRoot(workRoot, path)) return true;
+        if (string.IsNullOrEmpty(path) || !pathInWork) return true;
 
         var otherOutputs = await db.Jobs.AsNoTracking()
             .Where(j => j.Id != job.Id && j.WorkOutputPath != null && j.WorkOutputPath != "")
@@ -81,8 +98,6 @@ internal static class QueueOutputCleanup
 
         // Source rows can outlive a library root change. Protect these even if the work root
         // was mistakenly configured as a media folder, without hashing the library's contents.
-        var sourcePath = await db.MediaFiles.AsNoTracking().Where(f => f.Id == job.MediaFileId)
-            .Select(f => f.Path).SingleOrDefaultAsync(token);
         if (sourcePath is not null)
         {
             if (MatchesCanonicalPath(sourcePath, canonical, comparison)) return false;

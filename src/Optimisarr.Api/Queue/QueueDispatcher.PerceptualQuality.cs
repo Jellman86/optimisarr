@@ -135,7 +135,7 @@ public sealed partial class QueueDispatcher
         try
         {
             await using var scratch = await OwnedScratchWorkspace.CreateAsync(scopeFactory, claims, _workRoot,
-                jobId, attempt, Path.GetDirectoryName(work.Spec.OutputPath)!, "adaptive-quality", logger, token);
+                jobId, attempt, Path.GetDirectoryName(work.Spec.OutputPath)!, "adaptive-quality", logger, token, IsWorkDirectoryReserved);
             var references = new List<string>();
             var referenceLoudness = new List<LoudnessResult>();
             if (!image)

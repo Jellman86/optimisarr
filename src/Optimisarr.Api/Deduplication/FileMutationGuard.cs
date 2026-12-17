@@ -29,12 +29,7 @@ internal static class FileMutationGuard
         if (held is null) return null;
         try
         {
-            var moving = await db.DedupeActions.AsNoTracking().AnyAsync(
-                a => a.State != DedupeActionState.Restored && a.State != DedupeActionState.Cancelled
-                    && a.State != DedupeActionState.Purged && a.State != DedupeActionState.Quarantined, token);
-            var orphaned = await db.DedupeFileClaims.AsNoTracking().AnyAsync(claim => !db.DedupeActions.Any(
-                action => action.Id == claim.ActionId && action.State == DedupeActionState.Quarantined), token);
-            if (!moving && !orphaned && !await ReachesRestingCopiesAsync(db, targets, token)) return held;
+            if (!await HasBlockingDedupeStateAsync(db, targets, token)) return held;
             held.Dispose();
             return null;
         }
@@ -43,6 +38,53 @@ internal static class FileMutationGuard
             held.Dispose();
             throw;
         }
+    }
+
+    /// <summary>
+    /// Fences an explicit single-media scratch or output mutation using per-media/path process
+    /// claims so unrelated file replacements can run concurrently, while still blocking against
+    /// same-media claims, active global recursive cleanup, active deduplication moves, orphaned
+    /// claims, and resting quarantined copies overlapping <paramref name="mutationTargets"/>.
+    /// <paramref name="additionalClaimPaths"/> (such as the source file path) are fenced via
+    /// process claims and direct deduplication reservations without triggering resting-quarantine
+    /// library-root folder checks against unrelated files in the same library.
+    /// </summary>
+    public static async Task<IDisposable?> TryAcquireScopedAsync(
+        OptimisarrDbContext db, FileOperationClaims claims, int mediaFileId,
+        string[] mutationTargets, string[]? additionalClaimPaths, CancellationToken token)
+    {
+        if (db.Database.CurrentTransaction is null)
+            throw new InvalidOperationException("Scoped cleanup requires a writer transaction before checking reservations.");
+        var claimPaths = additionalClaimPaths is { Length: > 0 }
+            ? mutationTargets.Concat(additionalClaimPaths).ToArray()
+            : mutationTargets;
+        var keys = FileOperationClaims.Keys(mediaFileId, claimPaths);
+        var held = claims.TryAcquire(keys);
+        if (held is null) return null;
+        try
+        {
+            if (!await DedupeJournalStore.IsReservedAsync(db, keys, token)
+                && !await HasBlockingDedupeStateAsync(db, mutationTargets, token)) return held;
+            held.Dispose();
+            return null;
+        }
+        catch
+        {
+            held.Dispose();
+            throw;
+        }
+    }
+
+    private static async Task<bool> HasBlockingDedupeStateAsync(
+        OptimisarrDbContext db, string[] targets, CancellationToken token)
+    {
+        var moving = await db.DedupeActions.AsNoTracking().AnyAsync(
+            a => a.State != DedupeActionState.Restored && a.State != DedupeActionState.Cancelled
+                && a.State != DedupeActionState.Purged && a.State != DedupeActionState.Quarantined, token);
+        if (moving) return true;
+        var orphaned = await db.DedupeFileClaims.AsNoTracking().AnyAsync(claim => !db.DedupeActions.Any(
+            action => action.Id == claim.ActionId && action.State == DedupeActionState.Quarantined), token);
+        return orphaned || await ReachesRestingCopiesAsync(db, targets, token);
     }
 
     private static async Task<bool> ReachesRestingCopiesAsync(OptimisarrDbContext db, string[] targets, CancellationToken token)

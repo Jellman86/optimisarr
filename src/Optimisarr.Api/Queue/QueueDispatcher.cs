@@ -2791,7 +2791,7 @@ public sealed partial class QueueDispatcher(
                     jobId, work, windows, sourceProbe, samplingDuration.Value, cancellationToken);
 
             scratch = await OwnedScratchWorkspace.CreateAsync(scopeFactory, claims, _workRoot, jobId, executionAttempt,
-                Path.GetDirectoryName(work.Spec.OutputPath)!, "adaptive-quality", logger, cancellationToken);
+                Path.GetDirectoryName(work.Spec.OutputPath)!, "adaptive-quality", logger, cancellationToken, IsWorkDirectoryReserved);
             var measured = new List<AdaptiveQualityProbe>();
             while (true)
             {
@@ -4004,7 +4004,7 @@ public sealed partial class QueueDispatcher(
             outputPath);
         await using var referenceScratch = clip is not null && VerificationClipLifecycle.DeleteReferenceAfterVerification(clip)
             ? await OwnedScratchWorkspace.CreateAsync(scopeFactory, claims, _workRoot, jobId, executionAttempt,
-                Path.GetDirectoryName(outputPath)!, "verification-reference", logger, cancellationToken)
+                Path.GetDirectoryName(outputPath)!, "verification-reference", logger, cancellationToken, IsWorkDirectoryReserved)
             : null;
         if (referenceScratch is not null) clip = clip! with
             { ReferencePath = Path.Combine(referenceScratch.Root, Path.GetFileName(clip!.ReferencePath)) };
