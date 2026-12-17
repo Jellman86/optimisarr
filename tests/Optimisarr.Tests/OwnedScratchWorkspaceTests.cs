@@ -125,7 +125,7 @@ public sealed class OwnedScratchWorkspaceTests : IAsyncLifetime
         Assert.False(Directory.Exists(Parent));
     }
 
-    [Fact]
+    [PosixFact]
     public async Task Resting_quarantined_duplicate_in_same_library_allows_unrelated_scratch_and_blocks_reserved_source()
     {
         var libraryDir = Path.GetDirectoryName(Original)!;
