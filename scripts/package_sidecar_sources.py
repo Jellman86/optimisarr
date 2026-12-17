@@ -29,7 +29,7 @@ AUDIO_SOURCES = {
 }
 IMAGE_SOURCES = json.loads((ROOT / 'tools/image-quality-native/sources.json').read_text())
 METADATA_SOURCES = {
-    'exiftool': ('https://github.com/exiftool/exiftool.git', 'de11d240cf7e521e939a0575a128ffe01b63be05'),
+    'exiftool': ('https://github.com/exiftool/exiftool.git', '1d9781837a899e285f3ee4a44929e0bfda5d1abf'),
 }
 MAC_ARCHIVES = {
     'lame': ('https://downloads.sourceforge.net/project/lame/lame/3.100/lame-3.100.tar.gz',
