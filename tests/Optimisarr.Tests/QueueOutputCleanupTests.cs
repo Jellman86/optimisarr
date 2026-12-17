@@ -293,7 +293,7 @@ public sealed class QueueOutputCleanupTests : IAsyncLifetime
         await AssertRetainedAsync();
     }
 
-    [Fact]
+    [PosixFact]
     public async Task Resting_quarantined_duplicate_in_same_library_allows_unrelated_cleanup_and_blocks_reserved_source()
     {
         var libraryDir = Path.Combine(_root, "library");
