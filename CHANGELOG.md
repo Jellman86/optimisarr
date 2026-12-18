@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Choose **Pulse** or **Frame Stack** in **Settings → System → Appearance** and preview the animation beside the selector. Both include matching tab icons and reduced-motion artwork for the web app and Linux sidecar dashboard. Precession remains the default and existing choices are preserved. No migration.
+
 - Update the bundled Windows and macOS sidecar ExifTool pin from 13.55 to 13.69 (updating its SourceForge Windows archive SHA-256, GitHub source commit SHA, macOS metadata tarball SHA-256, and installer smoke test) after SourceForge removed the archived 13.55 Windows zip. No migration.
 
 - Fix adaptive quality search falling back to raw library quality with `FileCleanupDeferredException` and stranding `.optimisarr-owner` scratch directories whenever an unrelated file is being replaced concurrently (#666). `OwnedScratchWorkspace` and `QueueOutputCleanup` now acquire per-media/path scoped claims via `FileMutationGuard.TryAcquireScopedAsync` instead of the global exclusive recursive-cleanup lock, while keeping full same-media, global recursive-cleanup, and deduplication safety checks intact. `OwnedScratchWorkspace.DisposeAsync` now prunes empty parent work directories after cleanup, and `StartupWorkRecovery` reclaims previously stranded `.optimisarr-owner` scratch workspaces belonging to terminal jobs and prunes their empty `/work/<mediaFileId>` folders. Reported by [skeketo](https://github.com/skeketo). No migration.

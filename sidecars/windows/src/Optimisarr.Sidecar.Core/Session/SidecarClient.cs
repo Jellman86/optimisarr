@@ -1,3 +1,4 @@
+using Optimisarr.Core.Settings;
 using Optimisarr.Core.Diagnostics;
 using Optimisarr.Core.Workers;
 using System.Net;
@@ -260,7 +261,7 @@ public sealed class SidecarClient(HttpClient http, DiagnosticJournal? diagnostic
                     payload.Draining,
                     SidecarUpdate.TryCreate(payload.UpdateVersion, payload.UpdateUrl),
                     // Only names the local page already has assets for; it is used to build a path.
-                    payload.BrandStyle?.ToLowerInvariant() is "precession" or "stellar" ? payload.BrandStyle.ToLowerInvariant() : null);
+                    BrandStyles.TryParse(payload.BrandStyle, out var style) ? BrandStyles.WireName(style) : null);
 
             case HttpStatusCode.Unauthorized:
                 // Covers absent, malformed, unknown and revoked credentials alike. Only pairing

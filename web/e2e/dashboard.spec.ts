@@ -623,7 +623,7 @@ test('unavailable precession graphics leaves a complete still and the app usable
 
 test('reduced-motion sessions never load graphics code', async ({ page }) => {
   const graphics: string[] = []
-  page.on('request', request => { if (/(brand-(renderer|geometry|shaders)|stellar-(renderer|sky))/.test(request.url())) graphics.push(request.url()) })
+  page.on('request', request => { if (/(brand-(renderer|geometry|shaders)|stellar-(renderer|sky)|media-icons)/.test(request.url())) graphics.push(request.url()) })
   const fixture: Fixture = {}
   await page.emulateMedia({ reducedMotion: 'reduce' })
   await mockDashboard(page, fixture)
@@ -1474,3 +1474,34 @@ test('the sidebar toggle names what pressing it will do', async ({ page }) => {
   await expand.click()
   await expect(collapse).toBeVisible()
 })
+
+for (const style of ['pulse', 'frame-stack']) {
+  test(`${style} animates while working and honours reduced motion and theme changes`, async ({ page }) => {
+    await page.emulateMedia({ colorScheme: 'dark', reducedMotion: 'reduce' })
+    await page.addInitScript(value => localStorage.setItem('optimisarr.brand', value), style)
+    const fixture: Fixture = { queue: { runningJobs: 1 }, jobs: [liveJob()] }
+    await mockDashboard(page, fixture)
+    const notify = await mockJobsHub(page)
+    await page.goto('/#/')
+    const mark = page.locator('aside canvas').first()
+    const favicon = page.locator('link[rel~="icon"]').first()
+    await expect(mark).toHaveAttribute('data-brand-style', style)
+    await expect(mark).toHaveAttribute('data-light-state', 'excited')
+    await expect(mark).toHaveAttribute('data-light-motion', 'still')
+    await expect(favicon).toHaveAttribute('href', `/brand/${style}/favicon-dark-excited.png`)
+    await page.emulateMedia({ reducedMotion: 'no-preference' })
+    await expect(mark).toHaveAttribute('data-light-motion', 'playing')
+    const frame = () => mark.evaluate((el: HTMLCanvasElement) => el.toDataURL())
+    const initial = await frame()
+    await expect.poll(frame).not.toBe(initial)
+    await page.getByRole('button', { name: 'Toggle theme', exact: true }).click()
+    await expect(favicon).toHaveAttribute('href', `/brand/${style}/favicon-light-excited.png`)
+    fixture.queue = { runningJobs: 0 }
+    fixture.jobs = []
+    await notify.ready
+    notify()
+    await expect(favicon).toHaveAttribute('href', `/brand/${style}/favicon-light-steady.png`)
+    await expect(mark).toHaveAttribute('data-brand-mode', 'rest', { timeout: 15_000 })
+    await expect(mark).toHaveAttribute('data-light-motion', 'still')
+  })
+}

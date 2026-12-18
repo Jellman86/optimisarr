@@ -164,6 +164,8 @@ public sealed class SidecarClientTests
 
     [Theory]
     [InlineData(",\"brandStyle\":\"stellar\"", "stellar")]
+    [InlineData(",\"brandStyle\":\"pulse\"", "pulse")]
+    [InlineData(",\"brandStyle\":\"frame-stack\"", "frame-stack")]
     [InlineData(",\"brandStyle\":\"Precession\"", "precession")]
     [InlineData(",\"brandStyle\":\"<img src=x>\"", null)]
     [InlineData("", null)]

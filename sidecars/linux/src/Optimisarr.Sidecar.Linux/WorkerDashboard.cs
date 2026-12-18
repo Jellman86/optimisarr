@@ -1,3 +1,4 @@
+using Optimisarr.Core.Settings;
 using Optimisarr.Sidecar.Core.Capabilities;
 using WorkerMediaInfo = Optimisarr.Core.Workers.WorkerMediaInfo;
 using Optimisarr.Sidecar.Core.Session;
@@ -104,7 +105,7 @@ public sealed class WorkerDashboard(string name, string? serverAddress, string s
     {
         lock (_gate)
         {
-            if (brandStyle is "precession" or "stellar") _brandStyle = brandStyle;
+            if (BrandStyles.TryParse(brandStyle, out var style)) _brandStyle = BrandStyles.WireName(style);
             _update = update is null ? null : new(update.Version, update.ReleasePage.AbsoluteUri);
         }
     }

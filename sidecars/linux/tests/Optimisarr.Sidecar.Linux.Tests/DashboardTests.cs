@@ -119,14 +119,17 @@ public sealed class DashboardTests
         Assert.Equal("Episode 8", recent[0].Title);
     }
 
-    [Fact]
-    public void The_servers_brand_and_update_notice_reach_the_page()
+    [Theory]
+    [InlineData("stellar")]
+    [InlineData("pulse")]
+    [InlineData("frame-stack")]
+    public void The_servers_brand_and_update_notice_reach_the_page(string style)
     {
         var view = new WorkerDashboard("Quark", null, "/work", 1);
         Assert.Equal("precession", Status(view).BrandStyle);
-        view.Server("stellar", new SidecarUpdate("0.2.17", new Uri("https://github.com/Jellman86/optimisarr/releases/tag/v0.2.17")));
+        view.Server(style, new SidecarUpdate("0.2.17", new Uri("https://github.com/Jellman86/optimisarr/releases/tag/v0.2.17")));
         var status = Status(view);
-        Assert.Equal("stellar", status.BrandStyle);
+        Assert.Equal(style, status.BrandStyle);
         Assert.Equal("0.2.17", status.Update!.Version);
     }
 

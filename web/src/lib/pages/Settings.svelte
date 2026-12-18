@@ -27,9 +27,10 @@
   // names for notification-target, connection, and watcher records.
   import { i18n, plural, t as tr } from '../i18n/i18n.svelte'
   import { counts } from '../stores/counts.svelte'
+  import BrandCanvas from '../components/BrandCanvas.svelte'
   import { brand } from '../stores/brand.svelte'
   import { parseBrandStyle } from '../brand-style'
-  import { router } from '../stores/ui.svelte'
+  import { router, theme } from '../stores/ui.svelte'
   import { SETTINGS_ROOM_PATHS, settingsRoomFromPath, type SettingsRoomKey } from '../route-meta'
   import { setup } from '../stores/setup.svelte'
   import Toggle from '../components/Toggle.svelte'
@@ -1816,10 +1817,16 @@ let settings = $state<Settings>({
     <ConfigSection id="appearance" title={i18n.m.settings.appearance_title} description={i18n.m.settings.appearance_desc}>
       <div class="max-w-sm">
         <label for="brand-style" class="label">{i18n.m.settings.brand_style}</label>
-        <select id="brand-style" class="input" value={brand.style} aria-describedby={brand.saveFailed ? 'brand-style-error' : undefined} onchange={(event) => void brand.set(parseBrandStyle(event.currentTarget.value))}>
-          <option value="precession">{i18n.m.settings.brand_precession}</option>
-          <option value="stellar">{i18n.m.settings.brand_stellar}</option>
-        </select>
+        <div class="flex items-center gap-3">
+          <!-- Preview the active pose here even when the server is idle. -->
+          <BrandCanvas style={brand.style} working={true} dark={theme.isDark} class="h-14 w-14 shrink-0" />
+          <select id="brand-style" class="input min-w-0 flex-1" value={brand.style} aria-describedby={brand.saveFailed ? 'brand-style-error' : undefined} onchange={(event) => void brand.set(parseBrandStyle(event.currentTarget.value))}>
+            <option value="precession">{i18n.m.settings.brand_precession}</option>
+            <option value="stellar">{i18n.m.settings.brand_stellar}</option>
+            <option value="pulse">{i18n.m.settings.brand_pulse}</option>
+            <option value="frame-stack">{i18n.m.settings.brand_frame_stack}</option>
+          </select>
+        </div>
         {#if brand.saveFailed}<p id="brand-style-error" class="callout tone-bad mt-2" role="alert">{i18n.m.settings.brand_save_failed}</p>{/if}
       </div>
     </ConfigSection>

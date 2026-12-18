@@ -1,5 +1,5 @@
 import { createBrandMotion } from './brand-motion'
-import { createStellarMotion } from './stellar-motion'
+import { createActivityMotion } from './activity-motion'
 import { brandAsset, type BrandStyle } from './brand-style'
 
 const images = new Map<string, Promise<HTMLImageElement>>()
@@ -23,8 +23,8 @@ function loadImage(path: string) {
 export function createBrandPlayer(canvas: HTMLCanvasElement, ctx: CanvasRenderingContext2D, style: BrandStyle = 'precession') {
   const reduced = matchMedia('(prefers-reduced-motion: reduce)')
   const precession = style === 'precession' ? createBrandMotion() : undefined
-  const stellar = style === 'stellar' ? createStellarMotion() : undefined
-  const motion = (precession ?? stellar)!
+  const activity = precession ? undefined : createActivityMotion()
+  const motion = (precession ?? activity)!
   canvas.dataset.brandStyle = style
   let renderer: { render(dark: boolean, size: number): CanvasImageSource; destroy(): void } | undefined
   let working = false,
@@ -80,10 +80,14 @@ export function createBrandPlayer(canvas: HTMLCanvasElement, ctx: CanvasRenderin
     ctx.imageSmoothingEnabled = true
     ctx.imageSmoothingQuality = 'high'
     ctx.drawImage(source, 0, 0, size, size)
-    const playing = Boolean(renderer) && !reduced.matches
+    // Only the cubes have ambient lighting at rest. The other icons sleep until the next update.
+    const ambient = style === 'precession' || style === 'stellar'
+    const playing = Boolean(renderer) && !reduced.matches && (ambient || motion.mode !== 'rest')
     canvas.dataset.lightMotion = playing ? 'playing' : 'still'
     canvas.dataset.brandMode = reduced.matches ? 'rest' : motion.mode
-    if (playing) timer = window.setTimeout(paint, 1000 / (working || motion.mode !== 'rest' ? 30 : 24))
+    if (playing) {
+      timer = window.setTimeout(paint, 1000 / (motion.mode !== 'rest' ? 30 : 24))
+    }
   }
 
   async function prepare() {
@@ -113,11 +117,16 @@ export function createBrandPlayer(canvas: HTMLCanvasElement, ctx: CanvasRenderin
     if (reduced.matches || renderer || graphicsFailed || preparing || !available()) return
     preparing = true
     try {
-      if (stellar) {
+      if (style === 'pulse' || style === 'frame-stack') {
+        const { createMediaIconRenderer } = await import('./media-icons')
+        if (!available() || reduced.matches) return
+        const engine = createMediaIconRenderer(style)
+        renderer = { render: (dark, size) => engine.render(activity!, dark, size), destroy: () => engine.destroy() }
+      } else if (style === 'stellar') {
         const { createStellarRenderer } = await import('./stellar-renderer')
         if (!available() || reduced.matches) return
         const engine = createStellarRenderer()
-        renderer = { render: (dark, size) => engine.render(stellar, dark, size), destroy: () => engine.destroy() }
+        renderer = { render: (dark, size) => engine.render(activity!, dark, size), destroy: () => engine.destroy() }
       } else {
         const { createBrandRenderer } = await import('./brand-renderer')
         if (!available() || reduced.matches) return
