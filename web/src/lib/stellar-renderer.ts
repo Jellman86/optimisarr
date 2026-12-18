@@ -1,10 +1,10 @@
 import {
   BACKGROUND_SPEED, deepFieldGalaxies, foregroundStars, galaxyPlacement, paintGalaxySprites, paintSkies, SKY_SIZE, travelDirection, type Rgb,
 } from './stellar-sky.ts'
-import type { StellarMotion } from './stellar-motion'
+import type { ActivityMotion } from './activity-motion'
 
 export type StellarDetail = 'full' | 'reduced'
-type StellarFrame = Pick<StellarMotion, 'time' | 'activity' | 'flow' | 'drift'>
+type StellarFrame = Pick<ActivityMotion, 'time' | 'activity' | 'flow' | 'drift'>
 
 // Photographic detail only reads at sidebar size; the rail keeps the planes, edges and the
 // front-corner star, which is what identifies the mark.

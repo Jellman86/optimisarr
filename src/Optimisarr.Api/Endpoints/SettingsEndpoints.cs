@@ -94,7 +94,7 @@ internal static class SettingsEndpoints
         {
             if (!BrandStyles.TryParse(request.BrandStyle, out var style))
             {
-                return ApiErrors.BadRequest("settings.brandStyle.invalid", "Brand style must be precession or stellar.");
+                return ApiErrors.BadRequest("settings.brandStyle.invalid", "Brand style must be precession, stellar, pulse or frame-stack.");
             }
 
             await settings.SetBrandStyleAsync(style, cancellationToken);

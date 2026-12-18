@@ -12,6 +12,18 @@ Appearance follows the browser or system theme by default, including changes whi
 The theme button first pins the opposite scheme, then the other scheme, then returns to following
 the system. Existing saved light/dark choices are retained.
 
+Under **Settings → System → Appearance**, use **Application icon** to choose
+**Precession cube** (the default), **Stellar cube**, **Pulse** or **Frame Stack**.
+The selection saves immediately for the server. Other browsers pick it up when
+they load the app. Paired Linux sidecars running a version that supports the
+icon pick it up on their next check-in. Native desktop and tray icons are unchanged.
+
+The preview beside the selector shows how the icon looks during work. In the
+sidebar, Pulse sends a wave through its coloured fins and Frame Stack compresses
+its layers while work runs. Both settle when work stops. With reduced motion
+enabled, the app shows still poses for idle and active work. Browser tabs
+always use still icons.
+
 ## First-run setup
 
 A genuinely new database opens setup before the normal dashboard. It has five steps, each about one

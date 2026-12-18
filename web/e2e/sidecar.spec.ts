@@ -58,12 +58,14 @@ test('a running job keeps the page from reading as idle', async ({ page }) => {
   await expect(page.getByRole('region', { name: 'Worker state' })).toContainText('Working')
 })
 
-test('the page uses the mark the server chose', async ({ page }) => {
-  await serve(page, { ...status, brandStyle: 'stellar' })
-  await page.goto('/sidecar.html')
-  await expect(page.locator('header canvas')).toHaveAttribute('data-brand-style', 'stellar')
-  await expect(page.locator('link[rel~="icon"]').first()).toHaveAttribute('href', /\/brand\/stellar\/favicon-/)
-})
+for (const style of ['stellar', 'pulse', 'frame-stack']) {
+  test(`the worker page uses the server's ${style} icon and favicon`, async ({ page }) => {
+    await serve(page, { ...status, brandStyle: style })
+    await page.goto('/sidecar.html')
+    await expect(page.locator('header canvas')).toHaveAttribute('data-brand-style', style)
+    await expect(page.locator('link[rel~="icon"]').first()).toHaveAttribute('href', new RegExp('/brand/' + style + '/favicon-'))
+  })
+}
 
 test('an update from the server is offered with its release notes', async ({ page }) => {
   await serve(page, { ...status, update: { version: '0.2.17', releaseUrl: 'https://github.com/Jellman86/optimisarr/releases/tag/v0.2.17' } })

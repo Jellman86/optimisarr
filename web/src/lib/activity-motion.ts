@@ -1,7 +1,5 @@
-// The cube itself never moves: activity only streams its stars toward the front corner.
-// Star positions blend from home by `activity`, so reaching rest (activity exactly 0)
-// restores the committed still however far the flow has run.
-export function createStellarMotion() {
+// Activity blends a moving pose back to its exact idle frame without resetting the flow.
+export function createActivityMotion() {
   let mode: 'rest' | 'cycle' | 'settle' = 'rest'
   let time = 0,
     activity = 0,
@@ -27,7 +25,7 @@ export function createStellarMotion() {
     step(dt: number, working: boolean) {
       if (working && mode !== 'cycle') mode = 'cycle'
       else if (!working && mode === 'cycle') mode = 'settle'
-      // A state notification must not move the stars.
+      // A state notification must not advance the animation.
       if (dt <= 0) return
       time += dt
       activity += ((working ? 1 : 0) - activity) * (1 - Math.exp(-dt * 1.8))
@@ -40,4 +38,4 @@ export function createStellarMotion() {
     },
   }
 }
-export type StellarMotion = ReturnType<typeof createStellarMotion>
+export type ActivityMotion = ReturnType<typeof createActivityMotion>

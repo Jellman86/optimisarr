@@ -665,8 +665,21 @@ test('the application icon is the server’s choice, so sidecars can show it too
   await page.goto('/#/settings/system')
   const select = page.getByLabel('Application icon')
   await expect(select).toHaveValue('stellar')
+  const preview = page.locator('#appearance canvas')
+  for (const style of ['pulse', 'frame-stack']) {
+    await select.selectOption(style)
+    await expect.poll(() => saved.at(-1)).toBe(style)
+    await expect(preview).toHaveAttribute('data-brand-style', style)
+    await expect(preview).toHaveAttribute('data-light-motion', 'playing')
+    // A second browser must learn the choice even without a cached preference.
+    await page.evaluate(() => localStorage.removeItem('optimisarr.brand'))
+    await page.reload()
+    await expect(select).toHaveValue(style)
+    await expect(page.locator('aside canvas').first()).toHaveAttribute('data-brand-style', style)
+    await expect(page.locator('link[rel~="icon"]').first()).toHaveAttribute('href', new RegExp('/brand/' + style + '/favicon-'))
+  }
   await select.selectOption('precession')
-  await expect.poll(() => saved).toEqual(['precession'])
+  await expect.poll(() => saved).toEqual(['pulse', 'frame-stack', 'precession'])
   await expect(page.getByText('Could not save the icon on the server')).toHaveCount(0)
 
   await page.unroute('**/api/settings/appearance')

@@ -1174,6 +1174,8 @@ export const zh: Messages = {
     appearance_title: "外观",
     appearance_desc: "保存在此服务器上，因此每个浏览器和每个已配对 Linux 工作节点自己的页面都显示相同的标志。",
     brand_style: "应用图标",
+    brand_pulse: "脉动",
+    brand_frame_stack: "叠帧",
     brand_stellar: "星空立方体",
     brand_precession: "进动立方体（默认）",
     brand_save_failed: "无法将图标保存到服务器。此浏览器会显示它，但其他浏览器和工作节点不会。",

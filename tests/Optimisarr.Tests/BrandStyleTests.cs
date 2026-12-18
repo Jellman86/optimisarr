@@ -48,6 +48,8 @@ public sealed class BrandStyleTests : IDisposable
 
     [Theory]
     [InlineData("stellar", BrandStyle.Stellar)]
+    [InlineData("PULSE", BrandStyle.Pulse)]
+    [InlineData("Frame-Stack", BrandStyle.FrameStack)]
     [InlineData("Precession", BrandStyle.Precession)]
     public void Wire_names_parse_without_regard_to_case(string wire, BrandStyle expected)
     {
@@ -86,21 +88,24 @@ public sealed class BrandStyleEndpointTests(AdminTokenAuthEndpointTests.TokenedA
         return client;
     }
 
-    [Fact]
-    public async Task The_appearance_route_reads_and_writes_the_brand()
+    [Theory]
+    [InlineData("stellar")]
+    [InlineData("pulse")]
+    [InlineData("frame-stack")]
+    public async Task The_appearance_route_reads_and_writes_the_brand(string choice)
     {
         var admin = Admin();
         try
         {
-            using var saved = await admin.PutAsJsonAsync("/api/settings/appearance", new { brandStyle = "stellar" });
+            using var saved = await admin.PutAsJsonAsync("/api/settings/appearance", new { brandStyle = choice });
             Assert.Equal(HttpStatusCode.OK, saved.StatusCode);
             var read = await (await admin.GetAsync("/api/settings/appearance")).Content.ReadFromJsonAsync<JsonElement>();
-            Assert.Equal("stellar", read.GetProperty("brandStyle").GetString());
+            Assert.Equal(choice, read.GetProperty("brandStyle").GetString());
 
             using var refused = await admin.PutAsJsonAsync("/api/settings/appearance", new { brandStyle = "neon" });
             Assert.Equal(HttpStatusCode.BadRequest, refused.StatusCode);
             read = await (await admin.GetAsync("/api/settings/appearance")).Content.ReadFromJsonAsync<JsonElement>();
-            Assert.Equal("stellar", read.GetProperty("brandStyle").GetString());
+            Assert.Equal(choice, read.GetProperty("brandStyle").GetString());
         }
         finally
         {

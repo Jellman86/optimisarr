@@ -3,7 +3,7 @@ import { strict as assert } from 'node:assert'
 import { test } from 'node:test'
 import { createCanvas, loadImage, type Canvas } from '@napi-rs/canvas'
 import { createStellarRenderer, type StellarDetail } from './stellar-renderer.ts'
-import { createStellarMotion } from './stellar-motion.ts'
+import { createActivityMotion } from './activity-motion.ts'
 
 const makeCanvas = () => createCanvas(1, 1) as unknown as HTMLCanvasElement
 const pixels = (canvas: CanvasImageSource) => {
@@ -83,7 +83,7 @@ test('at rest every star is home, whatever work did to the flow', () => {
 
 test('the sky is identical across renderers, so committed stills match the live icon', () => {
   const a = createStellarRenderer(makeCanvas), b = createStellarRenderer(makeCanvas)
-  const motion = createStellarMotion()
+  const motion = createActivityMotion()
   for (let i = 0; i < 180; i++) motion.step(1 / 60, true)
   for (const dark of [true, false])
     assert.ok(Buffer.from(pixels(a.render(motion, dark, 288)).data).equals(Buffer.from(pixels(b.render(motion, dark, 288)).data)))

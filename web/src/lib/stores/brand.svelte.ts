@@ -1,5 +1,5 @@
 import { api } from '../api'
-import { parseBrandStyle, type BrandStyle } from '../brand-style'
+import { isBrandStyle, parseBrandStyle, type BrandStyle } from '../brand-style'
 
 // The server holds the brand so every browser, and each paired sidecar's own page, shows the same
 // mark. This browser's copy only avoids a flash of the default before the server answers.
@@ -31,7 +31,7 @@ function createBrandPreference() {
       try {
         const { brandStyle } = await api.appearance()
         // Only a name this build knows: an older server, or a mocked one, must not reset the mark.
-        if (brandStyle === 'precession' || brandStyle === 'stellar') apply(brandStyle)
+        if (isBrandStyle(brandStyle)) apply(brandStyle)
       } catch { synced = false }
     },
   }

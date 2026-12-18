@@ -1198,6 +1198,8 @@ settings: {
     appearance_title: 'Apariencia',
     appearance_desc: 'Se guarda en este servidor, para que todos los navegadores y la página de cada sidecar Linux emparejado muestren el mismo icono.',
     brand_style: 'Icono de la aplicación',
+    brand_pulse: "Pulso",
+    brand_frame_stack: "Pila de fotogramas",
     brand_stellar: 'Cubo estelar',
     brand_precession: 'Cubo de precesión (predeterminado)',
     brand_save_failed: 'No se pudo guardar el icono en el servidor. Este navegador lo muestra, pero otros navegadores y sidecars no.',
