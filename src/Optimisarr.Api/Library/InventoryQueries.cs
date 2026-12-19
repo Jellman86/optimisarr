@@ -64,11 +64,7 @@ public sealed class InventoryQueries(OptimisarrDbContext db, CandidateService ca
         var verdicts = (await candidates.EvaluateAsync(libraryId, cancellationToken))
             .ToDictionary(candidate => candidate.MediaFileId);
 
-        var rows = files
-            .Select(file => verdicts.TryGetValue(file.Id, out var verdict)
-                ? new InventoryRow(file, verdict.Eligible, verdict.Reason, verdict.RetryJobId)
-                : new InventoryRow(file, null, null))
-            .ToList();
+        var rows = files.Select(file => Pair(file, verdicts.GetValueOrDefault(file.Id))).ToList();
 
         var counts = new InventoryCounts(
             All: rows.Count,
@@ -85,6 +81,24 @@ public sealed class InventoryQueries(OptimisarrDbContext db, CandidateService ca
 
         return new InventoryPage(pageItems, selected.Count, counts);
     }
+
+    /// <summary>One file's row, for a page that shows that file alone. Null when there is no such file.</summary>
+    public async Task<InventoryRow?> FindAsync(int id, CancellationToken cancellationToken)
+    {
+        var file = (await MediaQueries.QueryAsync(db, new MediaQuery { Id = id }, cancellationToken)).Items.SingleOrDefault();
+        if (file is null)
+        {
+            return null;
+        }
+
+        // A verdict depends on the file's neighbours (an optimised copy beside it), so its whole library is judged.
+        var verdict = (await candidates.EvaluateAsync(file.LibraryId, cancellationToken))
+            .FirstOrDefault(candidate => candidate.MediaFileId == id);
+        return Pair(file, verdict);
+    }
+
+    private static InventoryRow Pair(MediaFileDto file, Candidate? verdict) =>
+        new(file, verdict?.Eligible, verdict?.Reason, verdict?.RetryJobId);
 
     /// <summary>The query-string spellings of <see cref="InventorySort"/>. Blank means the default order.</summary>
     public static readonly IReadOnlyDictionary<string, InventorySort> SortValues =

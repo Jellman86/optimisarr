@@ -2101,7 +2101,7 @@ public sealed class WorkerLeaseEndpointTests : IAsyncLifetime
         using var listed = await Admin().GetAsync("/api/workers");
         var row = (await listed.Content.ReadFromJsonAsync<JsonElement>())
             .EnumerateArray().Single(w => w.GetProperty("id").GetInt32() == quietId);
-        Assert.Contains("lapsed", row.GetProperty("lastProblem").GetString());
+        Assert.Contains("went back to the queue", row.GetProperty("lastProblem").GetString());
         Assert.Contains("film.mkv", row.GetProperty("lastProblem").GetString());
         Assert.Empty(row.GetProperty("activeJobs").EnumerateArray());
     }

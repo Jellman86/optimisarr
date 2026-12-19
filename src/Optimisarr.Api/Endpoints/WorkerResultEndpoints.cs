@@ -361,7 +361,7 @@ internal static partial class WorkerResultEndpoints
         if (!string.Equals(job.SourceSha256, claimedSource, StringComparison.OrdinalIgnoreCase))
         {
             WorkerProblems.Record(worker,
-                $"Its candidate for {job.MediaFile!.RelativePath} was encoded from a different source and was refused.",
+                $"Its candidate for {WorkerProblems.FileOf(job.MediaFile!.RelativePath, job.Id)} was encoded from a different source and was refused.",
                 DateTimeOffset.UtcNow);
             return ApiErrors.Conflict("worker.result.sourceMismatch",
                 "That candidate was encoded from a different source than this job's.");
@@ -444,7 +444,7 @@ internal static partial class WorkerResultEndpoints
             // could end up replacing an original with a broken file.
             var removed = TryDelete(stagingPath);
             WorkerProblems.Record(current.Worker!,
-                $"Its candidate for {job.MediaFile!.RelativePath} did not match the hash it declared and was refused.",
+                $"Its candidate for {WorkerProblems.FileOf(job.MediaFile!.RelativePath, job.Id)} did not match the hash it declared and was refused.",
                 DateTimeOffset.UtcNow);
             if (removed) ClearUpload(currentLease);
             await db.SaveChangesAsync(cancellationToken);

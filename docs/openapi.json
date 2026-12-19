@@ -2469,6 +2469,40 @@
         ],
         "type": "object"
       },
+      "InventoryRow": {
+        "properties": {
+          "eligible": {
+            "type": [
+              "null",
+              "boolean"
+            ]
+          },
+          "file": {
+            "$ref": "#/components/schemas/MediaFileDto"
+          },
+          "reason": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "retryJobId": {
+            "format": "int32",
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "null",
+              "integer",
+              "string"
+            ]
+          }
+        },
+        "required": [
+          "file",
+          "eligible",
+          "reason"
+        ],
+        "type": "object"
+      },
       "JellyfinConnectRequest": {
         "properties": {
           "baseUrl": {
@@ -3765,6 +3799,160 @@
           "integratedLufs",
           "truePeakDbtp",
           "error"
+        ],
+        "type": "object"
+      },
+      "MediaFileDto": {
+        "properties": {
+          "audioCodecs": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "audioLanguages": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "audioTrackCount": {
+            "format": "int32",
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "null",
+              "integer",
+              "string"
+            ]
+          },
+          "container": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "durationSeconds": {
+            "format": "double",
+            "pattern": "^-?(?:0|[1-9]\\d*)(?:\\.\\d+)?(?:[eE][+-]?\\d+)?$",
+            "type": [
+              "null",
+              "number",
+              "string"
+            ]
+          },
+          "fieldOrder": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "height": {
+            "format": "int32",
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "null",
+              "integer",
+              "string"
+            ]
+          },
+          "id": {
+            "format": "int32",
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "integer",
+              "string"
+            ]
+          },
+          "libraryId": {
+            "format": "int32",
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "null",
+              "integer",
+              "string"
+            ]
+          },
+          "mediaKind": {
+            "type": "string"
+          },
+          "optimisedMarker": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "probeError": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "probedAt": {
+            "format": "date-time",
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "relativePath": {
+            "type": "string"
+          },
+          "sizeBytes": {
+            "format": "int64",
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "integer",
+              "string"
+            ]
+          },
+          "status": {
+            "type": "string"
+          },
+          "subtitleTrackCount": {
+            "format": "int32",
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "null",
+              "integer",
+              "string"
+            ]
+          },
+          "videoCodec": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "width": {
+            "format": "int32",
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "null",
+              "integer",
+              "string"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "libraryId",
+          "relativePath",
+          "sizeBytes",
+          "status",
+          "mediaKind",
+          "container",
+          "videoCodec",
+          "width",
+          "height",
+          "durationSeconds",
+          "audioCodecs",
+          "audioLanguages",
+          "audioTrackCount",
+          "subtitleTrackCount",
+          "probedAt",
+          "probeError",
+          "optimisedMarker",
+          "fieldOrder"
         ],
         "type": "object"
       },
@@ -9486,6 +9674,51 @@
           },
           "401": {
             "description": "Admin token required when OPTIMISARR_ADMIN_TOKEN is set on the server."
+          }
+        },
+        "tags": [
+          "Inventory"
+        ]
+      }
+    },
+    "/api/inventory/{id}": {
+      "get": {
+        "operationId": "GetInventoryFile",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "pattern": "^-?(?:0|[1-9]\\d*)$",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InventoryRow"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "401": {
+            "description": "Admin token required when OPTIMISARR_ADMIN_TOKEN is set on the server."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not Found"
           }
         },
         "tags": [

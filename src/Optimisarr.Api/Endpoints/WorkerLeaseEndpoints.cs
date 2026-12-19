@@ -1054,7 +1054,7 @@ internal static class WorkerLeaseEndpoints
             if (!string.Equals(lease.Job?.SourceSha256, request.SourceSha256, StringComparison.OrdinalIgnoreCase))
             {
                 WorkerProblems.Record(worker,
-                    $"Its quality evidence for {relativePath} was measured against a different source and was refused.",
+                    $"Its quality evidence for {WorkerProblems.FileOf(relativePath, lease.JobId)} was measured against a different source and was refused.",
                     now);
                 await db.SaveChangesAsync(cancellationToken);
                 return ApiErrors.Conflict("worker.quality.sourceMismatch",
@@ -1463,11 +1463,7 @@ internal static class WorkerLeaseEndpoints
             // reason — so the operator is told instead, on the worker's own card.
             if (lease.Worker is { } holder)
             {
-                WorkerProblems.Record(
-                    holder,
-                    $"Its lease on {lease.Job?.MediaFile?.RelativePath ?? $"job {lease.JobId}"} lapsed "
-                    + $"after {WorkerLiveness.OfflineAfter.TotalMinutes:0} minutes of silence; the job went back to the queue.",
-                    now);
+                WorkerProblems.Record(holder, WorkerProblems.WentQuiet(lease.Job?.MediaFile?.RelativePath, lease.JobId), now);
             }
 
             // Only a job still sitting in Leased is ours to hand back. One that moved on — because

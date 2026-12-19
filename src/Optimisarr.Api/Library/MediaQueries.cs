@@ -39,6 +39,7 @@ public sealed record MediaFileDto(
 /// </summary>
 public sealed record MediaQuery
 {
+    public int? Id { get; init; }
     public int? LibraryId { get; init; }
     public MediaFileStatus? Status { get; init; }
     public string? Search { get; init; }
@@ -64,6 +65,10 @@ public static class MediaQueries
     {
         var query = db.MediaFiles.AsNoTracking();
 
+        if (filter.Id is { } id)
+        {
+            query = query.Where(file => file.Id == id);
+        }
         if (filter.LibraryId is { } libraryId)
         {
             query = query.Where(file => file.LibraryId == libraryId);

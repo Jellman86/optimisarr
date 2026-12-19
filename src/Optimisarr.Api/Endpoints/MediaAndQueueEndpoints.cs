@@ -239,6 +239,16 @@ internal static class MediaAndQueueEndpoints
         })
         .WithName("GetInventory");
 
+        // One inventory row, for the file's own page: it can be opened from a link when the list that
+        // holds it is on another page or filtered differently.
+        app.MapGet("/api/inventory/{id:int}", async (int id, InventoryQueries inventory, CancellationToken cancellationToken) =>
+            await inventory.FindAsync(id, cancellationToken) is { } row
+                ? Results.Ok(row)
+                : ApiErrors.NotFound("media.notFound", $"No media file with id {id}.", new { id }))
+        .WithName("GetInventoryFile")
+        .Produces<InventoryRow>()
+        .Produces<ApiError>(StatusCodes.Status404NotFound);
+
         // Phase 3: enqueue a library's eligible candidates as transcode jobs.
         app.MapPost("/api/libraries/{id:int}/enqueue", async (
             int id,

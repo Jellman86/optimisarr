@@ -1,3 +1,4 @@
+using Optimisarr.Core.Workers;
 using Optimisarr.Data;
 
 namespace Optimisarr.Api.Workers;
@@ -25,21 +26,28 @@ internal static class WorkerProblems
         worker.LastProblemAt = nowUtc;
     }
 
+    /// <summary>A lease that lapsed because the worker went quiet. What happened comes first and the
+    /// file is named by its leaf, so the start of the line says it all.</summary>
+    public static string WentQuiet(string? relativePath, int jobId) =>
+        $"Stopped answering for {WorkerLiveness.OfflineAfter.TotalMinutes:0} minutes, so its job went back to the queue: {FileOf(relativePath, jobId)}.";
+
+    /// <summary>The file a job is about, by its leaf because the card has room for one line.</summary>
+    public static string FileOf(string? relativePath, int jobId) =>
+        string.IsNullOrEmpty(relativePath) ? $"job {jobId}" : relativePath[(relativePath.LastIndexOfAny(['/', '\\']) + 1)..];
+
     private const string VerificationFailedPrefix = "Verification failed: ";
 
     /// <summary>
     /// A delivered candidate the server rejected. The job's own error already opens with
-    /// "Verification failed:", so it is dropped rather than said twice, and the file is named by
-    /// its leaf because the card has room for one line.
+    /// "Verification failed:", so it is dropped rather than said twice.
     /// </summary>
     public static string FailedVerification(string? relativePath, int jobId, string? errorMessage)
     {
-        var file = string.IsNullOrEmpty(relativePath) ? $"job {jobId}" : Path.GetFileName(relativePath);
         var reason = string.IsNullOrWhiteSpace(errorMessage)
             ? "no reason recorded."
             : errorMessage.StartsWith(VerificationFailedPrefix, StringComparison.Ordinal)
                 ? errorMessage[VerificationFailedPrefix.Length..]
                 : errorMessage;
-        return $"Its candidate for {file} failed verification: {reason.TrimEnd('.')}.";
+        return $"Its candidate for {FileOf(relativePath, jobId)} failed verification: {reason.TrimEnd('.')}.";
     }
 }
