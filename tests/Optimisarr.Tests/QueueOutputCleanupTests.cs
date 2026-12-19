@@ -541,7 +541,7 @@ public sealed class QueueOutputCleanupTests : IAsyncLifetime
                 called = true;
                 if (retryKind == "decoder") QueueDispatcher.ResetForSoftwareDecode(job, DateTimeOffset.UtcNow);
                 else JobAttemptHistory.RequeueAfterRejectedCandidate(job, "Fixture worker", "cuda", DateTimeOffset.UtcNow);
-            }, default, rejectedProcessLog: "hardware setup log", rejectedError: "hardware setup failure");
+            }, default, rejectedError: "hardware setup failure");
         await write.CommitAsync();
         Assert.Equal(RuntimeCleanupResult.Deferred, result);
         Assert.False(called);

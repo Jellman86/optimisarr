@@ -1227,7 +1227,7 @@ public sealed partial class QueueDispatcher(
                     "Job {JobId}: hardware decode or tone mapping failed; retrying with the software path. ffmpeg: {Error}",
                     jobId, run.Error);
                 if (!await RetryAfterCleanupAsync(jobId, executionAttempt, spec.OutputPath, _ => { }, cancellationToken,
-                    rejectedProcessLog: run.Log, rejectedError: FfmpegErrorInterpreter.Explain(run.Error) ?? run.Error)) return;
+                    rejectedError: FfmpegErrorInterpreter.Explain(run.Error) ?? run.Error)) return;
                 arguments = softwareArguments;
                 preparedWork = preparedWork with
                 {
@@ -3705,13 +3705,13 @@ public sealed partial class QueueDispatcher(
         var error = FfmpegErrorInterpreter.Explain(run.Error)
             ?? run.Error
             ?? $"ffmpeg exited with code {run.ExitCode}";
-        if (await FailStoppedOutputAsync(jobId, executionAttempt, outputPath, error, run.Log, run.SizeGateFailed))
+        if (await FailStoppedOutputAsync(jobId, executionAttempt, outputPath, error, run.SizeGateFailed))
             await NotifyJobFailedAsync(jobId, error);
     }
 
     internal Task<bool> FailStoppedOutputAsync(int jobId, int executionAttempt, string outputPath,
-        string error, string? processLog, bool sizeGateFailed) =>
-        CompleteAsync(jobId, JobStatus.Failed, error: error, processLog: processLog,
+        string error, bool sizeGateFailed) =>
+        CompleteAsync(jobId, JobStatus.Failed, error: error,
             immediateAutoExclusion: sizeGateFailed ? ImmediateAutoExclusionReason.SizeSaving : ImmediateAutoExclusionReason.None,
             executionAttempt: executionAttempt, discardStoppedOutput: true, expectedOutputPath: outputPath);
 
@@ -3764,7 +3764,6 @@ public sealed partial class QueueDispatcher(
         JobStatus status,
         double? progress = null,
         string? error = null,
-        string? processLog = null,
         ImmediateAutoExclusionReason immediateAutoExclusion = ImmediateAutoExclusionReason.None,
         int? executionAttempt = null,
         bool discardStoppedOutput = false,
@@ -3798,9 +3797,6 @@ public sealed partial class QueueDispatcher(
             {
                 job.ErrorMessage = error;
             }
-            // New jobs write their full record to the job log file; keep the legacy ProcessLog
-            // column untouched so older jobs remain readable without growing the database.
-            _ = processLog;
             // Classify and store the reason once, the moment it fails, so the diagnostics summary can
             // group in the database and the class is stable even if the message is later edited.
             if (status == JobStatus.Failed)
@@ -4247,7 +4243,7 @@ public sealed partial class QueueDispatcher(
         if (!await RetryAfterCleanupAsync(jobId, executionAttempt, outputPath, job =>
             JobAttemptHistory.RequeueWithoutIntelQsv(job, workerName: null, processLog, DateTimeOffset.UtcNow),
             CancellationToken.None,
-            rejectedProcessLog: processLog, rejectedError: FfmpegErrorInterpreter.Explain(error) ?? error)) return;
+            rejectedError: FfmpegErrorInterpreter.Explain(error) ?? error)) return;
         await NotifyAsync();
         Wake();
     }
@@ -4383,7 +4379,7 @@ public sealed partial class QueueDispatcher(
 
     private async Task<bool> RetryAfterCleanupAsync(int jobId, int executionAttempt, string outputPath,
         Action<Job> prepareRetry, CancellationToken token,
-        string? rejectedProcessLog = null, string? rejectedError = null)
+        string? rejectedError = null)
     {
         await _dbLock.WaitAsync(token);
         RuntimeCleanupResult result;
@@ -4393,7 +4389,7 @@ public sealed partial class QueueDispatcher(
             var db = scope.ServiceProvider.GetRequiredService<OptimisarrDbContext>();
             await using var write = await db.BeginWriteAsync(token);
             result = await RuntimeOutputCleanup.TryRetryAsync(db, claims, jobId, executionAttempt,
-                outputPath, _workRoot, IsWorkDirectoryReserved, prepareRetry, token, rejectedProcessLog, rejectedError,
+                outputPath, _workRoot, IsWorkDirectoryReserved, prepareRetry, token, rejectedError,
                 _running.ContainsKey);
             await write.CommitAsync(token);
         }

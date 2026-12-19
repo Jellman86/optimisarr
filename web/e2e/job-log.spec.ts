@@ -177,3 +177,18 @@ test('the log fills a phone screen without sideways scrolling', async ({ page })
   expect([box.x, box.y, box.width, box.height].map(Math.round)).toEqual([0, 0, 390, 844])
   expect(await log(page).locator('[role=region]').evaluate(body => body.scrollWidth <= body.clientWidth)).toBe(true)
 })
+
+test('turning on Hide file names clears unhidden lines if the reload fails', async ({ page }) => {
+  await openQueue(page)
+  await openFromDetails(page)
+  await expect(log(page)).toContainText('Studio Mac took the job')
+  await page.route('**/api/jobs/*/log/entries*', route => {
+    if (new URL(route.request().url()).searchParams.get('hideNames') === 'true') {
+      return route.fulfill({ status: 500, contentType: 'application/json', body: '{"message":"Disk busy"}' })
+    }
+    return route.fallback()
+  })
+  await log(page).getByRole('checkbox', { name: 'Hide file names' }).check()
+  await expect(log(page)).not.toContainText('Studio Mac took the job')
+  await expect(log(page)).toContainText('Request failed with status 500')
+})

@@ -7,7 +7,7 @@ namespace Optimisarr.Api.Logging;
 
 /// <summary>Looks after the log folder: retries a missing one, finishes a move, and removes logs that have had their time.</summary>
 public sealed class LogHousekeeping(LoggingSettings settings, LogSecrets secrets, JobLogStore store, LogPaths paths,
-    IServiceScopeFactory scopes, TimeProvider clock)
+    IServiceScopeFactory scopes, TimeProvider clock, ILogger<LogHousekeeping>? logger = null)
 {
     private readonly SemaphoreSlim _one = new(1, 1);
 
@@ -18,6 +18,7 @@ public sealed class LogHousekeeping(LoggingSettings settings, LogSecrets secrets
     public async Task StartAsync(CancellationToken cancellationToken)
     {
         await settings.ReloadAsync(cancellationToken);
+        WarnAboutInvalidVariables(settings.Current);
         await secrets.ReloadAsync(cancellationToken);
         await using (var scope = scopes.CreateAsyncScope())
             StartedAt = await scope.ServiceProvider.GetRequiredService<SettingsStore>().GetOrSetLoggingStartedAtAsync(clock.GetUtcNow(), cancellationToken);
@@ -28,8 +29,14 @@ public sealed class LogHousekeeping(LoggingSettings settings, LogSecrets secrets
     /// <summary>Applies saved settings straight away, including a new folder.</summary>
     public async Task ApplySettingsAsync(CancellationToken cancellationToken)
     {
-        await RememberFolderAsync(cancellationToken);
-        await store.RecheckFolderAsync(cancellationToken);
+        await _one.WaitAsync(cancellationToken);
+        try
+        {
+            await settings.ReloadAsync(cancellationToken);
+            await RememberFolderAsync(cancellationToken);
+            await store.RecheckFolderAsync(cancellationToken);
+        }
+        finally { _one.Release(); }
     }
 
     public async Task RunAsync(CancellationToken cancellationToken)
@@ -42,17 +49,25 @@ public sealed class LogHousekeeping(LoggingSettings settings, LogSecrets secrets
             await store.RecheckFolderAsync(cancellationToken);
             var status = store.Status();
 
-            // Listed before the jobs are read, so a log whose job was queued a moment ago is never
-            // mistaken for one whose job is gone.
-            var files = LogFiles.JobLogs(status.Folder);
             await using var scope = scopes.CreateAsyncScope();
             var db = scope.ServiceProvider.GetRequiredService<OptimisarrDbContext>();
+            var activeForMove = await db.Jobs.AsNoTracking()
+                .Where(job => job.Status != JobStatus.Completed && job.Status != JobStatus.Failed && job.Status != JobStatus.Cancelled)
+                .Select(job => job.Id).ToHashSetAsync(cancellationToken);
+
+            var remaining = await store.MoveFromAsync(store.OtherFolders.Append(paths.DefaultFolder), activeForMove, cancellationToken);
+            await SetFoldersAsync(remaining, cancellationToken);
+
+            // Clean up any .part files left behind by an interrupted move or merge.
+            LogFiles.CleanPartFiles(status.Folder);
+            foreach (var folder in remaining) LogFiles.CleanPartFiles(folder);
+
+            // Listed AFTER moves finish and BEFORE jobs are re-read, so a job retried during a long
+            // move is never mistaken for finished and a just-queued job is never mistaken for deleted.
+            var files = LogFiles.JobLogs(status.Folder);
             var jobs = await db.Jobs.AsNoTracking().Select(job => new { job.Id, job.Status }).ToListAsync(cancellationToken);
             var active = jobs.Where(job => job.Status is not (JobStatus.Completed or JobStatus.Failed or JobStatus.Cancelled))
                 .Select(job => job.Id).ToHashSet();
-
-            var remaining = await store.MoveFromAsync(store.OtherFolders.Append(paths.DefaultFolder), active, cancellationToken);
-            await SetFoldersAsync(remaining, cancellationToken);
 
             var options = settings.Current;
             var now = clock.GetUtcNow();
@@ -63,6 +78,23 @@ public sealed class LogHousekeeping(LoggingSettings settings, LogSecrets secrets
             await store.DeleteAsync(expired, cancellationToken);
         }
         finally { _one.Release(); }
+    }
+
+    private void WarnAboutInvalidVariables(LoggingOptions options)
+    {
+        if (logger is null) return;
+        if (options.Level.VariableInvalid)
+            logger.LogWarning("Environment variable {Variable} has an invalid value and was ignored; using {Value}. Valid values are Normal or Verbose.",
+                options.Level.Variable, options.Level.Value);
+        if (options.Folder.VariableInvalid)
+            logger.LogWarning("Environment variable {Variable} has an invalid or disallowed folder path and was ignored; using {Value}.",
+                options.Folder.Variable, options.Folder.Value);
+        if (options.KeepDays.VariableInvalid)
+            logger.LogWarning("Environment variable {Variable} has an invalid value and was ignored; using {Value} days.",
+                options.KeepDays.Variable, options.KeepDays.Value);
+        if (options.MaxMegabytes.VariableInvalid)
+            logger.LogWarning("Environment variable {Variable} has an invalid value and was ignored; using {Value} MB.",
+                options.MaxMegabytes.Variable, options.MaxMegabytes.Value);
     }
 
     private async Task RememberFolderAsync(CancellationToken cancellationToken)

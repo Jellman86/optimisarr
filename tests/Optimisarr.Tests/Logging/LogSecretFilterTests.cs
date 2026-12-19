@@ -35,6 +35,7 @@ public sealed class LogSecretFilterTests
     [Theory]
     [InlineData("Quality 29: VMAF 90.6, target 90")]
     [InlineData("ffmpeg -i /data/Movies/Tokens of Love (2014)/film.mkv -c:v hevc_nvenc -cq 29")]
+    [InlineData("Queued /data/Movies/Basic Instinct (1992)/Basic Instinct (1992).mkv")]
     [InlineData("a short sentence")]
     [InlineData("author: somebody")]
     public void Ordinary_lines_are_left_alone(string text) => Assert.Equal(text, _filter.Clean(text));

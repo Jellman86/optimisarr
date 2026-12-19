@@ -22,9 +22,54 @@ public static class LogFolderRules
 
     private static bool Overlaps(string first, string second)
     {
+        if (TextOverlaps(first, second)) return true;
+        var realFirst = ResolveRealPath(first);
+        var realSecond = ResolveRealPath(second);
+        return (realFirst != first || realSecond != second) && TextOverlaps(realFirst, realSecond);
+    }
+
+    private static bool TextOverlaps(string first, string second)
+    {
         var a = WithSeparator(first);
         var b = WithSeparator(second);
         return a.StartsWith(b, PathComparison) || b.StartsWith(a, PathComparison);
+    }
+
+    private static string ResolveRealPath(string path)
+    {
+        try
+        {
+            var full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
+            var root = Path.GetPathRoot(full);
+            if (string.IsNullOrEmpty(root)) return full;
+            var rest = full[root.Length..].Split([Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar], StringSplitOptions.RemoveEmptyEntries);
+            var current = root;
+            for (var index = 0; index < rest.Length; index++)
+            {
+                current = Path.Combine(current, rest[index]);
+                if (Directory.Exists(current))
+                {
+                    if (new DirectoryInfo(current).ResolveLinkTarget(returnFinalTarget: true) is { } target)
+                        current = target.FullName;
+                }
+                else if (File.Exists(current))
+                {
+                    if (new FileInfo(current).ResolveLinkTarget(returnFinalTarget: true) is { } target)
+                        current = target.FullName;
+                }
+                else
+                {
+                    for (var tail = index + 1; tail < rest.Length; tail++)
+                        current = Path.Combine(current, rest[tail]);
+                    break;
+                }
+            }
+            return current;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        {
+            return path;
+        }
     }
 
     private static string WithSeparator(string path)

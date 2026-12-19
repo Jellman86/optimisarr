@@ -19,6 +19,7 @@ public sealed class OptimisarrDbContext(DbContextOptions<OptimisarrDbContext> op
     public void RecordJobTransition(Job job, JobStatus previous)
     {
         if (activity is null) return;
+        if (Database.CurrentTransaction is null) ForgetActivity();
         var after = JobActivityReader.State(job);
         _unpublished.Add(new JobChanged(job.Id, job.ExecutionAttempt, after with { Status = previous, Error = null }, after));
         if (Database.CurrentTransaction is null) PublishActivity();

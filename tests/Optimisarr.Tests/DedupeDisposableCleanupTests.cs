@@ -329,7 +329,7 @@ public sealed class DedupeDisposableCleanupTests(AdminTokenAuthEndpointTests.Tok
         if (reserved) await fixture.ReserveAsync(FileClaimKeys.Media(int.MaxValue), unknown: true);
         var dispatcher = api.Services.GetRequiredService<QueueDispatcher>();
         if (action == "cancel") await dispatcher.HandleCancelledAsync(jobId, 2);
-        else await dispatcher.FailStoppedOutputAsync(jobId, 2, output, "actual encoder failure", "actual encoder log", false);
+        else await dispatcher.FailStoppedOutputAsync(jobId, 2, output, "actual encoder failure", false);
         Assert.Equal(reserved, File.Exists(output));
         using var verifyScope = api.Services.CreateScope();
         var verify = verifyScope.ServiceProvider.GetRequiredService<OptimisarrDbContext>();
@@ -410,9 +410,9 @@ public sealed class DedupeDisposableCleanupTests(AdminTokenAuthEndpointTests.Tok
         if (change is "attempt" or "completed")
         {
             await dispatcher.HandleCancelledAsync(jobId, 2);
-            Assert.False(await dispatcher.FailStoppedOutputAsync(jobId, 2, output, "old failure", "old log", false));
+            Assert.False(await dispatcher.FailStoppedOutputAsync(jobId, 2, output, "old failure", false));
         }
-        if (change is "path" or "cancel") Assert.False(await dispatcher.FailStoppedOutputAsync(jobId, 2, output, "old failure", "old log", false));
+        if (change is "path" or "cancel") Assert.False(await dispatcher.FailStoppedOutputAsync(jobId, 2, output, "old failure", false));
         Assert.Equal("old candidate", await File.ReadAllTextAsync(output));
         Assert.Equal("new candidate", await File.ReadAllTextAsync(next));
         using var verifyScope = api.Services.CreateScope();

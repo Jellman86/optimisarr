@@ -37,7 +37,9 @@ public sealed partial class LogSecretFilter
     [GeneratedRegex(@"(://)[^/\s:@]*:[^/\s@]+@", RegexOptions.CultureInvariant)]
     private static partial Regex UserInfo();
 
-    [GeneratedRegex(@"\b(Bearer|Basic)\s+(?!\[removed\])[A-Za-z0-9._~+/=-]{8,}", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    // Bearer tokens are always credentials; Basic is only matched in an Authorization header so
+    // ordinary titles such as "Basic Instinct" stay readable.
+    [GeneratedRegex(@"(\bBearer|\bAuthorization\s*[:=]\s*Basic)\s+(?!\[removed\])[A-Za-z0-9._~+/=-]{8,}", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex AuthorizationScheme();
 
     // A name, then = or :, with optional JSON quoting. Requiring the separator keeps a title that

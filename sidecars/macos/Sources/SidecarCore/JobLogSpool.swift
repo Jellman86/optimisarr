@@ -119,7 +119,7 @@ public final class JobLogSpool: @unchecked Sendable {
         if isDetail && claim.detailStopped { return }
         var (level, kind, code, text, values) = (level, kind, code, text, values)
         if text.count > Self.maximumTextLength {
-            text = String(text.prefix(Self.maximumTextLength)) + "\n… \(text.count - Self.maximumTextLength) more characters left out"
+            text = Self.truncateKeepingEnds(text, maxLength: Self.maximumTextLength)
         }
         let length = Int64(text.utf8.count)
         if isDetail && claim.written + length > Self.maximumBytes - Self.reservedForSteps {
@@ -139,6 +139,9 @@ public final class JobLogSpool: @unchecked Sendable {
         if let values { object["values"] = values }
         guard var line = try? JSONSerialization.data(withJSONObject: object, options: [.withoutEscapingSlashes]) else { return }
         line.append(0x0A)
+        var handle: FileHandle?
+        defer { try? handle?.close() }
+        var before = UInt64(max(0, claim.written))
         do {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
                                                     attributes: [.posixPermissions: 0o700])
@@ -146,13 +149,18 @@ public final class JobLogSpool: @unchecked Sendable {
                 guard FileManager.default.createFile(atPath: claim.path.path, contents: nil,
                                                      attributes: [.posixPermissions: 0o600]) else { return }
             }
-            let handle = try FileHandle(forWritingTo: claim.path)
-            defer { try? handle.close() }
-            try handle.seekToEnd()
-            try handle.write(contentsOf: line)
+            let opened = try FileHandle(forWritingTo: claim.path)
+            handle = opened
+            before = try opened.seekToEnd()
+            try opened.write(contentsOf: line)
             claim.sequence += 1
-            claim.written += Int64(line.count)
+            claim.written = Int64(before) + Int64(line.count)
         } catch {
+            // Cut back any partial line written before the error (e.g. ENOSPC) so the next write
+            // never joins onto a half-written JSON object.
+            if let opened = handle {
+                try? opened.truncate(atOffset: before)
+            }
             // A full disk or a missing folder costs this line, never the job.
         }
     }
@@ -174,7 +182,15 @@ public final class JobLogSpool: @unchecked Sendable {
             let ordered = claims.values.filter { only == nil || $0.leaseId == only }
                 .sorted { (modified($0.path) ?? .distantPast) < (modified($1.path) ?? .distantPast) }
             for claim in ordered {
-                if claim.sent < claim.written, let batch = read(claim), !batch.lines.isEmpty { return batch }
+                if claim.sent < claim.written {
+                    switch read(claim) {
+                    case .readError:
+                        continue
+                    case let .batch(batch):
+                        if !batch.lines.isEmpty { return batch }
+                        claim.sent = max(claim.sent, batch.endsAt)
+                    }
+                }
                 // Nothing left that can be read, such as a last line cut short by a power cut.
                 if !claim.open { remove(claim) }
             }
@@ -232,25 +248,57 @@ public final class JobLogSpool: @unchecked Sendable {
         }
     }
 
-    private func read(_ claim: Claim) -> JobLogBatch? {
-        guard let handle = try? FileHandle(forReadingFrom: claim.path) else { return nil }
+    private enum ReadOutcome {
+        case batch(JobLogBatch)
+        case readError
+    }
+
+    private func read(_ claim: Claim) -> ReadOutcome {
+        let handle: FileHandle
+        do {
+            handle = try FileHandle(forReadingFrom: claim.path)
+        } catch let error as NSError where error.domain == NSCocoaErrorDomain && error.code == NSFileReadNoSuchFileError {
+            return .batch(JobLogBatch(leaseId: claim.leaseId, lines: [], endsAt: claim.written))
+        } catch {
+            return .readError
+        }
         defer { try? handle.close() }
         do {
             try handle.seek(toOffset: UInt64(claim.sent))
             // Comfortably more than one batch, so every whole line that fits in one is here.
-            guard let data = try handle.read(upToCount: Self.bytesPerBatch * 3) else { return nil }
+            guard let data = try handle.read(upToCount: Self.bytesPerBatch * 3) else {
+                return .batch(JobLogBatch(leaseId: claim.leaseId, lines: [], endsAt: claim.sent))
+            }
             var lines: [String] = []
             var end = claim.sent
             var start = data.startIndex
             while lines.count < Self.linesPerBatch, let newline = data[start...].firstIndex(of: 0x0A) {
                 let length = Int64(newline - start)
                 if !lines.isEmpty && end - claim.sent + length > Int64(Self.bytesPerBatch) { break }
-                lines.append(String(decoding: data[start..<newline], as: UTF8.self))
+                let slice = data[start..<newline]
                 end += length + 1
                 start = data.index(after: newline)
+                if Self.isValidJsonObject(slice) {
+                    lines.append(String(decoding: slice, as: UTF8.self))
+                }
             }
-            return JobLogBatch(leaseId: claim.leaseId, lines: lines, endsAt: end)
-        } catch { return nil }
+            return .batch(JobLogBatch(leaseId: claim.leaseId, lines: lines, endsAt: end))
+        } catch { return .readError }
+    }
+
+    private static func isValidJsonObject(_ data: Data) -> Bool {
+        guard !data.isEmpty,
+              let parsed = try? JSONSerialization.jsonObject(with: data, options: []),
+              parsed is [String: Any] else { return false }
+        return true
+    }
+
+    static func truncateKeepingEnds(_ text: String, maxLength: Int) -> String {
+        guard text.count > maxLength else { return text }
+        let head = maxLength / 3
+        let tail = maxLength - head
+        let omitted = max(0, text.count - head - tail)
+        return "\(text.prefix(head))\n… \(omitted) characters in the middle left out …\n\(text.suffix(tail))"
     }
 
     private func modified(_ path: URL) -> Date? {
@@ -318,7 +366,7 @@ struct LogSecretFilter: Sendable {
 
     private static let patterns: [(NSRegularExpression, String)] = [
         (#"(://)[^/\s:@]*:[^/\s@]+@"#, "$1\(replacement)@"),
-        (#"\b(Bearer|Basic)\s+(?!\[removed\])[A-Za-z0-9._~+/=-]{8,}"#, "$1 \(replacement)"),
+        (#"(\bBearer|\bAuthorization\s*[:=]\s*Basic)\s+(?!\[removed\])[A-Za-z0-9._~+/=-]{8,}"#, "$1 \(replacement)"),
         (#"((?<![A-Za-z])(?:x-plex-token|x-api-key|api[_-]?key|access[_-]?token|auth[_-]?token|token|password|passwd|secret|signature|sig)"?\s*[=:]\s*"?)(?!\[removed\])[^\s&"',;}]+"#, "$1\(replacement)"),
         (#"(\bpairing (?:code|PIN)\D{0,12})\d{4,}"#, "$1\(replacement)"),
     ].compactMap { pattern, template in
@@ -341,14 +389,23 @@ struct LogSecretFilter: Sendable {
 final class ToolRunRecord: @unchecked Sendable {
     private static let counter = NSLock()
     nonisolated(unsafe) private static var lastRun: Int64 = 0
+    private static let linesPerEntry = 40
+    private static let longestWait: TimeInterval = 2
+    private static let maxHeldLines = 200
 
     private let writer: JobLogWriter
     private let tool: String
     private let arguments: [String]
     private let values: [String: String]
     private let started = Date()
+    private let gate = NSLock()
     private var commandWritten = false
     private var ended = false
+    private var streamed = false
+    private var partialLine = Data()
+    private var held: [String] = []
+    private var waiting: [String] = []
+    private var lastWrite = Date()
 
     private init(writer: JobLogWriter, tool: String, arguments: [String]) {
         self.writer = writer
@@ -356,7 +413,7 @@ final class ToolRunRecord: @unchecked Sendable {
         self.arguments = arguments
         let number = Self.counter.withLock { Self.lastRun += 1; return Self.lastRun }
         values = ["tool": tool, "run": String(number)]
-        if writer.verbose { writeCommand() }
+        if writer.verbose { writeCommandLocked() }
     }
 
     /// Nil when this command is not part of a job, such as a capability check at launch.
@@ -364,12 +421,40 @@ final class ToolRunRecord: @unchecked Sendable {
         JobLog.current.map { ToolRunRecord(writer: $0, tool: executable.deletingPathExtension().lastPathComponent, arguments: arguments) }
     }
 
+    /// Streams stderr output line by line so Verbose logs appear live while a command runs,
+    /// switching immediately when the server changes the log level mid-encode.
+    func appendOutput(_ data: Data) {
+        gate.lock(); defer { gate.unlock() }
+        guard !ended, !data.isEmpty else { return }
+        partialLine.append(data)
+        while let breakIndex = partialLine.firstIndex(where: { $0 == 0x0A || $0 == 0x0D }) {
+            let line = String(decoding: partialLine[..<breakIndex], as: UTF8.self)
+            partialLine.removeSubrange(...breakIndex)
+            recordLineLocked(line)
+        }
+        // Prevent unbounded buffering if a tool writes megabytes without a newline.
+        if partialLine.count > JobLogSpool.maximumTextLength {
+            let line = String(decoding: partialLine, as: UTF8.self)
+            partialLine.removeAll(keepingCapacity: true)
+            recordLineLocked(line)
+        }
+    }
+
     func completed(_ exitCode: Int32, output: String?) {
+        gate.lock(); defer { gate.unlock() }
         guard !ended else { return }
         ended = true
-        if !writer.verbose && exitCode == 0 && !commandWritten { return }
-        writeCommand()
-        if let output = output?.trimmingCharacters(in: .whitespacesAndNewlines), !output.isEmpty {
+        if !partialLine.isEmpty {
+            let tail = String(decoding: partialLine, as: UTF8.self)
+            partialLine.removeAll()
+            recordLineLocked(tail)
+        }
+        let isVerbose = writer.verbose
+        if !isVerbose && exitCode == 0 && !commandWritten { return }
+        writeCommandLocked()
+        flushHeldLocked()
+        flushWaitingLocked()
+        if !streamed, let output = output?.trimmingCharacters(in: .whitespacesAndNewlines), !output.isEmpty {
             writer.write(.info, .output, "tool.output", output, values)
         }
         writer.write(.info, .command, "tool.finished", exitCode == 0
@@ -377,15 +462,56 @@ final class ToolRunRecord: @unchecked Sendable {
     }
 
     func stopped() {
+        gate.lock(); defer { gate.unlock() }
         guard !ended else { return }
         ended = true
+        flushWaitingLocked()
         if commandWritten { writer.write(.info, .command, "tool.stopped", "\(tool) was stopped after \(seconds())", values) }
     }
 
-    private func writeCommand() {
+    private func recordLineLocked(_ raw: String) {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !Self.isProgressLine(trimmed) else { return }
+        streamed = true
+        if !writer.verbose {
+            flushWaitingLocked()
+            held.append(raw)
+            if held.count > Self.maxHeldLines { held.removeFirst(held.count - Self.maxHeldLines) }
+            return
+        }
+        flushHeldLocked()
+        waiting.append(raw)
+        if waiting.count >= Self.linesPerEntry || Date().timeIntervalSince(lastWrite) >= Self.longestWait {
+            flushWaitingLocked()
+        }
+    }
+
+    private func flushHeldLocked() {
+        guard !held.isEmpty else { return }
+        let chunk = held.joined(separator: "\n")
+        held.removeAll(keepingCapacity: true)
+        writeCommandLocked()
+        writer.write(.info, .output, "tool.output", chunk, values)
+    }
+
+    private func flushWaitingLocked() {
+        lastWrite = Date()
+        guard !waiting.isEmpty else { return }
+        let chunk = waiting.joined(separator: "\n")
+        waiting.removeAll(keepingCapacity: true)
+        writeCommandLocked()
+        writer.write(.info, .output, "tool.output", chunk, values)
+    }
+
+    private func writeCommandLocked() {
         guard !commandWritten else { return }
         commandWritten = true
         writer.write(.info, .command, "tool.started", ([tool] + arguments.map(Self.quoted)).joined(separator: " "), values)
+    }
+
+    private static func isProgressLine(_ line: String) -> Bool {
+        (line.contains("frame=") && line.contains("fps="))
+            || (line.contains("size=") && line.contains("time=") && line.contains("speed="))
     }
 
     private func seconds() -> String { String(format: "%.1f s", Date().timeIntervalSince(started)) }

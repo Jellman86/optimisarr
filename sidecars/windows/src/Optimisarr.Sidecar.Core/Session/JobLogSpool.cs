@@ -78,14 +78,15 @@ public sealed class JobLogSpool(string? directory = null, TimeProvider? clock = 
             var isDetail = kind is JobLogKind.Command or JobLogKind.Output;
             if (isDetail && claim.DetailStopped) return;
             if (text.Length > MaximumTextLength)
-                text = text[..MaximumTextLength] + $"\n… {text.Length - MaximumTextLength} more characters left out";
-            if (isDetail && claim.Written + text.Length > MaximumBytes - ReservedForSteps)
+                text = TruncateKeepingEnds(text, MaximumTextLength);
+            var textBytes = Encoding.UTF8.GetByteCount(text);
+            if (isDetail && claim.Written + textBytes > MaximumBytes - ReservedForSteps)
             {
                 claim.DetailStopped = true;
                 (level, kind, code, text, values) = (JobLogLevel.Info, JobLogKind.Step, "worker.detailStopped",
                     "This worker's part of the log is nearly full. Commands and tool output are left out from here.", null);
             }
-            else if (claim.Written + text.Length > MaximumBytes)
+            else if (claim.Written + textBytes > MaximumBytes)
             {
                 claim.Full = true;
                 (level, kind, code, text, values) = (JobLogLevel.Info, JobLogKind.Step, "worker.logFull",
@@ -96,17 +97,31 @@ public sealed class JobLogSpool(string? directory = null, TimeProvider? clock = 
             {
                 sequence = claim.Sequence + 1, time = _clock.GetUtcNow(), level = level.ToString(), kind = kind.ToString(), code, text, values
             }, Json);
+            var before = claim.Written;
             try
             {
                 Directory.CreateDirectory(directory!);
-                var options = new FileStreamOptions { Mode = FileMode.Append, Access = FileAccess.Write, Share = FileShare.Read };
+                var options = new FileStreamOptions
+                {
+                    Mode = FileMode.Append,
+                    Access = FileAccess.Write,
+                    Share = FileShare.Read,
+                    BufferSize = 1
+                };
                 if (!OperatingSystem.IsWindows()) options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
                 using var file = new FileStream(claim.Path, options);
+                before = file.Length;
                 file.Write([.. line, (byte)'\n']);
+                file.Flush();
                 claim.Sequence++;
-                claim.Written += line.Length + 1;
+                claim.Written = before + line.Length + 1;
             }
-            catch (Exception error) when (IsFileError(error)) { }
+            catch (Exception error) when (IsFileError(error))
+            {
+                // Cut back any partial line written before the error (e.g. ENOSPC) so the next write
+                // never joins onto a half-written JSON object.
+                TryTruncate(claim.Path, before);
+            }
         }
     }
 
@@ -129,7 +144,14 @@ public sealed class JobLogSpool(string? directory = null, TimeProvider? clock = 
             Load();
             foreach (var claim in _claims.Values.Where(claim => leaseId is null || claim.LeaseId == leaseId).ToList())
             {
-                if (claim.Sent < claim.Written && Read(claim) is { Lines.Count: > 0 } batch) return batch;
+                if (claim.Sent < claim.Written)
+                {
+                    var result = Read(claim);
+                    if (result.ReadError) continue;
+                    if (result.Batch is { Lines.Count: > 0 } batch) return batch;
+                    // Advance past any skipped corrupt lines so we do not re-scan them.
+                    if (result.Batch is { } empty) claim.Sent = Math.Max(claim.Sent, empty.EndsAt);
+                }
                 // Nothing left that can be read, such as a last line cut short by a power cut.
                 if (!claim.Open) Remove(claim);
             }
@@ -193,7 +215,9 @@ public sealed class JobLogSpool(string? directory = null, TimeProvider? clock = 
         catch (Exception error) when (IsFileError(error)) { }
     }
 
-    private static JobLogBatch? Read(Claim claim)
+    private readonly record struct ReadOutcome(JobLogBatch? Batch, bool ReadError);
+
+    private static ReadOutcome Read(Claim claim)
     {
         try
         {
@@ -207,13 +231,52 @@ public sealed class JobLogSpool(string? directory = null, TimeProvider? clock = 
             {
                 if (value != '\n') { line.Add((byte)value); continue; }
                 if (lines.Count > 0 && end - claim.Sent + line.Count > BytesPerBatch) break;
-                lines.Add(Encoding.UTF8.GetString([.. line]));
+                var raw = Encoding.UTF8.GetString([.. line]);
                 end += line.Count + 1;
                 line.Clear();
+                if (IsValidJsonObject(raw)) lines.Add(raw);
             }
-            return new JobLogBatch(claim.LeaseId, lines, end);
+            return new ReadOutcome(new JobLogBatch(claim.LeaseId, lines, end), false);
         }
-        catch (Exception error) when (IsFileError(error)) { return null; }
+        catch (FileNotFoundException)
+        {
+            return new ReadOutcome(new JobLogBatch(claim.LeaseId, [], claim.Written), false);
+        }
+        catch (Exception error) when (IsFileError(error)) { return new ReadOutcome(null, true); }
+    }
+
+    private static bool IsValidJsonObject(string raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return false;
+        try
+        {
+            using var doc = JsonDocument.Parse(raw);
+            return doc.RootElement.ValueKind == JsonValueKind.Object;
+        }
+        catch (JsonException) { return false; }
+    }
+
+    private static void TryTruncate(string path, long length)
+    {
+        try
+        {
+            if (!File.Exists(path)) return;
+            using var file = new FileStream(path, FileMode.Open, FileAccess.Write, FileShare.ReadWrite);
+            if (file.Length > length) file.SetLength(length);
+        }
+        catch (Exception error) when (IsFileError(error)) { }
+    }
+
+    internal static string TruncateKeepingEnds(string text, int maxLength)
+    {
+        if (text.Length <= maxLength) return text;
+        var head = maxLength / 3;
+        var tail = maxLength - head;
+        if (head > 0 && char.IsHighSurrogate(text[head - 1])) head--;
+        var tailStart = text.Length - tail;
+        if (tailStart < text.Length && char.IsLowSurrogate(text[tailStart])) tailStart++;
+        var omitted = Math.Max(0, tailStart - head);
+        return $"{text[..head]}\n… {omitted} characters in the middle left out …\n{text[tailStart..]}";
     }
 
     private static bool IsFileError(Exception error) => error is IOException or UnauthorizedAccessException or NotSupportedException;

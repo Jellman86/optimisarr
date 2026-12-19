@@ -276,4 +276,89 @@ public sealed class JobLogStoreTests
 
         Assert.Equal("precious", await File.ReadAllTextAsync(target));
     }
+
+    [Fact]
+    public async Task Long_output_truncation_keeps_both_the_start_and_the_end()
+    {
+        var input = "HEADER_START " + new string('a', JobLogStore.MaximumTextLength + 5_000) + " FINAL_FFMPEG_ERROR";
+        var bounded = JobLogStore.Bounded(new(DateTimeOffset.UtcNow, 1, "Server", JobLogLevel.Info, JobLogKind.Output, "tool.output", input));
+
+        Assert.Contains("HEADER_START", bounded.Text);
+        Assert.Contains("FINAL_FFMPEG_ERROR", bounded.Text);
+        Assert.Contains("characters in the middle left out", bounded.Text);
+    }
+
+    [Fact]
+    public async Task Lines_written_during_fallback_are_preserved_when_the_chosen_folder_returns()
+    {
+        var chosen = Path.Combine(Path.GetTempPath(), "optimisarr-log-fallback-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            await using var host = await LogTestHost.CreateAsync(new(null, chosen, null, null));
+            var enqueued = DateTimeOffset.UtcNow;
+            var jobId = await host.AddJobAsync(JobStatus.Completed, enqueued);
+            host.Store.Begin(jobId, enqueued, isNew: true);
+            host.Say(jobId, "before outage");
+            await host.ReadAsync(jobId, chosen);
+
+            // Simulate the chosen folder becoming unusable mid-run.
+            var backup = chosen + "-backup";
+            Directory.Move(chosen, backup);
+            await File.WriteAllTextAsync(chosen, "not a directory");
+
+            host.Say(jobId, "fallback 1");
+            host.Say(jobId, "fallback 2");
+            host.Say(jobId, "fallback 3");
+            await host.Store.FlushAsync(TimeSpan.FromSeconds(10));
+            Assert.True(host.Store.Status().UsingFallback);
+            Assert.False(host.Store.Status().Unavailable);
+
+            // Restore the chosen folder and run recovery housekeeping.
+            File.Delete(chosen);
+            Directory.Move(backup, chosen);
+            await host.Housekeeping.RunAsync(default);
+
+            Assert.False(host.Store.Status().UsingFallback);
+            var texts = (await host.ReadAsync(jobId, chosen)).Select(entry => entry.Text).ToList();
+            Assert.Equal(["before outage", "fallback 1", "fallback 2", "fallback 3"], texts);
+            Assert.False(File.Exists(LogFiles.JobFile(host.DefaultFolder, jobId)));
+        }
+        finally
+        {
+            if (Directory.Exists(chosen)) Directory.Delete(chosen, true);
+            else if (File.Exists(chosen)) File.Delete(chosen);
+            if (Directory.Exists(chosen + "-backup")) Directory.Delete(chosen + "-backup", true);
+        }
+    }
+
+    [Fact]
+    public async Task A_file_write_failure_falls_back_without_stopping_the_writer_and_recovers()
+    {
+        var chosen = Path.Combine(Path.GetTempPath(), "optimisarr-log-fail-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            await using var host = await LogTestHost.CreateAsync(new(null, chosen, null, null));
+            host.Say(7, "initial");
+            await host.ReadAsync(7, chosen);
+
+            // Replace the jobs directory with a file so writing fails synchronously inside the writer loop.
+            Directory.Delete(chosen, true);
+            await File.WriteAllTextAsync(chosen, "blocked");
+
+            host.Say(7, "during failure");
+            Assert.True(await host.Store.FlushAsync(TimeSpan.FromSeconds(10)));
+            Assert.True(host.Store.Status().UsingFallback);
+            Assert.Contains(await host.ReadAsync(7, host.DefaultFolder), entry => entry.Text == "during failure");
+
+            File.Delete(chosen);
+            await host.Store.RecheckFolderAsync(default);
+            host.Say(8, "after recovery");
+            Assert.Contains(await host.ReadAsync(8, chosen), entry => entry.Text == "after recovery");
+        }
+        finally
+        {
+            if (Directory.Exists(chosen)) Directory.Delete(chosen, true);
+            else if (File.Exists(chosen)) File.Delete(chosen);
+        }
+    }
 }

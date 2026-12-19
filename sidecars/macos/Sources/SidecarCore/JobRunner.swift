@@ -191,6 +191,8 @@ public struct ProcessTranscodeRunner: TranscodeRunner {
         running.stdout.sealFromOtherChildren()
         running.stderr.sealFromOtherChildren()
 
+        let record = ToolRunRecord.begin(executable, arguments)
+
         // Read as it arrives rather than to end-of-file, so neither pipe can decide when the job
         // is over.
         running.stdout.fileHandleForReading.readabilityHandler = { handle in
@@ -210,6 +212,7 @@ public struct ProcessTranscodeRunner: TranscodeRunner {
                 return
             }
             running.keep(data)
+            record?.appendOutput(data)
         }
 
         // Set before the process starts: a command that fails immediately can be gone before
@@ -223,7 +226,6 @@ public struct ProcessTranscodeRunner: TranscodeRunner {
             }
         }
 
-        let record = ToolRunRecord.begin(executable, arguments)
         do {
             try running.process.run()
         } catch {

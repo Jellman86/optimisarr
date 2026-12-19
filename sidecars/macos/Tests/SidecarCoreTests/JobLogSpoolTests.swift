@@ -213,6 +213,60 @@ struct JobLogSpoolTests {
         #expect(files().isEmpty)
     }
 
+    @Test("a corrupt line is skipped without losing valid lines in the same batch")
+    func corruptLineSkipped() async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        let lease = UUID().uuidString.lowercased()
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try Data("{\"sequence\":1,\"text\":\"first\"}\n{\"sequence\":2,\"broken\n{\"sequence\":3,\"text\":\"last\"}\n".utf8)
+            .write(to: folder.appendingPathComponent("\(lease).jsonl"))
+        let server = LogServer()
+        await send(client(server))
+
+        #expect(server.lines(lease).map { $0["text"] as? String } == ["first", "last"])
+        #expect(files().isEmpty)
+    }
+
+    @Test("long output keeps both start and end, and Basic Instinct is not altered")
+    func truncationAndBasicInstinct() {
+        let input = "BANNER_START " + String(repeating: "x", count: 25_000) + " TAIL_ERROR_REASON"
+        let truncated = JobLogSpool.truncateKeepingEnds(input, maxLength: 16 * 1024)
+        #expect(truncated.contains("BANNER_START"))
+        #expect(truncated.contains("TAIL_ERROR_REASON"))
+
+        let filter = LogSecretFilter(known: [])
+        #expect(filter.clean("Queued Basic Instinct (1992).mkv") == "Queued Basic Instinct (1992).mkv")
+        let auth = filter.clean("Authorization: Basic dXNlcjpwYXNz")
+        #expect(!auth.contains("dXNlcjpwYXNz"))
+        #expect(auth.contains(LogSecretFilter.replacement))
+    }
+
+    @Test("verbose tool output streams live before the command finishes")
+    func liveVerboseStreaming() async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        let server = LogServer()
+        let client = client(server, level: "Verbose")
+        let lease = UUID().uuidString
+        let writer = client.log.open(leaseId: lease, credential: pairing.credential)
+        await JobLog.recording(to: writer) {
+            let record = ToolRunRecord.begin(URL(fileURLWithPath: "/usr/bin/ffmpeg"), ["-i", "in.mkv"])
+            // Emit 45 non-progress lines + 1 progress line without calling completed() yet.
+            let lines = (1...45).map { "line-\($0)" }.joined(separator: "\n") + "\nframe= 12 fps= 30.0 size= 100kB time=00:00:01.00 speed=2.0x\n"
+            record?.appendOutput(Data(lines.utf8))
+            await send(client)
+            let midRun = server.lines(lease).compactMap { $0["text"] as? String }
+            #expect(midRun.contains { $0.contains("line-1") && $0.contains("line-40") })
+            #expect(!midRun.contains { $0.contains("frame= 12") })
+            record?.completed(0, output: nil)
+        }
+        writer.close()
+        await send(client)
+
+        let all = server.lines(lease).compactMap { $0["text"] as? String }
+        #expect(all.contains { $0.contains("line-45") })
+        #expect(all.contains { $0.hasPrefix("ffmpeg finished in ") })
+    }
+
     @Test("what an earlier run left is dropped after a day, and other files are left alone")
     func leftovers() async throws {
         defer { try? FileManager.default.removeItem(at: root) }

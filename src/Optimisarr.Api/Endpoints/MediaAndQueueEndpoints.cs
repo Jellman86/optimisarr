@@ -530,7 +530,13 @@ internal static class MediaAndQueueEndpoints
                 return Results.NotFound();
             }
 
-            context.Response.Headers.CacheControl = "private, max-age=86400";
+            var etag = $"\"{Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(frame.Value.Bytes).AsSpan(0, 8))}\"";
+            context.Response.Headers.ETag = etag;
+            context.Response.Headers.CacheControl = "private, no-cache";
+            if (string.Equals(context.Request.Headers.IfNoneMatch.ToString(), etag, StringComparison.Ordinal))
+            {
+                return Results.StatusCode(StatusCodes.Status304NotModified);
+            }
             return Results.File(frame.Value.Bytes, frame.Value.ContentType);
         })
         .WithName("MediaFrame");

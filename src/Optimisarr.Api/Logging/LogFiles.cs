@@ -10,6 +10,8 @@ namespace Optimisarr.Api.Logging;
 /// </summary>
 public static partial class LogFiles
 {
+    private static readonly byte[] WriteProbeBytes = new byte[4096];
+
     public static string JobDirectory(string folder) => Path.Combine(folder, "jobs");
 
     public static string ServerDirectory(string folder) => Path.Combine(folder, "server");
@@ -36,17 +38,40 @@ public static partial class LogFiles
     {
         try
         {
+            var root = new DirectoryInfo(folder);
+            if (root.Exists && IsLink(root)) return false;
             foreach (var directory in new[] { JobDirectory(folder), ServerDirectory(folder) })
             {
                 Directory.CreateDirectory(directory);
                 if (IsLink(new DirectoryInfo(directory))) return false;
                 using var probe = new FileStream(Path.Combine(directory, $".write-test-{Guid.NewGuid():N}"), FileMode.CreateNew,
                     FileAccess.Write, FileShare.None, 1, FileOptions.DeleteOnClose);
-                probe.WriteByte(0);
+                // Write one full filesystem block (4 KB) so an inline-inode filesystem with zero
+                // free data blocks does not pass the write test and mask ENOSPC.
+                probe.Write(WriteProbeBytes);
+                probe.Flush();
             }
             return true;
         }
         catch (Exception ex) when (IsFileError(ex)) { return false; }
+    }
+
+    /// <summary>Removes incomplete <c>.part</c> files left behind by an interrupted move or merge.</summary>
+    public static void CleanPartFiles(string folder)
+    {
+        foreach (var directory in new[] { JobDirectory(folder), ServerDirectory(folder) })
+        {
+            try
+            {
+                var info = new DirectoryInfo(directory);
+                if (!info.Exists || IsLink(info)) continue;
+                foreach (var part in info.EnumerateFiles("*.jsonl.part"))
+                {
+                    if (!IsLink(part)) TryDelete(part.FullName);
+                }
+            }
+            catch (Exception ex) when (IsFileError(ex)) { }
+        }
     }
 
     public static bool IsFileError(Exception ex) =>

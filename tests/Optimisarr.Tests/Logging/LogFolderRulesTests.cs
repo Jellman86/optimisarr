@@ -37,4 +37,23 @@ public sealed class LogFolderRulesTests
     [InlineData("/scratch")]
     public void It_cannot_overlap_the_work_or_quarantine_folder(string path) =>
         Assert.Equal(LogFolderProblem.OverlapsWorkOrQuarantine, Check(path));
+
+    [Fact]
+    public void A_symlink_pointing_into_a_library_is_rejected()
+    {
+        var root = Directory.CreateTempSubdirectory("optimisarr-log-link-").FullName;
+        try
+        {
+            var library = Path.Combine(root, "films");
+            Directory.CreateDirectory(Path.Combine(library, "nested"));
+            var link = Path.Combine(root, "logs-link");
+            File.CreateSymbolicLink(link, library);
+
+            Assert.Equal(LogFolderProblem.OverlapsLibrary,
+                LogFolderRules.Check(link, [library], Path.Combine(root, "work"), Path.Combine(root, "trash")));
+            Assert.Equal(LogFolderProblem.OverlapsLibrary,
+                LogFolderRules.Check(Path.Combine(link, "nested", "logs"), [library], Path.Combine(root, "work"), Path.Combine(root, "trash")));
+        }
+        finally { Directory.Delete(root, recursive: true); }
+    }
 }

@@ -71,6 +71,15 @@
   async function load(wanted: LogQuery, current: number) {
     loading = true
     error = null
+    // When Hide file names is enabled, clear already-rendered text immediately so a failed reload
+    // never leaves unhidden file names visible while the switch appears checked.
+    if (wanted.hideNames) {
+      entries = []
+      earlierText = null
+      start = null
+      end = null
+      hasEarlier = false
+    }
     try {
       const page = await api.logEntries(source, { ...wanted, limit: PAGE })
       if (current !== reading) return

@@ -57,6 +57,10 @@ public sealed class JobLogStore(LoggingSettings settings, LogPaths paths, LogSec
 
     private readonly Channel<Item> _queue = Channel.CreateBounded<Item>(new BoundedChannelOptions(QueueCapacity) { SingleReader = true });
     private readonly ConcurrentDictionary<int, int> _dropped = new();
+    // Remembered outside _jobs so a fallback or folder recheck never forgets which job owns a file,
+    // and a full queue can never make a new job append to an older job's log after a DB restore.
+    private readonly ConcurrentDictionary<int, DateTimeOffset> _knownEnqueuedAt = new();
+    private readonly ConcurrentDictionary<int, DateTimeOffset> _pendingResets = new();
     private readonly Dictionary<int, JobState> _jobs = [];
     // Held for every change to a log file, so the writer, the tidy-up and a move never overlap.
     private readonly SemaphoreSlim _files = new(1, 1);
@@ -103,6 +107,7 @@ public sealed class JobLogStore(LoggingSettings settings, LogPaths paths, LogSec
     /// </summary>
     public async Task<bool> AppendFromWorkerAsync(int jobId, DateTimeOffset enqueuedAt, IReadOnlyList<JobLogEntry> entries, TimeSpan timeout)
     {
+        RememberEnqueuedAt(jobId, enqueuedAt);
         var item = new WorkerLines(jobId, enqueuedAt, entries.Select(Bounded).ToList(), new(TaskCreationOptions.RunContinuationsAsynchronously));
         using var deadline = new CancellationTokenSource(timeout);
         try
@@ -120,7 +125,12 @@ public sealed class JobLogStore(LoggingSettings settings, LogPaths paths, LogSec
     /// Ties the job's file to this job. A new job never continues an existing file: after a restored
     /// backup, that file describes another job that once had the same number.
     /// </summary>
-    public void Begin(int jobId, DateTimeOffset enqueuedAt, bool isNew) => _queue.Writer.TryWrite(new Identify(jobId, enqueuedAt, isNew));
+    public void Begin(int jobId, DateTimeOffset enqueuedAt, bool isNew)
+    {
+        RememberEnqueuedAt(jobId, enqueuedAt);
+        if (isNew) _pendingResets[jobId] = enqueuedAt;
+        _queue.Writer.TryWrite(new Identify(jobId, enqueuedAt, isNew));
+    }
 
     /// <summary>Removes a deleted job's log, after anything already queued for it. The hourly tidy-up catches any it misses.</summary>
     public void Forget(int jobId) => _queue.Writer.TryWrite(new Remove(jobId));
@@ -245,34 +255,45 @@ public sealed class JobLogStore(LoggingSettings settings, LogPaths paths, LogSec
 
     private async Task WriteQueueAsync()
     {
-        while (await _queue.Reader.WaitToReadAsync())
+        try
         {
-            var flushed = new List<TaskCompletionSource>();
-            var received = new List<(WorkerLines Batch, bool Stored)>();
-            await _files.WaitAsync();
-            try
+            while (await _queue.Reader.WaitToReadAsync())
             {
-                using var output = new OpenLog();
-                for (var count = 0; count < 512 && _queue.Reader.TryRead(out var item); count++)
+                var flushed = new List<TaskCompletionSource>();
+                var received = new List<(WorkerLines Batch, bool Stored)>();
+                await _files.WaitAsync();
+                try
                 {
-                    // One bad line, or a disk that fails in a new way, must not end the writer.
-                    try
+                    using var output = new OpenLog();
+                    for (var count = 0; count < 512 && _queue.Reader.TryRead(out var item); count++)
                     {
-                        if (item is Flush flush) flushed.Add(flush.Done);
-                        else Write(item, output);
-                        if (item is WorkerLines batch) received.Add((batch, !_unavailable));
-                    }
-                    catch (Exception ex)
-                    {
-                        output.Close();
-                        if (item is WorkerLines batch) received.Add((batch, false));
-                        logger.LogWarning("A log line could not be written: {Reason}", ex.Message);
+                        // One bad line, or a disk that fails in a new way, must not end the writer.
+                        try
+                        {
+                            if (item is Flush flush) flushed.Add(flush.Done);
+                            else Write(item, output);
+                            if (item is WorkerLines batch) received.Add((batch, !_unavailable));
+                        }
+                        catch (Exception ex)
+                        {
+                            output.Close();
+                            if (item is WorkerLines batch) received.Add((batch, false));
+                            logger.LogWarning("A log line could not be written: {Reason}", ex.Message);
+                        }
                     }
                 }
+                catch (Exception ex)
+                {
+                    logger.LogWarning("Writing a batch of log lines failed: {Reason}", ex.Message);
+                }
+                finally { _files.Release(); }
+                foreach (var done in flushed) done.TrySetResult();
+                foreach (var (batch, stored) in received) batch.Stored.TrySetResult(stored);
             }
-            finally { _files.Release(); }
-            foreach (var done in flushed) done.TrySetResult();
-            foreach (var (batch, stored) in received) batch.Stored.TrySetResult(stored);
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "The background log writer stopped unexpectedly");
         }
     }
 
@@ -290,8 +311,9 @@ public sealed class JobLogStore(LoggingSettings settings, LogPaths paths, LogSec
             state.EnqueuedAt = identify.EnqueuedAt;
             if (identify.IsNew)
             {
+                _pendingResets.TryRemove(identify.JobId, out _);
                 output.Close();
-                RemoveFiles(identify.JobId);
+                RemoveFiles(identify.JobId, keepKnownIdentity: true);
                 _jobs[identify.JobId] = new JobState { EnqueuedAt = identify.EnqueuedAt, Loaded = true, Folder = Folder };
             }
             return;
@@ -309,20 +331,28 @@ public sealed class JobLogStore(LoggingSettings settings, LogPaths paths, LogSec
             if (JobOf(item) is { } jobId && State(jobId) is { Folder: { } started } state && started != Folder)
             {
                 // The folder this job began in has gone. The rest of its log goes to the current one.
-                _jobs[jobId] = new JobState { Attempt = state.Attempt, EnqueuedAt = state.EnqueuedAt, Folder = Folder };
-                WriteToFolder(item, output);
-                return;
+                _jobs[jobId] = new JobState { Attempt = state.Attempt, EnqueuedAt = state.EnqueuedAt ?? KnownEnqueuedAt(jobId), Folder = Folder };
+                try { WriteToFolder(item, output); return; }
+                catch (Exception movedEx) when (LogFiles.IsFileError(movedEx)) { output.Close(); ex = movedEx; }
             }
-            // One line can be the problem; a folder that fails a fresh test is the problem for them all.
-            if (LogFiles.CanWrite(Folder)) throw;
+            // One line can be the problem; a disk-full error or a folder that fails a fresh write test
+            // means this folder cannot be trusted right now.
+            if (!IsDiskFull(ex) && LogFiles.CanWrite(Folder)) throw;
             _jobs.Clear();
             _serverFile = null;
-            if (!_usingFallback && LogFiles.CanWrite(paths.DefaultFolder) && Configured != paths.DefaultFolder)
+            if (!_usingFallback && Configured != paths.DefaultFolder && LogFiles.CanWrite(paths.DefaultFolder))
             {
                 _usingFallback = true;
                 WarnAboutFolder();
-                WriteToFolder(item, output);
-                return;
+                try
+                {
+                    WriteToFolder(item, output);
+                    return;
+                }
+                catch (Exception fallbackEx) when (LogFiles.IsFileError(fallbackEx))
+                {
+                    output.Close();
+                }
             }
             _usingFallback = true;
             _unavailable = true;
@@ -331,11 +361,16 @@ public sealed class JobLogStore(LoggingSettings settings, LogPaths paths, LogSec
         }
     }
 
-    private void RemoveFiles(int jobId)
+    private void RemoveFiles(int jobId, bool keepKnownIdentity = false)
     {
         foreach (var folder in AllFolders()) LogFiles.TryDelete(LogFiles.JobFile(folder, jobId));
         _jobs.Remove(jobId);
         _dropped.TryRemove(jobId, out _);
+        if (!keepKnownIdentity)
+        {
+            _knownEnqueuedAt.TryRemove(jobId, out _);
+            _pendingResets.TryRemove(jobId, out _);
+        }
     }
 
     private void WriteToFolder(Item item, OpenLog output)
@@ -353,6 +388,12 @@ public sealed class JobLogStore(LoggingSettings settings, LogPaths paths, LogSec
 
     private void WriteJobLine(int jobId, JobLogEntry entry, OpenLog output)
     {
+        if (_pendingResets.TryRemove(jobId, out var resetAt))
+        {
+            output.Close();
+            RemoveFiles(jobId, keepKnownIdentity: true);
+            _jobs[jobId] = new JobState { EnqueuedAt = resetAt, Loaded = true, Folder = Folder };
+        }
         var state = State(jobId);
         state.Folder ??= AllFolders().FirstOrDefault(folder => Continues(LogFiles.JobFile(folder, jobId), jobId, state.EnqueuedAt)) ?? Folder;
         var path = LogFiles.JobFile(state.Folder, jobId);
@@ -417,6 +458,12 @@ public sealed class JobLogStore(LoggingSettings settings, LogPaths paths, LogSec
             LogFiles.TryDelete(path);
             return;
         }
+        if (state.EnqueuedAt is null && ReadHeader(path) is { EnqueuedAtMilliseconds: { } enqueuedMs })
+        {
+            var enqueuedAt = DateTimeOffset.FromUnixTimeMilliseconds(enqueuedMs);
+            state.EnqueuedAt = enqueuedAt;
+            RememberEnqueuedAt(jobId, enqueuedAt);
+        }
 
         foreach (var line in File.ReadLines(path))
         {
@@ -432,8 +479,11 @@ public sealed class JobLogStore(LoggingSettings settings, LogPaths paths, LogSec
         }
 
         using var stream = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite | FileShare.Delete);
-        stream.Seek(-1, SeekOrigin.End);
-        if (stream.ReadByte() != '\n') stream.WriteByte((byte)'\n');
+        if (stream.Length > 0)
+        {
+            stream.Seek(-1, SeekOrigin.End);
+            if (stream.ReadByte() != '\n') stream.WriteByte((byte)'\n');
+        }
     }
 
     private void WriteServerLine(JobLogEntry entry, OpenLog output)
@@ -476,21 +526,75 @@ public sealed class JobLogStore(LoggingSettings settings, LogPaths paths, LogSec
     private JobLogEntry Notice(int attempt, string code, string text) =>
         new(clock.GetUtcNow(), attempt, JobLogEntry.ServerSource, JobLogLevel.Info, JobLogKind.Step, code, text);
 
-    private JobState State(int jobId)
+    private void RememberEnqueuedAt(int jobId, DateTimeOffset enqueuedAt)
     {
-        if (_jobs.TryGetValue(jobId, out var state)) return state;
-        // Finished jobs are read back from their file if they are ever written to again.
-        if (_jobs.Count > 2000) _jobs.Clear();
-        return _jobs[jobId] = new JobState();
+        if (_knownEnqueuedAt.Count > 10_000 && !_knownEnqueuedAt.ContainsKey(jobId)) _knownEnqueuedAt.Clear();
+        _knownEnqueuedAt[jobId] = enqueuedAt;
     }
 
-    private static JobLogEntry Bounded(JobLogEntry entry) => entry.Text.Length <= MaximumTextLength ? entry
-        : entry with { Text = entry.Text[..MaximumTextLength] + $"\n… {entry.Text.Length - MaximumTextLength} more characters left out" };
+    private DateTimeOffset? KnownEnqueuedAt(int jobId) =>
+        _knownEnqueuedAt.TryGetValue(jobId, out var enqueuedAt) ? enqueuedAt : null;
+
+    private JobState State(int jobId)
+    {
+        if (_jobs.TryGetValue(jobId, out var state))
+        {
+            state.EnqueuedAt ??= KnownEnqueuedAt(jobId);
+            return state;
+        }
+        // Finished jobs are read back from their file if they are ever written to again.
+        if (_jobs.Count > 2000) _jobs.Clear();
+        return _jobs[jobId] = new JobState { EnqueuedAt = KnownEnqueuedAt(jobId) };
+    }
+
+    internal static JobLogEntry Bounded(JobLogEntry entry) => entry.Text.Length <= MaximumTextLength ? entry
+        : entry with { Text = TruncateKeepingEnds(entry.Text, MaximumTextLength) };
+
+    /// <summary>
+    /// Keeps both the start (command banner and stream list) and the end (where FFmpeg prints the
+    /// failure reason) when a single tool output block exceeds the per-line limit.
+    /// </summary>
+    internal static string TruncateKeepingEnds(string text, int maxLength)
+    {
+        if (text.Length <= maxLength) return text;
+        var head = maxLength / 3;
+        var tail = maxLength - head;
+        if (head > 0 && char.IsHighSurrogate(text[head - 1])) head--;
+        var tailStart = text.Length - tail;
+        if (tailStart < text.Length && char.IsLowSurrogate(text[tailStart])) tailStart++;
+        var omitted = Math.Max(0, tailStart - head);
+        return $"{text[..head]}\n… {omitted} characters in the middle left out …\n{text[tailStart..]}";
+    }
 
     private static void Put(FileStream stream, string line)
     {
-        // One write per line, so a reader never sees the middle of one unless the disk does.
-        stream.Write(Encoding.UTF8.GetBytes(line + "\n"));
+        var bytes = Encoding.UTF8.GetBytes(line + "\n");
+        var before = stream.Length;
+        try
+        {
+            // One write per line on an unbuffered stream, followed by Flush, so ENOSPC surfaces
+            // here inside the per-item try rather than during Dispose.
+            stream.Write(bytes);
+            stream.Flush();
+        }
+        catch
+        {
+            try { stream.SetLength(before); } catch { }
+            throw;
+        }
+    }
+
+    private static bool IsDiskFull(Exception ex)
+    {
+        if (ex is not IOException) return false;
+        const int Win32DiskFull = unchecked((int)0x80070070);
+        const int Win32HandleDiskFull = unchecked((int)0x80070027);
+        const int PosixNoSpace = 28;
+        var code = ex.HResult;
+        return code is Win32DiskFull or Win32HandleDiskFull or PosixNoSpace
+            || (code & 0xFFFF) is 0x0070 or 0x0027 or PosixNoSpace
+            || ex.Message.Contains("No space left on device", StringComparison.OrdinalIgnoreCase)
+            || ex.Message.Contains("not enough space", StringComparison.OrdinalIgnoreCase);
     }
 
     private static bool Continues(string path, int jobId, DateTimeOffset? enqueuedAt) =>
@@ -498,6 +602,12 @@ public sealed class JobLogStore(LoggingSettings settings, LogPaths paths, LogSec
 
     private static bool Matches(JobLogHeader header, int jobId, DateTimeOffset enqueuedAt) =>
         header.JobId == jobId && (header.EnqueuedAtMilliseconds is null || header.EnqueuedAtMilliseconds == enqueuedAt.ToUnixTimeMilliseconds());
+
+    private static bool HeadersCompatibleForMerge(JobLogHeader first, JobLogHeader second, int jobId) =>
+        first.JobId == jobId && second.JobId == jobId
+        && (first.EnqueuedAtMilliseconds == second.EnqueuedAtMilliseconds
+            || first.EnqueuedAtMilliseconds is null
+            || second.EnqueuedAtMilliseconds is null);
 
     private static JobLogHeader? ReadHeader(string path)
     {
@@ -518,21 +628,42 @@ public sealed class JobLogStore(LoggingSettings settings, LogPaths paths, LogSec
         if (File.Exists(target))
         {
             // Both folders hold part of this log, because one was unavailable for a while.
-            if (ReadHeader(source) is { } old && ReadHeader(target) is { } current && old == current)
-                WriteMerged(source, target);
-            LogFiles.TryDelete(source);
+            var old = ReadHeader(source);
+            var current = ReadHeader(target);
+            if (old is not null && current is not null)
+            {
+                if (HeadersCompatibleForMerge(old, current, jobId))
+                {
+                    var chosenHeader = current.EnqueuedAtMilliseconds is not null ? current : old;
+                    WriteMerged(source, target, chosenHeader);
+                    LogFiles.TryDelete(source);
+                }
+                else if (old.EnqueuedAtMilliseconds is { } oldMs && current.EnqueuedAtMilliseconds is { } currentMs && currentMs > oldMs)
+                {
+                    // Target belongs to a newer job that reused the ID; the older folder's log is obsolete.
+                    LogFiles.TryDelete(source);
+                }
+                // Otherwise leave source intact so nothing is silently discarded.
+            }
         }
         else MoveFile(source, target);
         _jobs.Remove(jobId);
     }
 
-    private static void WriteMerged(string older, string newer)
+    private static void WriteMerged(string older, string newer, JobLogHeader header)
     {
-        var merged = File.ReadLines(older).Concat(File.ReadLines(newer))
-            .Select(line => JobLogFormat.TryParse(line, out var entry) ? entry : null).OfType<JobLogEntry>()
-            .OrderBy(entry => entry.Time);
+        var seenWorkerLines = new HashSet<(string Lease, long Sequence)>();
+        var entries = new List<JobLogEntry>();
+        foreach (var line in File.ReadLines(older).Concat(File.ReadLines(newer)))
+        {
+            if (!JobLogFormat.TryParse(line, out var entry) || entry is null) continue;
+            if (entry is { Lease: { } lease, Sequence: { } seq } && !seenWorkerLines.Add((lease, seq))) continue;
+            entries.Add(entry);
+        }
+        var headerLine = JobLogFormat.Header(header.JobId,
+            header.EnqueuedAtMilliseconds is { } ms ? DateTimeOffset.FromUnixTimeMilliseconds(ms) : null);
         var part = newer + ".part";
-        File.WriteAllLines(part, merged.Select(JobLogFormat.Serialize).Prepend(File.ReadLines(newer).First()));
+        File.WriteAllLines(part, entries.OrderBy(entry => entry.Time).Select(JobLogFormat.Serialize).Prepend(headerLine));
         File.Move(part, newer, overwrite: true);
     }
 
@@ -571,7 +702,8 @@ public sealed class JobLogStore(LoggingSettings settings, LogPaths paths, LogSec
             Close();
             if (LogFiles.IsLink(new FileInfo(path)) || LogFiles.IsLink(new FileInfo(path).Directory!))
                 throw new IOException("The log file is a link, so it is not written to.");
-            _stream = new FileStream(path, FileMode.Append, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete);
+            // bufferSize: 1 disables managed buffering so disk-full errors are thrown on Write rather than Dispose.
+            _stream = new FileStream(path, FileMode.Append, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete, bufferSize: 1);
             _path = path;
             return _stream;
         }
@@ -581,7 +713,9 @@ public sealed class JobLogStore(LoggingSettings settings, LogPaths paths, LogSec
             var stream = _stream;
             _stream = null;
             _path = null;
-            stream?.Dispose();
+            if (stream is null) return;
+            try { stream.Dispose(); }
+            catch (Exception ex) when (LogFiles.IsFileError(ex)) { }
         }
 
         public void Dispose() => Close();

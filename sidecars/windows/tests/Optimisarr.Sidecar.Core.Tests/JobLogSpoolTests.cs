@@ -166,6 +166,30 @@ public sealed class JobLogSpoolTests : IDisposable
     }
 
     [Fact]
+    public async Task A_corrupt_line_is_skipped_without_losing_valid_lines_in_the_same_batch()
+    {
+        var lease = Guid.NewGuid();
+        Directory.CreateDirectory(Folder);
+        File.WriteAllText(Path.Combine(Folder, $"{lease:N}.jsonl"),
+            "{\"sequence\":1,\"text\":\"first\"}\n{\"sequence\":2,\"broken{\"sequence\":3,\"text\":\"corrupt\"}\n{\"sequence\":4,\"text\":\"last\"}\n");
+        await Send(Client());
+
+        Assert.Equal(["first", "last"], _server.Lines(lease).Select(line => line.GetProperty("text").GetString()));
+        Assert.Empty(Directory.GetFiles(Folder));
+    }
+
+    [Fact]
+    public void Long_output_keeps_both_start_and_end()
+    {
+        var input = "BANNER_START " + new string('x', 25_000) + " TAIL_ERROR_REASON";
+        var truncated = JobLogSpool.TruncateKeepingEnds(input, 16 * 1024);
+
+        Assert.Contains("BANNER_START", truncated);
+        Assert.Contains("TAIL_ERROR_REASON", truncated);
+        Assert.Contains("characters in the middle left out", truncated);
+    }
+
+    [Fact]
     public async Task What_an_earlier_run_left_is_dropped_after_a_day_and_other_files_are_left_alone()
     {
         Directory.CreateDirectory(Folder);

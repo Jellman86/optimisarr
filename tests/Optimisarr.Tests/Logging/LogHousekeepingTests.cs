@@ -103,4 +103,46 @@ public sealed class LogHousekeepingTests
         Assert.Equal(["first", "second"], (await host.ReadAsync(id, chosen)).Select(entry => entry.Text));
         Assert.False(File.Exists(LogFiles.JobFile(host.DefaultFolder, id)));
     }
+
+    [Fact]
+    public async Task Changing_the_folder_twice_quickly_moves_logs_from_the_middle_folder()
+    {
+        await using var host = await LogTestHost.CreateAsync();
+        var idA = await host.AddJobAsync(JobStatus.Completed);
+        host.Say(idA, "in A");
+        await host.ReadAsync(idA);
+
+        var folderB = Path.Combine(host.Root, "folder-b");
+        var folderC = Path.Combine(host.Root, "folder-c");
+
+        await host.Settings.SaveAsync(new(null, folderB, null, null), default);
+        await host.Housekeeping.ApplySettingsAsync(default);
+        var idB = await host.AddJobAsync(JobStatus.Completed);
+        host.Say(idB, "in B");
+        await host.ReadAsync(idB, folderB);
+
+        // Switch B -> C while a move from A -> B is starting.
+        var moveTask = host.Housekeeping.RunAsync(default);
+        await host.Settings.SaveAsync(new(null, folderC, null, null), default);
+        await host.Housekeeping.ApplySettingsAsync(default);
+        await moveTask;
+        await host.Housekeeping.RunAsync(default);
+
+        Assert.Equal("in A", Assert.Single(await host.ReadAsync(idA, folderC)).Text);
+        Assert.Equal("in B", Assert.Single(await host.ReadAsync(idB, folderC)).Text);
+        Assert.Empty(LogFiles.JobLogs(folderB));
+    }
+
+    [Fact]
+    public async Task Stale_part_files_are_cleaned_during_housekeeping()
+    {
+        await using var host = await LogTestHost.CreateAsync();
+        var part = Path.Combine(LogFiles.JobDirectory(host.DefaultFolder), "job-42.jsonl.part");
+        Directory.CreateDirectory(Path.GetDirectoryName(part)!);
+        await File.WriteAllTextAsync(part, "partial");
+
+        await host.Housekeeping.RunAsync(default);
+
+        Assert.False(File.Exists(part));
+    }
 }
