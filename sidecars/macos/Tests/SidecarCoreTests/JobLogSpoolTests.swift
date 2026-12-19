@@ -182,21 +182,25 @@ struct JobLogSpoolTests {
     func bounded() async throws {
         defer { try? FileManager.default.removeItem(at: root) }
         let server = LogServer()
-        let client = client(server, level: "Verbose")
+        let limit: Int64 = 40_000
+        let batchBytes = 4_000
+        let client = SidecarClient(transport: server, log: JobLogSpool(directory: folder, maximumBytes: limit, reservedForSteps: 8_000, bytesPerBatch: batchBytes))
+        client.log.serverWants("Verbose")
         let lease = UUID().uuidString
         let writer = client.log.open(leaseId: lease, credential: pairing.credential)
-        let chunk = String(repeating: "x", count: 16 * 1024)
-        for _ in 0..<700 { writer.write(.info, .output, "tool.output", chunk) }
+        let chunk = String(repeating: "x", count: 1_000)
+        for _ in 0..<50 { writer.write(.info, .output, "tool.output", chunk) }
         await JobLog.recording(to: writer) { JobLog.say("encode", "Still recorded") }
         let size = try FileManager.default.attributesOfItem(atPath: folder.appendingPathComponent(try #require(files().first)).path)[.size] as? NSNumber
-        #expect((size?.int64Value ?? .max) < JobLogSpool.maximumBytes)
+        #expect((size?.int64Value ?? .max) < limit)
         writer.close()
-        await client.sendLog(serverAddress: pairing.serverAddress, credential: pairing.credential, limit: 60)
+        await client.sendLog(serverAddress: pairing.serverAddress, credential: pairing.credential, limit: 10)
 
         let lines = server.lines(lease)
         #expect(lines.filter { $0["code"] as? String == "worker.detailStopped" }.count == 1)
         #expect(lines.last?["text"] as? String == "Still recorded")
-        #expect(server.requests.allSatisfy { $0.utf8.count < 256 * 1024 })
+        #expect(server.requests.count > 1)
+        #expect(server.requests.allSatisfy { $0.utf8.count < batchBytes * 2 })
         #expect(files().isEmpty)
     }
 

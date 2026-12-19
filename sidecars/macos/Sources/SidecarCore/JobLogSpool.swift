@@ -25,10 +25,10 @@ public struct JobLogBatch: Sendable, Equatable {
 /// Logging never holds up or fails a job: anything that goes wrong here costs log lines only.
 public final class JobLogSpool: @unchecked Sendable {
     public static let maximumBytes: Int64 = 10 * 1024 * 1024
-    static let reservedForSteps: Int64 = 1024 * 1024
+    public static let reservedForSteps: Int64 = 1024 * 1024
     static let maximumTextLength = 16 * 1024
     static let linesPerBatch = 200
-    static let bytesPerBatch = 160 * 1024
+    public static let bytesPerBatch = 160 * 1024
     /// The server takes lines for a day after a job leaves this worker.
     static let keep: TimeInterval = 24 * 60 * 60
 
@@ -64,6 +64,9 @@ public final class JobLogSpool: @unchecked Sendable {
     }
 
     private let directory: URL?
+    private let maximumBytes: Int64
+    private let reservedForSteps: Int64
+    private let bytesPerBatch: Int
     private let now: @Sendable () -> Date
     private let gate = NSLock()
     private var claims: [String: Claim] = [:]
@@ -72,8 +75,17 @@ public final class JobLogSpool: @unchecked Sendable {
     private var sending = false
 
     /// - Parameter directory: nil keeps no log at all.
-    public init(directory: URL? = nil, now: @escaping @Sendable () -> Date = Date.init) {
+    public init(
+        directory: URL? = nil,
+        maximumBytes: Int64 = JobLogSpool.maximumBytes,
+        reservedForSteps: Int64 = JobLogSpool.reservedForSteps,
+        bytesPerBatch: Int = JobLogSpool.bytesPerBatch,
+        now: @escaping @Sendable () -> Date = Date.init
+    ) {
         self.directory = directory
+        self.maximumBytes = maximumBytes
+        self.reservedForSteps = reservedForSteps
+        self.bytesPerBatch = bytesPerBatch
         self.now = now
     }
 
@@ -122,11 +134,11 @@ public final class JobLogSpool: @unchecked Sendable {
             text = Self.truncateKeepingEnds(text, maxLength: Self.maximumTextLength)
         }
         let length = Int64(text.utf8.count)
-        if isDetail && claim.written + length > Self.maximumBytes - Self.reservedForSteps {
+        if isDetail && claim.written + length > maximumBytes - reservedForSteps {
             claim.detailStopped = true
             (level, kind, code, text, values) = (.info, .step, "worker.detailStopped",
                 "This worker's part of the log is nearly full. Commands and tool output are left out from here.", nil)
-        } else if claim.written + length > Self.maximumBytes {
+        } else if claim.written + length > maximumBytes {
             claim.full = true
             (level, kind, code, text, values) = (.info, .step, "worker.logFull",
                 "This worker's part of the log is full. Nothing more is recorded for it.", nil)
@@ -266,7 +278,7 @@ public final class JobLogSpool: @unchecked Sendable {
         do {
             try handle.seek(toOffset: UInt64(claim.sent))
             // Comfortably more than one batch, so every whole line that fits in one is here.
-            guard let data = try handle.read(upToCount: Self.bytesPerBatch * 3) else {
+            guard let data = try handle.read(upToCount: bytesPerBatch * 3) else {
                 return .batch(JobLogBatch(leaseId: claim.leaseId, lines: [], endsAt: claim.sent))
             }
             var lines: [String] = []
@@ -274,7 +286,7 @@ public final class JobLogSpool: @unchecked Sendable {
             var start = data.startIndex
             while lines.count < Self.linesPerBatch, let newline = data[start...].firstIndex(of: 0x0A) {
                 let length = Int64(newline - start)
-                if !lines.isEmpty && end - claim.sent + length > Int64(Self.bytesPerBatch) { break }
+                if !lines.isEmpty && end - claim.sent + length > Int64(bytesPerBatch) { break }
                 let slice = data[start..<newline]
                 end += length + 1
                 start = data.index(after: newline)
