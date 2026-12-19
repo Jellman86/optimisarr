@@ -1,7 +1,7 @@
 # Job logs, two logging levels, and the end of diagnostic capture
 
 **Date:** 2026-12-19
-**Status:** Draft, awaiting approval
+**Status:** Approved 2026-12-19
 
 ## Why
 
