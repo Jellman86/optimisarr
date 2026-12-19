@@ -29,6 +29,7 @@
     minus: 'M5 12h14',
     download: 'M12 3v12m0 0l-4-4m4 4l4-4M4 21h16',
     upload: 'M12 21V9m0 0l-4 4m4-4l4 4M4 3h16',
+    log: 'M5 4h14v16H5zM8 8h8M8 12h8M8 16h5',
     folder: 'M3 7a2 2 0 012-2h4l2 2h8a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2z',
     clock: 'M12 7v5l3 2M21 12a9 9 0 11-18 0 9 9 0 0118 0z',
     waveform: 'M3 10v4M7 6v12M11 3v18M15 7v10M19 9v6M23 11v2',

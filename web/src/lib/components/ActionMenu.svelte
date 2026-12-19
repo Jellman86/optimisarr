@@ -18,7 +18,16 @@
     label,
     items,
     disabled = false,
-  }: { label: string; items: ActionMenuItem[]; disabled?: boolean } = $props()
+    text = '',
+    icon = 'more',
+  }: {
+    label: string
+    items: ActionMenuItem[]
+    disabled?: boolean
+    /** Shown on the button itself, for a menu that is one action with choices rather than "more". */
+    text?: string
+    icon?: string
+  } = $props()
 
   let open = $state(false)
   let root: HTMLDivElement | undefined = $state()
@@ -77,17 +86,17 @@
 <div class="relative flex-shrink-0" bind:this={root}>
   <button
     type="button"
-    class="btn btn-icon"
+    class="btn {text ? '' : 'btn-icon'}"
     aria-haspopup="menu"
     aria-expanded={open}
     aria-label={label}
-    title={label}
+    title={text ? undefined : label}
     {disabled}
     bind:this={trigger}
     onclick={toggle}
     onkeydown={onTriggerKeydown}
   >
-    <Icon name="more" class="h-5 w-5" />
+    <Icon name={icon} class={text ? 'h-4 w-4' : 'h-5 w-5'} />{text}
   </button>
   {#if open}
     <div

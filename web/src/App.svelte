@@ -9,7 +9,6 @@
   import Sidebar from './lib/components/Sidebar.svelte'
   import BrandMark from './lib/components/BrandMark.svelte'
   import Icon from './lib/components/Icon.svelte'
-  import DiagnosticCaptureBanner from './lib/components/DiagnosticCaptureBanner.svelte'
   import PagePending from './lib/components/PagePending.svelte'
   import StatusStrip from './lib/components/StatusStrip.svelte'
   import ShortcutsDialog from './lib/components/ShortcutsDialog.svelte'
@@ -409,7 +408,6 @@
     >
       <div class="page-frame py-4 sm:py-6 lg:py-8">
         <StatusStrip />
-        <DiagnosticCaptureBanner />
         {#key pageKey}
           {#if Page}
             <Page />

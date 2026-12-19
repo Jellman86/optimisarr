@@ -28,7 +28,7 @@ test('a page inside a section names itself, then the section it belongs to', () 
 test('a settings room is titled by the room, inside Settings', () => {
   assert.equal(pageTitle('/settings/encoding', en), 'Encoding · Settings · Optimisarr')
   assert.equal(pageTitle('/settings/media-servers', en), 'Media servers · Settings · Optimisarr')
-  assert.equal(pageTitle('/settings/system#diagnostic-capture', en), 'System · Settings · Optimisarr')
+  assert.equal(pageTitle('/settings/system#logging', en), 'System · Settings · Optimisarr')
   // An unknown room shows the Settings overview, so it is titled as the overview.
   assert.equal(pageTitle('/settings/nowhere', en), 'Settings · Optimisarr')
 })
@@ -53,7 +53,7 @@ test('settings rooms are read from their URL slug', () => {
   assert.equal(settingsRoomFromPath('/settings/super-resolution'), 'superResolution')
   assert.equal(settingsRoomFromPath('/settings/super-resolution/'), 'superResolution')
   assert.equal(settingsRoomFromPath('/settings/download-managers?tab=1'), 'downloads')
-  assert.equal(settingsRoomFromPath('/settings/system#diagnostic-capture'), 'system')
+  assert.equal(settingsRoomFromPath('/settings/system#logging'), 'system')
   assert.equal(settingsRoomFromPath('/settings/unknown'), null)
   assert.equal(settingsRoomFromPath('/settingsencoding'), null)
   assert.equal(settingsRoomFromPath('encoding'), null)

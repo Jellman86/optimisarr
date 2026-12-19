@@ -39,7 +39,7 @@
   import ConfigSection from '../components/ConfigSection.svelte'
   import ToolsPanel from '../components/ToolsPanel.svelte'
   import WorkersPanel from '../components/WorkersPanel.svelte'
-  import DiagnosticCapturePanel from '../components/DiagnosticCapturePanel.svelte'
+  import LoggingPanel from '../components/LoggingPanel.svelte'
   import ArrWebhookPanel from '../components/ArrWebhookPanel.svelte'
 
   // Settings is a set of rooms rather than a strip of tabs. The landing page is a grouped list,
@@ -84,7 +84,7 @@
     const previousRoom = lastShownRoom
     lastShownRoom = room
     message = null
-    const hasAnchor = room === 'system' && router.path.includes('#diagnostic-capture')
+    const hasAnchor = room === 'system' && router.path.includes('#logging')
     if (room && !hasAnchor) document.querySelector('main')?.scrollTo({ top: 0 })
     void tick().then(() => {
       if (room !== openRoom) return
@@ -785,8 +785,8 @@ let settings = $state<Settings>({
   $effect(() => router.guardLeave(confirmLeavingUnsaved))
 
   $effect(() => {
-    if (!loading && openRoom === 'system' && router.path.endsWith('#diagnostic-capture')) {
-      void tick().then(() => document.getElementById('diagnostic-capture')?.scrollIntoView({ block: 'start' }))
+    if (!loading && openRoom === 'system' && router.path.endsWith('#logging')) {
+      void tick().then(() => document.getElementById('logging')?.scrollIntoView({ block: 'start' }))
     }
   })
 
@@ -1348,8 +1348,11 @@ let settings = $state<Settings>({
         <Toggle bind:checked={settings.dryRunMode} label={i18n.m.settings.dry_run} bare />
         {@render wasChanged('dryRunMode', savedSettings?.dryRunMode ? i18n.m.settings.enabled : i18n.m.common.off)}
       </SettingRow>
-      {#if settings.remoteWorkersAvailable}
-        <!-- Groundwork, not a feature: the server shows this only under the experimental flag. -->
+      {#if !settings.remoteWorkersAvailable}
+        <SettingRow label={i18n.m.settings.remote_workers} sentence={i18n.m.settings.remote_workers_hint} disabledReason={tr(i18n.m.settings.set_by_variable, { variable: 'OPTIMISARR_EXPERIMENTAL_REMOTE_WORKERS' })}>
+          <Toggle checked={false} label={i18n.m.settings.remote_workers} bare disabled />
+        </SettingRow>
+      {:else}
         <SettingRow label={i18n.m.settings.remote_workers} sentence={i18n.m.settings.remote_workers_hint} changed={isChanged('remoteWorkersEnabled')}>
           <Toggle bind:checked={settings.remoteWorkersEnabled} label={i18n.m.settings.remote_workers} bare />
           {@render wasChanged('remoteWorkersEnabled', savedSettings?.remoteWorkersEnabled ? i18n.m.settings.enabled : i18n.m.common.off)}
@@ -1816,7 +1819,7 @@ let settings = $state<Settings>({
         <Toggle bind:checked={theme.enhanced} label={i18n.m.settings.colour_blind_mode} />
       </div>
     </ConfigSection>
-    <DiagnosticCapturePanel />
+    <LoggingPanel />
     <div
         class="min-w-0"
     >

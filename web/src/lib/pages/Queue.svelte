@@ -1,6 +1,7 @@
 <script lang="ts">
   import InfoTip from '../components/InfoTip.svelte'
-  import CapturedDiagnosticTimeline from '../components/CapturedDiagnosticTimeline.svelte'
+  import JobLogSection from '../components/JobLogSection.svelte'
+  import LogDialog from '../components/LogDialog.svelte'
   import { tick } from 'svelte'
   import { flip } from 'svelte/animate'
   import { modal } from '../modal'
@@ -12,7 +13,7 @@
   import JobProgress from '../components/JobProgress.svelte'
   import JobStages from '../components/JobStages.svelte'
   import MediaCompare from '../components/MediaCompare.svelte'
-  import { api, type BatchFailure, type BulkReplacementResult, type DiagnosticCapture, type Job, type JobAttemptSnapshot, type PerceptualSearchSummary, type SoundtrackSearchSummary, type QueueStatus, type VerificationCheck, type VerificationReport } from '../api'
+  import { api, type BatchFailure, type BulkReplacementResult, type Job, type JobAttemptSnapshot, type PerceptualSearchSummary, type SoundtrackSearchSummary, type QueueStatus, type VerificationCheck, type VerificationReport } from '../api'
   import { formatAbsoluteDateTime, formatDateTime, formatSize, sizeChangePercent } from '../format'
   import type { JobProgress as Telemetry } from '../realtime'
   import { i18n, t, plural } from '../i18n/i18n.svelte'
@@ -141,14 +142,8 @@
   let batchConfirmOpen = $state(false)
   let batchBusy = $state(false)
   let batchOutcome = $state<{ title: string; succeeded: number; failures: BatchFailure[] } | null>(null)
-  let diagnosticCapture = $state<DiagnosticCapture | null>(null)
-  let diagnosticHistoryOpen = $state(false)
-  let diagnosticLookupPending = $state(false)
-  let downloadingDiagnostics = $state(false)
-  let diagnosticSummaryCopied = $state(false)
-  let diagnosticSummaryText = $state('')
-  let diagnosticSummaryError = $state('')
-  let captureLookup = 0
+  // The job whose log is open. It can be opened from a row or over the job's details.
+  let logJobId = $state<number | null>(null)
   let detailOpener: HTMLElement | null = null
   let loadError = $state<string | null>(null)
   let requestId = 0
@@ -214,8 +209,9 @@
   }
 
   $effect(() => {
-    void load()
-    void loadReplacementSettings()
+    // The settings decide whether a toolbar button carries a reason beside it, so the first list
+    // waits for both rather than moving when the second arrives.
+    void Promise.all([loadReplacementSettings(), load()]).then(() => { if (!disposed) loading = false })
     const unsubscribe = activity.subscribe({
       onChanged: loadSoon,
       onProgress: applyProgress,
@@ -286,7 +282,6 @@
       if (request === requestId && !disposed) loadError = err instanceof Error ? err.message : i18n.m.queue.error_load
     } finally {
       loadsInFlight--
-      if (request === requestId && !disposed) loading = false
       if (reloadQueued && loadsInFlight === 0 && !disposed) {
         reloadQueued = false
         loadSoon()
@@ -612,85 +607,17 @@
     }
   })
 
+  let logJob = $derived(jobs.find(job => job.id === logJobId) ?? null)
+
   async function selectRow(id: number, event: MouseEvent) {
     detailOpener = event.currentTarget instanceof HTMLElement ? event.currentTarget : null
     selectedJobId = id
     selectedDetail = null
     detailRequestId++
     ensureDetailLoaded(id)
-    diagnosticCapture = null
-    diagnosticHistoryOpen = false
-    diagnosticSummaryCopied = false
-    diagnosticSummaryText = ''; diagnosticSummaryError = ''
-    diagnosticLookupPending = true
-    const lookup = ++captureLookup
     error = null
     await tick()
     document.getElementById('queue-detail-title')?.focus({ preventScroll: true })
-    void loadDiagnosticCapture(id, lookup)
-  }
-
-  async function loadDiagnosticCapture(jobId: number, lookup: number) {
-    try {
-      const [latest, retained] = await Promise.all([api.diagnosticCapture(), api.diagnosticCaptures(jobId)])
-      if (selectedJobId === jobId && captureLookup === lookup)
-        diagnosticCapture = (Array.isArray(retained) ? retained[0] : null)
-          ?? (latest && (latest.scopedJobId === null || latest.scopedJobId === jobId) ? latest : null)
-    } catch {
-      // The operational job detail still works when enhanced capture is unavailable.
-    } finally {
-      if (selectedJobId === jobId && captureLookup === lookup) diagnosticLookupPending = false
-    }
-  }
-
-  async function downloadJobDiagnostics() {
-    if (!selectedJob || !diagnosticCapture) return
-    const jobId = selectedJob.id
-    const captureId = diagnosticCapture.id
-    downloadingDiagnostics = true
-    error = null
-    try {
-      const blob = await api.diagnosticBundle(captureId, jobId)
-      const url = URL.createObjectURL(blob)
-      const link = document.createElement('a')
-      link.href = url
-      link.download = `optimisarr-diagnostics-${jobId}-${captureId}.json`
-      link.click()
-      window.setTimeout(() => URL.revokeObjectURL(url), 1000)
-    } catch (cause) {
-      error = cause instanceof Error ? cause.message : String(cause)
-    } finally {
-      downloadingDiagnostics = false
-    }
-  }
-
-  async function copyDiagnosticSummary() {
-    if (!selectedJob || !diagnosticCapture) return
-    downloadingDiagnostics = true
-    diagnosticSummaryCopied = false; diagnosticSummaryText = ''; diagnosticSummaryError = ''
-    try {
-      const blob = await api.diagnosticBundle(diagnosticCapture.id, selectedJob.id)
-      const bundle = JSON.parse(await blob.text())
-      const summary = { manifestId: bundle.manifest.manifestId, schemaVersion: bundle.manifest.schemaVersion,
-        collectedAt: bundle.manifest.collectedAt, job: bundle.job, attempts: bundle.attempts,
-        participants: bundle.manifest.participants,
-        events: bundle.events.slice(-100).map((event: { reasonCode: string; attempt: number; workerId: number | null; receivedAt: string; details?: unknown }) =>
-          ({ reasonCode: event.reasonCode, attempt: event.attempt, workerId: event.workerId, receivedAt: event.receivedAt, details: event.details })), omissions: bundle.manifest.omissions }
-      // Paths are deliberately excluded even if the operator selected them for the private bundle.
-      delete summary.job.path
-      const text = JSON.stringify(summary, null, 2)
-      try {
-        if (!navigator.clipboard?.writeText) { diagnosticSummaryText = text; return }
-        await navigator.clipboard.writeText(text)
-        diagnosticSummaryCopied = true
-      } catch { diagnosticSummaryText = text }
-    } catch (cause) { diagnosticSummaryError = cause instanceof Error ? cause.message : String(cause) }
-    finally { downloadingDiagnostics = false }
-  }
-
-  async function openDiagnosticSettings() {
-    await closeDetails()
-    router.go('/settings/system#diagnostic-capture')
   }
 
   async function closeDetails() {
@@ -698,9 +625,6 @@
     selectedJobId = null
     selectedDetail = null
     detailRequestId++
-    diagnosticCapture = null
-    diagnosticLookupPending = false
-    captureLookup++
     await tick()
     const target = detailOpener?.isConnected ? detailOpener : document.getElementById(`working-job-${id}`) ?? document.getElementById(`queue-job-${id}`)
     target?.focus({ preventScroll: true })
@@ -1229,7 +1153,7 @@
       </section>
     {/if}
 
-    <!-- Last, what is under the hood: the exact command and the diagnostics. They are for
+    <!-- Last, what is under the hood: the exact command and the full log. They are for
          diagnosing a job rather than deciding on it, so the long parts wait behind disclosures. -->
     {#if selectedJob.appliedAudioFilter || selectedJob.ffmpegArguments}
       <div class="hairline-t mt-6 pt-4 text-caption text-ink-3" data-job-command>
@@ -1247,42 +1171,7 @@
       </div>
     {/if}
 
-    <section class="queue-diagnostic-action hairline-t mt-6 pt-4" aria-label={i18n.m.settings.diagnostics_title}>
-      <div class="flex flex-wrap items-center justify-between gap-3 max-sm:flex-col max-sm:items-stretch">
-        <div class="min-w-0">
-          <h3 class="text-body font-semibold text-ink">{i18n.m.settings.diagnostics_title}</h3>
-          {#if !diagnosticLookupPending}<p class="mt-1 max-w-[44ch] text-caption leading-normal text-ink-3">{diagnosticCapture ? (diagnosticCapture.status === 'Recording' ? i18n.m.settings.diagnostics_recording : i18n.m.settings.diagnostics_off) : i18n.m.settings.diagnostics_desc}</p>{/if}
-        </div>
-        {#if diagnosticLookupPending}
-          <span class="flex-none text-caption text-ink-3" role="status">{i18n.m.common.loading_short}</span>
-        {:else if diagnosticCapture}
-          <div class="flex flex-wrap items-center gap-2 max-sm:flex-col max-sm:items-stretch">
-            <button class="btn" disabled={downloadingDiagnostics} onclick={downloadJobDiagnostics}>{i18n.m.settings.diagnostics_download}</button>
-            <button class="btn" disabled={downloadingDiagnostics} onclick={copyDiagnosticSummary}>{diagnosticSummaryCopied ? i18n.m.settings.diagnostics_copied : i18n.m.settings.diagnostics_copy_summary}</button>
-          </div>
-        {:else}
-          <button class="btn flex-none" onclick={openDiagnosticSettings}>{i18n.m.queue.attempt_open_diagnostics}</button>
-        {/if}
-      </div>
-      {#if diagnosticCapture?.retainUntil && !diagnosticLookupPending}<p class="mt-2 text-caption text-ink-3">{diagnosticCapture.status === 'Recording' ? i18n.m.settings.diagnostics_retention_estimate : i18n.m.settings.diagnostics_retain_until}: {formatAbsoluteDateTime(diagnosticCapture.retainUntil, i18n.locale)}</p>{/if}
-      {#if diagnosticSummaryError}<p class="mt-3 text-sm text-bad" role="alert">{diagnosticSummaryError}</p>{/if}
-      {#if diagnosticSummaryText}
-        <div class="mt-3 min-w-0">
-          <p id="diagnostic-copy-help" class="mb-2 text-sm text-ink-2" role="status">{i18n.m.settings.diagnostics_copy_manual}</p>
-          <textarea class="input w-full min-w-0 font-mono text-xs" rows="8" readonly value={diagnosticSummaryText}
-            aria-label={i18n.m.settings.diagnostics_copy_summary} aria-describedby="diagnostic-copy-help"
-            onfocus={event => event.currentTarget.select()} onclick={event => event.currentTarget.select()}></textarea>
-        </div>
-      {/if}
-      {#if diagnosticCapture && !diagnosticLookupPending}
-        <details class="hairline-t mt-3 pt-1" data-diagnostic-history bind:open={diagnosticHistoryOpen}>
-          <summary class="focus-ring cursor-pointer rounded py-3 text-body font-medium text-ink">{i18n.m.settings.diagnostics_history}</summary>
-          {#if diagnosticHistoryOpen}
-            <CapturedDiagnosticTimeline captureId={diagnosticCapture.id} jobId={selectedJob.id} recording={diagnosticCapture.status === 'Recording'} />
-          {/if}
-        </details>
-      {/if}
-    </section>
+    <JobLogSection jobId={selectedJob.id} version={`${selectedJob.status}#${selectedJob.executionAttempt}`} onopen={() => (logJobId = selectedJob?.id ?? null)} />
       </DetailDialog>
     {/if}
 
@@ -1361,7 +1250,7 @@
             <td class="data-table-primary"><button id={`queue-job-${job.id}`} data-row-primary class="group flex w-full min-w-0 items-center gap-2.5 rounded-md text-left focus-ring max-sm:min-h-(--control-lg) sm:gap-3.5" onclick={(event) => selectRow(job.id, event)} aria-haspopup="dialog" aria-controls={selectedJobId === job.id ? 'queue-job-dialog' : undefined}><Thumbnail mediaFileId={job.mediaFileId} size="xs" /><span class="min-w-0"><strong class="block text-label font-medium text-ink group-hover:text-accent">{job.relativePath?.split(/[\\/]/).pop() ?? jobName(job)}</strong><small class="mt-1.5 block text-micro text-ink-3">{job.videoEncoder ?? job.enqueueReason ?? '—'}</small></span></button></td>
             <td><span class="badge whitespace-normal {badgeClass(job.status)}">{statusLabel(job.status)}</span>{#if job.status === 'Queued' && job.waitingForResources}<small class="mt-1.5 block text-micro text-warn">{i18n.m.queue.waiting_resources_row}</small>{:else if job.status === 'Queued' && job.waitingForWorker}<small class="mt-1.5 block text-micro text-warn">{i18n.m.queue.waiting_for_worker}</small>{:else if job.status === 'Failed'}<small class="mt-1.5 block text-micro text-bad">{jobFailureStory(job.failureCategory, job.errorMessage, fullReport(job)?.checks, i18n.m).headline}</small>{:else if job.status === 'AwaitingSizeReview'}<small class="mt-1.5 block text-micro text-warn">{i18n.m.queue.size_review_title}</small>{/if}</td>
             <td class="verification-column hidden sm:table-cell">{#if job.verificationPassed !== null}<button class="group inline-flex rounded text-left cursor-pointer items-center gap-1 focus-ring" class:text-ink-2={job.verificationPassed} class:text-bad={!job.verificationPassed && !job.acceptedBelowTargetAt} class:text-warn={!!job.acceptedBelowTargetAt} onclick={(event) => selectRow(job.id, event)}>{#if job.verificationPassed}<OkMark class="h-3 w-3" />{:else if !job.acceptedBelowTargetAt}<Icon name="x" class="h-3 w-3 flex-none" />{/if}<span class="underline decoration-ink-4/75 underline-offset-[3px] group-hover:decoration-current">{job.verificationPassed ? i18n.m.queue.verify_passed : job.acceptedBelowTargetAt ? i18n.m.quarantine.accepted_below_target : i18n.m.queue.verify_failed}</span></button>{#if job.outputSizeBytes != null && job.outputSizeBytes > 0}<small class="mt-1.5 block text-micro text-ink-3">{formatSize(job.outputSizeBytes)}</small>{/if}{:else}<span class="text-ink-4">—</span>{/if}</td>
-            <td class="action-column hidden sm:table-cell">{#if job.status === 'ReadyToReplace' && job.verificationPassed && !job.finalizing && dryRun}<button class="btn btn-sm btn-ghost max-w-full whitespace-normal" onclick={(event) => selectRow(job.id, event)}>{i18n.m.queue.view_job}</button>{:else if job.status === 'ReadyToReplace' && job.verificationPassed && !job.finalizing}<button class="btn btn-sm btn-primary max-w-full whitespace-normal" onclick={() => replace(job)} disabled={replacingAll || replacingId !== null}>{replacingId === job.id ? i18n.m.queue.action_replacing : i18n.m.queue.action_replace}</button>{:else if job.status === 'Failed' || job.status === 'Cancelled'}<button class="btn btn-sm btn-ghost max-w-full whitespace-normal" onclick={(event) => selectRow(job.id, event)}>{i18n.m.queue.view_job}</button>{/if}</td>
+            <td class="action-column hidden sm:table-cell"><div class="flex items-center justify-end gap-1">{#if job.status === 'ReadyToReplace' && job.verificationPassed && !job.finalizing && dryRun}<button class="btn btn-sm btn-ghost max-w-full whitespace-normal" onclick={(event) => selectRow(job.id, event)}>{i18n.m.queue.view_job}</button>{:else if job.status === 'ReadyToReplace' && job.verificationPassed && !job.finalizing}<button class="btn btn-sm btn-primary max-w-full whitespace-normal" onclick={() => replace(job)} disabled={replacingAll || replacingId !== null}>{replacingId === job.id ? i18n.m.queue.action_replacing : i18n.m.queue.action_replace}</button>{:else if job.status === 'Failed' || job.status === 'Cancelled'}<button class="btn btn-sm btn-ghost max-w-full whitespace-normal" onclick={(event) => selectRow(job.id, event)}>{i18n.m.queue.view_job}</button>{/if}<button class="btn btn-sm btn-ghost btn-icon flex-none" onclick={() => (logJobId = job.id)} aria-label={t(i18n.m.log.open_for, { name: jobName(job) })} title={i18n.m.log.open}><Icon name="log" class="h-4 w-4" /></button></div></td>
           </tr>
         {/each}
         {#snippet empty()}{jobs.length > 0 ? i18n.m.queue.no_matches : i18n.m.queue.empty}{/snippet}
@@ -1403,6 +1292,10 @@
     {/snippet}
   </ConfirmDialog>
 </div>
+
+{#if logJobId !== null}
+  <LogDialog source={{ job: logJobId }} name={logJob ? heroTitle(logJob.relativePath) ?? jobName(logJob) : ''} live={!!logJob && !['Completed', 'Failed', 'Cancelled'].includes(logJob.status)} onclose={() => (logJobId = null)} />
+{/if}
 
 {#snippet queuePagination()}
   <span>{t(i18n.m.queue.range, { start: (queuePageStart + 1).toLocaleString(), end: Math.min(queuePageStart + QUEUE_PAGE_SIZE, visibleJobs.length).toLocaleString(), total: visibleJobs.length.toLocaleString() })}</span>

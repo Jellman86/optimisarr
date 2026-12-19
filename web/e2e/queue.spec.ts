@@ -44,7 +44,6 @@ async function mockQueue(page: Page, firstJob: Record<string, unknown> = {}) {
 
   await page.route('**/api/**', async (route: Route) => {
     const path = new URL(route.request().url()).pathname
-    if (path === '/api/diagnostics/captures') return json(route, [])
     if (path === '/api/auth/status') return json(route, { required: false })
     if (path === '/api/setup') return json(route, {
       version: 1, completedStep: 5, currentStep: 5, stepCount: 5, completed: true,
@@ -300,7 +299,6 @@ test('a remote job says where it is, and a job kept for a worker says it is wait
   const held = { ...job(9, 'Queued', null), relativePath: 'Severance S03E04.mkv', waitingForWorker: true }
   await page.route('**/api/**', async (route: Route) => {
     const path = new URL(route.request().url()).pathname
-    if (path === '/api/diagnostics/captures') return json(route, [])
     if (path === '/api/auth/status') return json(route, { required: false })
     if (path === '/api/setup') return json(route, { version: 1, completedStep: 5, currentStep: 5, stepCount: 5, completed: true })
     if (path === '/api/jobs') return json(route, [remote, returned, held])
@@ -416,40 +414,6 @@ test('job detail explains why the quality used differs from the one requested', 
   await expect(details.getByRole('button', { name: 'About: Video quality', exact: true })).toHaveCount(0)
 })
 
-test('job detail downloads only a matching opt-in diagnostic capture', async ({ page }) => {
-  await mockWorkingQueue(page, { jobs: [job(8, 'Failed', false), job(9, 'Failed', false)] })
-  let releaseLookup!: () => void
-  const lookup = new Promise<void>(resolve => { releaseLookup = resolve })
-  await page.route('**/api/diagnostics/capture', async route => {
-    await lookup
-    return json(route, {
-      id: 'capture-1', status: 'Recording', scopedJobId: 8, startedAt: '2026-09-20T22:00:00Z',
-      expiresAt: null, stoppedAt: null, includePaths: false, eventsStored: 4, maximumEvents: 10_000,
-      eventLimitReached: false,
-    })
-  })
-  await page.route('**/api/diagnostics/capture/capture-1/jobs/8/bundle', route =>
-    route.fulfill({ status: 200, contentType: 'application/json', body: '{"jobId":8}' }))
-
-  await page.goto('/#/queue')
-  await page.locator('#queue-job-9').click()
-  const otherDetails = page.getByRole('dialog', { name: /Job details/ })
-  await expect(otherDetails.locator('.queue-diagnostic-action').getByRole('status')).toContainText('Loading…')
-  await expect(otherDetails.getByRole('button', { name: 'Open diagnostic settings' })).toHaveCount(0)
-  releaseLookup()
-  await expect(otherDetails.getByRole('button', { name: 'Download diagnostics' })).toHaveCount(0)
-  await otherDetails.getByRole('button', { name: 'Open diagnostic settings' }).click()
-  await expect(page).toHaveURL(/#\/settings\/system#diagnostic-capture$/)
-  await expect(page.locator('#diagnostic-capture')).toBeInViewport()
-  await page.goto('/#/queue')
-  await page.locator('#queue-job-8').click()
-  const details = page.getByRole('dialog', { name: /Job details/ })
-  const downloadButton = details.getByRole('button', { name: 'Download diagnostics' })
-  await expect(downloadButton).toBeVisible()
-  const [download] = await Promise.all([page.waitForEvent('download'), downloadButton.click()])
-  expect(download.suggestedFilename()).toBe('optimisarr-diagnostics-8-capture-1.json')
-})
-
 const clearQueue = {
   canStart: true, manuallyPaused: false, manualPauseMode: 'inactive', runningEncodesSuspended: false,
   suspendedEncodeCount: 0, pauseFailedEncodeCount: 0, runningJobs: 1, hardwareAccelerated: true,
@@ -459,7 +423,6 @@ const clearQueue = {
 async function mockWorkingQueue(page: Page, fixture: { jobs: ReturnType<typeof job>[]; queue?: Record<string, unknown> }) {
   await page.route('**/api/**', async route => {
     const path = new URL(route.request().url()).pathname
-    if (path === '/api/diagnostics/captures') return json(route, [])
     if (path === '/api/auth/status') return json(route, { required: false })
     if (path === '/api/setup') return json(route, { completed: true, completedStep: 5, stepCount: 5 })
     if (path === '/api/jobs') return json(route, fixture.jobs)
@@ -522,7 +485,6 @@ test('a size preflight hold explains the estimate and requeues only after confir
   let approvals = 0
   await page.route('**/api/**', async route => {
     const path = new URL(route.request().url()).pathname
-    if (path === '/api/diagnostics/captures') return json(route, [])
     if (path === '/api/auth/status') return json(route, { required: false })
     if (path === '/api/setup') return json(route, { completed: true, completedStep: 5, stepCount: 5 })
     if (path === '/api/jobs') return json(route, [held])
@@ -723,18 +685,18 @@ test('the queue keeps its rows when live updates fail and refreshes while reconn
 
   const notice = page.getByRole('status').filter({ hasText: 'Live updates are reconnecting. Until then, this page refreshes every few seconds.' })
   await expect(notice).toBeVisible()
-  await expect(page.getByRole('button', { name: /Film 1\.mkv/ })).toBeVisible()
+  await expect(page.locator('#queue-job-1')).toBeVisible()
 
   fixture.jobs = [job(2, 'Queued', null)]
   await page.clock.fastForward(10_001)
-  await expect(page.getByRole('button', { name: /Film 2\.mkv/ })).toBeVisible()
+  await expect(page.locator('#queue-job-2')).toBeVisible()
 
   hubAvailable = true
   fixture.jobs = [job(3, 'Queued', null)]
   // Past the store's 15 s retry, before Queue's next poll at 20 s.
   await page.clock.fastForward(5_000)
   await expect(notice).toBeHidden()
-  await expect(page.getByRole('button', { name: /Film 3\.mkv/ })).toBeVisible()
+  await expect(page.locator('#queue-job-3')).toBeVisible()
 })
 
 test('the queue reserves row space until its initial results arrive', async ({ page }) => {
@@ -749,7 +711,7 @@ test('the queue reserves row space until its initial results arrive', async ({ p
   await expect.poll(() => Boolean(held)).toBe(true)
   await json(held!, fixture.jobs)
   await expect(page.locator('.data-table-skeleton-row')).toHaveCount(0)
-  await expect(page.getByRole('button', { name: /Film 1\.mkv/ })).toBeVisible()
+  await expect(page.locator('#queue-job-1')).toBeVisible()
 })
 
 test('a queue refresh cannot rewind telemetry received while the request was in flight', async ({ page }) => {
@@ -814,7 +776,6 @@ test('failed stop keeps the job, exposes the error, and never sends the remove r
   expect(requests.some(request => request.startsWith('DELETE'))).toBe(false)
   await expect(details.getByRole('button', { name: 'Stop & remove', exact: true })).toBeEnabled()
 })
-
 
 test('opening a job far down the queue preserves the row and scroll position on Escape or backdrop dismissal', async ({ page }) => {
   await mockWorkingQueue(page, { jobs: Array.from({ length: 80 }, (_, i) => job(i + 1, 'Queued', null)) })
@@ -1287,7 +1248,6 @@ test('the queue detail and the recent results read the same size change', async 
   await expect(results.getByText('+20%')).toBeVisible()
 })
 
-
 test('a job shows the audio filter its command applied beside the FFmpeg command', async ({ page }) => {
   await mockQueue(page)
   const remapped = {
@@ -1303,52 +1263,6 @@ test('a job shows the audio filter its command applied beside the FFmpeg command
   await expect(details).toContainText('Audio filter:')
   await expect(details).toContainText('channelmap=channel_layout=5.1')
 })
-
-test('retained capture shows historical gates after a newer capture targets another job', async ({ page }) => {
-  await mockWorkingQueue(page, { jobs: [job(8, 'Failed', false)] })
-  const older = { id: 'retained', status: 'Stopped', scopedJobId: 8, eventsStored: 1, startedAt: '2026-10-01T10:00:00Z', retainUntil: '2026-11-01T10:00:00Z' }
-  await page.route('**/api/diagnostics/capture', route => json(route, { ...older, id: 'newer', scopedJobId: 9 }))
-  await page.route('**/api/diagnostics/captures?jobId=8', route => json(route, [older]))
-  await page.route('**/api/diagnostics/capture/retained/jobs/8/bundle', route => json(route, {
-    manifest: { manifestId: 'retained-reference', schemaVersion: 4, omissions: [] }, job: { id: 8, path: '/private/title.mkv' }, attempts: [],
-    events: [{ id: 1, receivedAt: '2026-10-01T10:00:00Z', occurredAt: '2026-10-01T10:00:00Z', attempt: 1, workerId: 4,
-      source: 'Server', reasonCode: 'Job.StatusChanged', currentStatus: 'Failed', details: { report: { passed: false, location: 'Worker', checks: [{ name: 'TimestampIntegrity', outcome: 'Failed' }], vmafHarmonicMean: 97.5 } } }],
-  }))
-  await page.goto('/#/queue')
-  await page.locator('#queue-job-8').click()
-  const details = page.getByRole('dialog', { name: /Job details/ })
-  await expect(details.getByRole('button', { name: 'Download diagnostics' })).toBeVisible()
-  // The captured history waits behind its own disclosure, below the actions that use it.
-  await expect(details.getByText('Verification · Worker', { exact: true })).toBeHidden()
-  await details.getByText('Captured history', { exact: true }).click()
-  await details.getByText('Verification · Worker', { exact: true }).click()
-  await expect(details.getByText('TimestampIntegrity', { exact: true })).toBeVisible()
-  await expect(details.getByText('VMAF: 97.50')).toBeVisible()
-})
-
-for (const clipboard of ['missing', 'denied']) {
-  test(`diagnostic summaries remain copyable when clipboard access is ${clipboard}`, async ({ page }) => {
-    await page.addInitScript(mode => Object.defineProperty(navigator, 'clipboard', { configurable: true,
-      value: mode === 'missing' ? undefined : { writeText: () => Promise.reject(new Error('Permission denied')) } }), clipboard)
-    await mockWorkingQueue(page, { jobs: [job(8, 'Failed', false)] })
-    const capture = { id: 'summary', status: 'Recording', scopedJobId: null, eventsStored: 146, startedAt: '2026-10-09T10:00:00Z' }
-    await page.route('**/api/diagnostics/capture', route => json(route, capture))
-    await page.route('**/api/diagnostics/captures?jobId=8', route => json(route, [capture]))
-    await page.route('**/api/diagnostics/capture/summary/jobs/8/bundle', route => json(route, {
-      manifest: { manifestId: 'summary-reference', schemaVersion: 4, omissions: [] }, job: { id: 8, path: '/private/title.mkv' }, attempts: [], events: [] }))
-    await page.goto('/#/queue')
-    await page.locator('#queue-job-8').click()
-    const details = page.getByRole('dialog', { name: /Job details/ })
-    await details.getByRole('button', { name: 'Copy issue summary', exact: true }).click()
-    const summary = details.getByRole('textbox', { name: 'Copy issue summary', exact: true })
-    await expect(summary).toBeVisible()
-    await expect(summary).toHaveValue(/summary-reference/)
-    expect(await summary.inputValue()).not.toContain('/private/title.mkv')
-    await details.getByText('Captured history', { exact: true }).click()
-    await expect(details.getByText('No events were captured for this job.', { exact: true })).toBeVisible()
-    await expect(details.locator('.queue-diagnostic-action')).not.toContainText('146 events')
-  })
-}
 
 for (const width of [375, 1440]) {
   for (const kind of ['Audio', 'Image']) {
@@ -1711,7 +1625,7 @@ for (const width of [375, 1440]) {
     await page.locator('#queue-job-9').click()
     const dialog = page.locator('#queue-job-dialog')
 
-    const order = ['[data-job-result]', '[data-job-evidence]', '[data-measure-report]', '[data-job-facts]', '[data-job-command]', '.queue-diagnostic-action']
+    const order = ['[data-job-result]', '[data-job-evidence]', '[data-measure-report]', '[data-job-facts]', '[data-job-command]', '[data-job-log]']
     for (const selector of order) await expect(dialog.locator(selector)).toHaveCount(1)
     expect(await dialog.evaluate((root, selectors) => {
       const nodes = selectors.map(selector => root.querySelector(selector)!)
@@ -2011,7 +1925,7 @@ test('opening a light completed row fetches its verification report and argument
   })
   await page.goto('/#/queue')
 
-  await page.getByRole('button', { name: /Film 42\.mkv/ }).click()
+  await page.locator('#queue-job-42').click()
   const details = page.getByRole('dialog', { name: /Job details/ })
   await expect(details).toBeVisible()
   await expect(details.getByText('Plays from start to end without errors')).toBeVisible()
