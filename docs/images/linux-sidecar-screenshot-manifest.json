@@ -1,7 +1,7 @@
 {
   "uiWorkingTreeModified": false,
   "applicationVersion": "0.2.30",
-  "uiRevision": "44de81da706a023a644619ea5938a2541f2e19e4",
+  "uiRevision": "3d55fb8d853661246498557c5ed92bde36f0f699",
   "source": "web/src/Sidecar.svelte",
   "fixtureClock": "2026-09-17T12:00:00Z",
   "fabricated": true,
@@ -42,17 +42,17 @@
     "optimisarr-sidecar-linux-pairing-phone.png"
   ],
   "sha256": {
-    "optimisarr-sidecar-linux-audio-dark.png": "2dd6565aea2f142c52221feb8e40875c6351958e6dace2c4d13f7f4d9122c794",
-    "optimisarr-sidecar-linux-audio-light.png": "c51d9b81e0e1210434cf3aab5f1e566972a980219b15ad76ffa86d9e2fa0cab3",
-    "optimisarr-sidecar-linux-audio-phone.png": "2552b5a7a0329a8fe52b5b6f2f1c23048bbac988d187d93f3905eebc6637324b",
-    "optimisarr-sidecar-linux-encoding-dark.png": "761e52c5da1857f9d190e4c2c0557a9f6b26c348815f94fe1626bb674ab9aac2",
-    "optimisarr-sidecar-linux-encoding-light.png": "0da5e5ec2f404d3b5c636159fad08c322e75a9f6ee0185ae5cb62eba61cecd66",
-    "optimisarr-sidecar-linux-encoding-phone.png": "26a8b096c5f206fb1bc080dd20bd61fee3aeea492af64c530388a8eb9fca529d",
-    "optimisarr-sidecar-linux-idle-dark.png": "8ec068e7ef8d8f50c645a973ca27458a789f8a318878720eaf6f20d26de9eab9",
-    "optimisarr-sidecar-linux-idle-light.png": "e94ff27349851ed3b0de93ce78279b8afaea980b43335b0559ada873443e1eed",
-    "optimisarr-sidecar-linux-idle-phone.png": "ab87c6d8cc38565960601a2e6d7d2b23866ea5ea859b03945b41a8c9ae9e9545",
-    "optimisarr-sidecar-linux-pairing-dark.png": "e0f1e4b82a276ff3aca0cfd4cd9d76d4f0ed97111735b3d75b8d1683a50c0555",
-    "optimisarr-sidecar-linux-pairing-light.png": "3291b0ca7c99272e09067c9c5eb006928e7f075eff94d11a2aa416583cff89ed",
-    "optimisarr-sidecar-linux-pairing-phone.png": "50e696041a6b041b97744859f72e488d6de4b113d04c70c994b89b3e05b06edd"
+    "optimisarr-sidecar-linux-audio-dark.png": "f05a00b23b72b0f9a976e3317e36cedc43c168c700fec3116aeddf330ac265e4",
+    "optimisarr-sidecar-linux-audio-light.png": "47c1d1661bfac104446b27caa1dce764e034ce7fef416aa2a7875fb8d16ae15e",
+    "optimisarr-sidecar-linux-audio-phone.png": "78bcda252570b4e58e27c93396326e0596142551d7383fd9c5ec05ce72980f11",
+    "optimisarr-sidecar-linux-encoding-dark.png": "5d45825fcfc6e06b699013730e13bf0c57bddbb24ff3aff458396c19284878fd",
+    "optimisarr-sidecar-linux-encoding-light.png": "131c5449ecdaae26d5128d11cf0a5a4fd3873f4c1a9ce9a2e06ea6f6b3343d24",
+    "optimisarr-sidecar-linux-encoding-phone.png": "ae2c6c988be8808d1f019b6700b3f109a5b560fd192d23d470beefb9484f5226",
+    "optimisarr-sidecar-linux-idle-dark.png": "2f1d00e63a604147418998506b5f660649ad4d90003141de2556c792e2a2324a",
+    "optimisarr-sidecar-linux-idle-light.png": "787d568cbf6ff8878fdcf524d3440ecd0ee8a1a3d0b18fec30b3beaa3c54829d",
+    "optimisarr-sidecar-linux-idle-phone.png": "fe0622705aebebc6443ca8a36c9a69ef746b5381ab3d43b79521100cf74f4b00",
+    "optimisarr-sidecar-linux-pairing-dark.png": "3ddb6379ea9ca6ca758d8c3cdab7d8b80f34a47cb77f18e70720899a5da38d92",
+    "optimisarr-sidecar-linux-pairing-light.png": "49b15cf5970497bdf0ce5e62bfd0366ebfdeb4c39db2a1ca298a532857d1a80f",
+    "optimisarr-sidecar-linux-pairing-phone.png": "4f2e7a1d09ab906b3b0e8b86f651c2e679ec95a6f0f84f7c52221069233b9097"
   }
 }
