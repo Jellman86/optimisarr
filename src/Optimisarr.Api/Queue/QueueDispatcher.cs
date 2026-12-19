@@ -101,6 +101,9 @@ public sealed partial class QueueDispatcher(
         catch (SemaphoreFullException) { /* already signalled */ }
     }
 
+    /// <summary>Whether this process is still working on the job, including while it is stopping.</summary>
+    public bool IsRunning(int jobId) => _running.ContainsKey(jobId);
+
     /// <summary>Stops the ffmpeg process backing a running job, if any.</summary>
     public void RequestCancel(int jobId)
     {

@@ -1449,6 +1449,8 @@ function apiErrorMessage(payload: unknown, status: number): string {
     case 'library.notFound': return t(i18n.m.common.api_library_not_found, args)
     case 'library.validation': return i18n.m.common.api_library_invalid
     case 'library.pathConflict': return t(i18n.m.common.api_library_conflict, args)
+    case 'library.delete.originalsInQuarantine': return t(i18n.m.common.api_library_delete_quarantine, args)
+    case 'library.delete.workInUse': return i18n.m.common.api_library_delete_work
     case 'library.pathMissing': return t(i18n.m.common.api_library_path_missing, args)
     case 'library.targetFolder.insideLibrary': return t(i18n.m.filesChoice.folder_inside_library, args)
     case 'library.targetFolder.workFolder': return i18n.m.filesChoice.folder_work

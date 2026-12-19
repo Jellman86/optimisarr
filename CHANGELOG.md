@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Deleting a library now stops its unfinished jobs and discards their files in `/work`. They were previously left behind, and only a server restart at least a week later could clear them. A library that has replaced files can now be deleted once none of its originals can still be restored; before, the request always failed with a server error. While originals are still in Quarantine, the library is kept and the message says how many to approve or restore first. No migration.
+
 - The replacement confirmation now says how long the original is kept, or that replacing cannot be undone. It previously promised a rollback at any time, even when Quarantine was set to delete originals after a number of days. One slow or failed answer no longer holds up the rest of the dashboard: a failed first load offers **Try again**, and history that cannot be read says so. The phone menu keeps keyboard focus while it is open and is skipped while closed, more phone controls are 44px tall, errors are announced once, and the selected **Quick jump** option is visible in high contrast. The Linux worker page no longer flashes **Cannot reach this sidecar** during a refresh. No migration.
 
 - Pages now hold still while they load. The status strip keeps its height, and the Dashboard, Queue and Quarantine draw their panels together instead of rearranging as each answer arrives. The Dashboard also asks for its figures at once rather than one after another, and no longer shows **Needs attention** before the first health check has answered. No migration.
