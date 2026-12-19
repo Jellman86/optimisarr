@@ -1,3 +1,4 @@
+using Optimisarr.Core.Tools;
 using System.Diagnostics;
 using System.Globalization;
 using System.Text.Json;
@@ -202,6 +203,7 @@ public sealed class SourceWindowBytesProbe(string? ffprobeCommand = null) : ISou
             CreateNoWindow = true
         };
 
+        using var trace = ToolTrace.Start(process.StartInfo);
         try
         {
             process.Start();
@@ -216,7 +218,7 @@ public sealed class SourceWindowBytesProbe(string? ffprobeCommand = null) : ISou
         {
             var stdout = await process.StandardOutput.ReadToEndAsync(cancellationToken);
             await process.WaitForExitAsync(cancellationToken);
-            await stderrTask;
+            trace.Completed(process.ExitCode, await stderrTask);
             return process.ExitCode == 0 ? stdout : null;
         }
         catch (OperationCanceledException)

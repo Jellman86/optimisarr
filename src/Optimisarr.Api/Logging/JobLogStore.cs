@@ -36,6 +36,7 @@ public sealed class JobLogStore(LoggingSettings settings, LogPaths paths, LogSec
     private sealed record Line(int JobId, JobLogEntry Entry) : Item;
     private sealed record ServerLine(JobLogEntry Entry) : Item;
     private sealed record Identify(int JobId, DateTimeOffset EnqueuedAt, bool IsNew) : Item;
+    private sealed record Remove(int JobId) : Item;
     private sealed record Flush(TaskCompletionSource Done) : Item;
 
     private sealed class JobState
@@ -45,6 +46,8 @@ public sealed class JobLogStore(LoggingSettings settings, LogPaths paths, LogSec
         public bool DetailStopped;
         public bool Full;
         public DateTimeOffset? EnqueuedAt;
+        /// <summary>The last step written, so a check that repeats every few seconds is recorded once.</summary>
+        public string? LastStep;
         /// <summary>The folder this job's file is in. A running job finishes where it began.</summary>
         public string? Folder;
     }
@@ -66,6 +69,11 @@ public sealed class JobLogStore(LoggingSettings settings, LogPaths paths, LogSec
 
     private string Configured => settings.Current.Folder.Value;
     private string Folder => _usingFallback ? paths.DefaultFolder : Configured;
+
+    /// <summary>
+    /// Until disposed, commands run and messages logged by this asynchronous work go to the job's log.
+    /// </summary>
+    public IDisposable EnterJob(int jobId) => JobLogScope.Enter(this, settings, jobId);
 
     /// <summary>Starts writing. Lines offered earlier wait in the queue until the known secrets are loaded.</summary>
     public void Start()
@@ -95,6 +103,9 @@ public sealed class JobLogStore(LoggingSettings settings, LogPaths paths, LogSec
     /// </summary>
     public void Begin(int jobId, DateTimeOffset enqueuedAt, bool isNew) => _queue.Writer.TryWrite(new Identify(jobId, enqueuedAt, isNew));
 
+    /// <summary>Removes a deleted job's log, after anything already queued for it. The hourly tidy-up catches any it misses.</summary>
+    public void Forget(int jobId) => _queue.Writer.TryWrite(new Remove(jobId));
+
     /// <summary>Waits until everything offered so far has been written, for at most <paramref name="timeout"/>.</summary>
     public async Task<bool> FlushAsync(TimeSpan timeout)
     {
@@ -110,6 +121,8 @@ public sealed class JobLogStore(LoggingSettings settings, LogPaths paths, LogSec
     }
 
     public bool UsingFallback => _usingFallback;
+
+    public bool Unavailable => _unavailable;
 
     public LogStorageStatus Status() => new(Folder, _usingFallback, _unavailable,
         LogFiles.JobLogs(Folder).Sum(file => file.SizeBytes) + LogFiles.ServerLogs(Folder).Sum(Length));
@@ -133,16 +146,10 @@ public sealed class JobLogStore(LoggingSettings settings, LogPaths paths, LogSec
     public async Task DeleteAsync(IReadOnlyCollection<int> jobIds, CancellationToken cancellationToken)
     {
         if (jobIds.Count == 0) return;
-        var folders = AllFolders().ToList();
         await _files.WaitAsync(cancellationToken);
         try
         {
-            foreach (var jobId in jobIds)
-            {
-                foreach (var folder in folders) LogFiles.TryDelete(LogFiles.JobFile(folder, jobId));
-                _jobs.Remove(jobId);
-                _dropped.TryRemove(jobId, out _);
-            }
+            foreach (var jobId in jobIds) RemoveFiles(jobId);
         }
         finally { _files.Release(); }
     }
@@ -248,6 +255,12 @@ public sealed class JobLogStore(LoggingSettings settings, LogPaths paths, LogSec
 
     private void Write(Item item, OpenLog output)
     {
+        if (item is Remove removed)
+        {
+            output.Close();
+            RemoveFiles(removed.JobId);
+            return;
+        }
         if (item is Identify identify)
         {
             var state = State(identify.JobId);
@@ -255,10 +268,8 @@ public sealed class JobLogStore(LoggingSettings settings, LogPaths paths, LogSec
             if (identify.IsNew)
             {
                 output.Close();
-                foreach (var folder in AllFolders())
-                    LogFiles.TryDelete(LogFiles.JobFile(folder, identify.JobId));
+                RemoveFiles(identify.JobId);
                 _jobs[identify.JobId] = new JobState { EnqueuedAt = identify.EnqueuedAt, Loaded = true, Folder = Folder };
-                _dropped.TryRemove(identify.JobId, out _);
             }
             return;
         }
@@ -297,6 +308,13 @@ public sealed class JobLogStore(LoggingSettings settings, LogPaths paths, LogSec
         }
     }
 
+    private void RemoveFiles(int jobId)
+    {
+        foreach (var folder in AllFolders()) LogFiles.TryDelete(LogFiles.JobFile(folder, jobId));
+        _jobs.Remove(jobId);
+        _dropped.TryRemove(jobId, out _);
+    }
+
     private void WriteToFolder(Item item, OpenLog output)
     {
         if (item is ServerLine server) WriteServerLine(server.Entry, output);
@@ -312,6 +330,11 @@ public sealed class JobLogStore(LoggingSettings settings, LogPaths paths, LogSec
 
         var attempt = entry.Attempt == CurrentAttempt ? state.Attempt : entry.Attempt;
         entry = Clean(entry) with { Attempt = attempt };
+        if (!entry.IsDetail)
+        {
+            if (entry.Text == state.LastStep && attempt == state.Attempt) return;
+            state.LastStep = entry.Text;
+        }
         state.Attempt = attempt;
 
         var stream = output.Open(path);

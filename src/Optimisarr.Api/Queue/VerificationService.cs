@@ -1,3 +1,4 @@
+using Optimisarr.Core.Tools;
 using System.Diagnostics;
 using Optimisarr.Api.Library;
 using Optimisarr.Core.Domain;
@@ -837,6 +838,7 @@ public sealed class VerificationService(
             process.StartInfo.ArgumentList.Add(argument);
         }
 
+        using var trace = ToolTrace.Start(process.StartInfo);
         process.Start();
         var stdoutTask = process.StandardOutput.ReadToEndAsync(cancellationToken);
         var stderrTask = process.StandardError.ReadToEndAsync(cancellationToken);
@@ -857,6 +859,7 @@ public sealed class VerificationService(
 
         await stdoutTask;
         var error = await stderrTask;
+        trace.Completed(process.ExitCode, error);
         return (process.ExitCode, process.ExitCode == 0 ? null : LastLines(error, 8));
     }
 

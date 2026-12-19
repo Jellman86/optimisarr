@@ -1,3 +1,4 @@
+using Optimisarr.Core.Tools;
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Globalization;
@@ -256,6 +257,7 @@ public sealed class SourceTimelinePreflight(
             CreateNoWindow = true
         };
 
+        using var trace = ToolTrace.Start(process.StartInfo);
         try
         {
             process.Start();
@@ -270,7 +272,7 @@ public sealed class SourceTimelinePreflight(
         {
             var stdout = await process.StandardOutput.ReadToEndAsync(cancellationToken);
             await process.WaitForExitAsync(cancellationToken);
-            await stderr;
+            trace.Completed(process.ExitCode, await stderr);
             return process.ExitCode == 0 ? SourceTailTimelineParser.Parse(stdout) : null;
         }
         catch (OperationCanceledException)

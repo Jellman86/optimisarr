@@ -121,6 +121,11 @@ builder.Services.AddSingleton<LoggingSettings>();
 builder.Services.AddSingleton(services => new LogSecrets(services.GetRequiredService<IServiceScopeFactory>(), adminToken));
 builder.Services.AddSingleton<JobLogStore>();
 builder.Services.AddSingleton<LogHousekeeping>();
+builder.Services.AddSingleton<IJobActivitySink, JobLogFeed>();
+builder.Services.AddSingleton<LogFileLoggerProvider>();
+builder.Services.AddSingleton<ILoggerProvider>(services => services.GetRequiredService<LogFileLoggerProvider>());
+// The provider decides for itself whether the level is Verbose; the container log keeps its own filter.
+builder.Logging.AddFilter<LogFileLoggerProvider>("Optimisarr", LogLevel.Debug);
 builder.Services.AddHostedService<LogHousekeepingWorker>();
 builder.Services.AddSingleton(RemoteWorkersFeature.FromEnvironment());
 builder.Services.AddScoped<SettingsStore>();
@@ -240,6 +245,7 @@ builder.Services.Configure<Microsoft.AspNetCore.ResponseCompression.GzipCompress
     options => options.Level = System.IO.Compression.CompressionLevel.Fastest);
 
 var app = builder.Build();
+app.Services.GetRequiredService<LogFileLoggerProvider>().WriteTo(app.Services.GetRequiredService<JobLogStore>());
 
 if (!AdminTokenAuth.Required(adminToken))
 {
@@ -360,6 +366,7 @@ app.MapArrWebhookEndpoints();
 app.MapCalibrationEndpoints();
 
 app.MapMediaAndQueueEndpoints();
+app.MapLoggingEndpoints();
 app.MapBatchEndpoints();
 app.MapExactDuplicateEndpoints();
 

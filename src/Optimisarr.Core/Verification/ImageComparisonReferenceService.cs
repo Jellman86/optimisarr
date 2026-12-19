@@ -1,3 +1,4 @@
+using Optimisarr.Core.Tools;
 using System.Diagnostics;
 
 namespace Optimisarr.Core.Verification;
@@ -38,6 +39,7 @@ public sealed class ImageComparisonReferenceService(string? ffmpegCommand = null
                 process.StartInfo.ArgumentList.Add(argument);
             }
 
+            using var trace = ToolTrace.Start(process.StartInfo);
             process.Start();
             var stdout = process.StandardOutput.ReadToEndAsync(cancellationToken);
             var stderr = process.StandardError.ReadToEndAsync(cancellationToken);
@@ -53,6 +55,7 @@ public sealed class ImageComparisonReferenceService(string? ffmpegCommand = null
 
             await stdout;
             var error = await stderr;
+            trace.Completed(process.ExitCode, error);
             return process.ExitCode == 0 && File.Exists(outputPath)
                 ? new ImageComparisonReferenceResult(true, null)
                 : new ImageComparisonReferenceResult(

@@ -191,6 +191,7 @@ public sealed class QualityScoreService(
             var referenceDecode = new VmafDecodedFrameProgress("reference", tracked.ReferenceEndFrame);
             var candidateDecode = new VmafDecodedFrameProgress("candidate", tracked.CandidateEndFrame);
             using var process = CreateProcess(executable, tracked.Command.Arguments);
+            using var trace = ToolTrace.Start(process.StartInfo);
             process.Start();
             using var stalled = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             using var readers = new CancellationTokenSource();
@@ -243,6 +244,7 @@ public sealed class QualityScoreService(
             }
 
             exitCode = process.ExitCode;
+            trace.Completed(exitCode, stderr);
         }
         catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException)
         {
@@ -319,12 +321,13 @@ public sealed class QualityScoreService(
                     executable,
                     TimelineAlignmentProbe.Prepare(measurement.Arguments));
                 duration = TimelineAlignmentProbe.Duration(measurement.Arguments);
+                using var trace = ToolTrace.Start(process.StartInfo);
                 process.Start();
                 var stderr = process.StandardError.ReadToEndAsync(probeTimeout.Token);
                 try
                 {
                     await process.WaitForExitAsync(probeTimeout.Token);
-                    await stderr;
+                    trace.Completed(process.ExitCode, await stderr);
                 }
                 catch (OperationCanceledException)
                 {

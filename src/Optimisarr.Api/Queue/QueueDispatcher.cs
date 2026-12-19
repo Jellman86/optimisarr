@@ -4,6 +4,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using Microsoft.AspNetCore.SignalR;
 using Microsoft.EntityFrameworkCore;
+using Optimisarr.Api.Logging;
 using Optimisarr.Api.Library;
 using Optimisarr.Api.Deduplication;
 using Optimisarr.Api.Diagnostics;
@@ -47,6 +48,7 @@ public sealed partial class QueueDispatcher(
     ActiveEncodeRegistry encodes,
     FileOperationClaims claims,
     PerceptualResourceAdmission perceptualResources,
+    JobLogStore jobLogs,
     ILogger<QueueDispatcher> logger) : BackgroundService
 {
     private readonly LocalCapacityBackoff _nativeCapacityHolds = new(TimeProvider.System);
@@ -698,6 +700,7 @@ public sealed partial class QueueDispatcher(
     /// </summary>
     internal async Task VerifyDeliveredAsync(int jobId, int executionAttempt, CancellationToken cancellationToken)
     {
+        using var jobLog = jobLogs.EnterJob(jobId);
         try
         {
             string? candidatePath;
@@ -1039,6 +1042,7 @@ public sealed partial class QueueDispatcher(
 
     internal async Task RunJobAsync(int jobId, int executionAttempt, CancellationToken cancellationToken)
     {
+        using var jobLog = jobLogs.EnterJob(jobId);
         var nativeReservations = new List<IDisposable>();
         try
         {
@@ -1649,6 +1653,7 @@ public sealed partial class QueueDispatcher(
         bool forceStrictVerification = false,
         string? vmafModel = null)
     {
+        using var jobLog = jobLogs.EnterJob(jobId);
         JobWork? prepared;
         try
         {
@@ -3405,6 +3410,7 @@ public sealed partial class QueueDispatcher(
             process.StartInfo.ArgumentList.Add(argument);
         }
 
+        using var trace = ToolTrace.Start(process.StartInfo);
         process.Start();
 
         // Make this ffmpeg visible to the metrics broadcaster so it can read the process's GPU
@@ -3425,7 +3431,7 @@ public sealed partial class QueueDispatcher(
             progressMap,
             stallMonitor,
             cancellationToken);
-        var stderrTask = ReadStderrAsync(process, cancellationToken);
+        var stderrTask = ReadStderrAsync(process, trace, cancellationToken);
 
         EncodeWaitResult? stopped = null;
         try
@@ -3451,6 +3457,8 @@ public sealed partial class QueueDispatcher(
 
         await progressTask;
         var stderr = await stderrTask;
+        // Stopped on purpose: the reason is recorded as the job's, not as FFmpeg failing.
+        if (stopped is null) trace.Completed(process.ExitCode);
         if (stopped?.BudgetExceededAtBytes is { } observed)
         {
             return new FfmpegRun(-1,
@@ -3668,6 +3676,7 @@ public sealed partial class QueueDispatcher(
     // identical copies of something harmless. The full log keeps every copy.
     private static async Task<FfmpegStderr> ReadStderrAsync(
         Process process,
+        ToolRun trace,
         CancellationToken cancellationToken)
     {
         var tail = new Queue<string>();
@@ -3678,6 +3687,7 @@ public sealed partial class QueueDispatcher(
         while ((line = await process.StandardError.ReadLineAsync(cancellationToken)) is not null)
         {
             log.Append(line);
+            trace.Line(line);
             if (!seen.Add(line))
             {
                 continue;

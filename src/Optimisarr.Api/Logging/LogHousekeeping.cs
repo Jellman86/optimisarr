@@ -38,6 +38,7 @@ public sealed class LogHousekeeping(LoggingSettings settings, LogSecrets secrets
         try
         {
             await settings.ReloadAsync(cancellationToken);
+            await secrets.ReloadAsync(cancellationToken);
             await store.RecheckFolderAsync(cancellationToken);
             var status = store.Status();
 

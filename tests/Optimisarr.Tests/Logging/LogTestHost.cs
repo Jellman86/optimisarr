@@ -13,6 +13,7 @@ namespace Optimisarr.Tests.Logging;
 internal sealed class LogTestHost : IAsyncDisposable
 {
     private readonly ServiceProvider _services;
+    private readonly SwitchedSink _activity = new();
     private readonly List<JobLogStore> _stores = [];
 
     public string Root { get; }
@@ -30,6 +31,7 @@ internal sealed class LogTestHost : IAsyncDisposable
         Paths = new(DefaultFolder, Path.Combine(root, "work"), Path.Combine(root, "trash"));
         var services = new ServiceCollection();
         services.AddDbContext<OptimisarrDbContext>(options => options.UseSqlite($"Data Source={Path.Combine(root, "test.db")};Pooling=False"));
+        services.AddSingleton<IJobActivitySink>(_activity);
         services.AddScoped<SettingsStore>();
         _services = services.BuildServiceProvider();
     }
@@ -83,6 +85,16 @@ internal sealed class LogTestHost : IAsyncDisposable
             id = job.Id;
         });
         return id;
+    }
+
+    /// <summary>From here on, saved job changes are written to their logs, as in the running server.</summary>
+    public void RecordActivity() => _activity.Target = new JobLogFeed(Store, Secrets, TimeProvider.System, NullLogger<JobLogFeed>.Instance);
+
+    private sealed class SwitchedSink : IJobActivitySink
+    {
+        public IJobActivitySink? Target { get; set; }
+        public void Record(IReadOnlyList<JobActivity> activity) => Target?.Record(activity);
+        public void CredentialsChanged() => Target?.CredentialsChanged();
     }
 
     public void Say(int jobId, string text, JobLogKind kind = JobLogKind.Step, JobLogLevel level = JobLogLevel.Info,

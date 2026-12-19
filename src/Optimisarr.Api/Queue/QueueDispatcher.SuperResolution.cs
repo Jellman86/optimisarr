@@ -269,12 +269,14 @@ public sealed partial class QueueDispatcher
         }
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeout.CancelAfter(TimeSpan.FromMinutes(2));
+        using var trace = ToolTrace.Start(process.StartInfo);
         process.Start();
         try
         {
             var output = process.StandardOutput.ReadToEndAsync(timeout.Token);
             var error = process.StandardError.ReadToEndAsync(timeout.Token);
             await process.WaitForExitAsync(timeout.Token);
+            trace.Completed(process.ExitCode, await error, await output);
             if (process.ExitCode != 0)
             {
                 throw new InvalidOperationException($"Probing {Path.GetFileName(path)} for super-resolution failed: {(await error).Trim()}");

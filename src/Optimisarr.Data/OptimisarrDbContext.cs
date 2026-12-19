@@ -2,8 +2,60 @@ using Microsoft.EntityFrameworkCore;
 
 namespace Optimisarr.Data;
 
-public sealed class OptimisarrDbContext(DbContextOptions<OptimisarrDbContext> options, IFileReservationKeys? fileKeys = null) : DbContext(options)
+public sealed class OptimisarrDbContext(DbContextOptions<OptimisarrDbContext> options, IFileReservationKeys? fileKeys = null,
+    IJobActivitySink? activity = null) : DbContext(options)
 {
+    private readonly List<JobActivity> _unpublished = [];
+
+    protected override void OnConfiguring(DbContextOptionsBuilder optionsBuilder)
+    {
+        if (activity is not null) optionsBuilder.AddInterceptors(JobActivityTransactionInterceptor.Instance);
+    }
+
+    /// <summary>
+    /// Records a status change made with a set-based update, which the change tracker never sees.
+    /// <paramref name="job"/> has already been reloaded.
+    /// </summary>
+    public void RecordJobTransition(Job job, JobStatus previous)
+    {
+        if (activity is null) return;
+        var after = JobActivityReader.State(job);
+        _unpublished.Add(new JobChanged(job.Id, job.ExecutionAttempt, after with { Status = previous, Error = null }, after));
+        if (Database.CurrentTransaction is null) PublishActivity();
+    }
+
+    internal void PublishActivity()
+    {
+        if (_unpublished.Count == 0) return;
+        var published = _unpublished.ToArray();
+        _unpublished.Clear();
+        activity?.Record(published);
+    }
+
+    internal void ForgetActivity() => _unpublished.Clear();
+
+    private async Task<int> SaveAndRecordAsync(bool acceptAllChangesOnSuccess, CancellationToken cancellationToken)
+    {
+        if (activity is null) return await base.SaveChangesAsync(acceptAllChangesOnSuccess, cancellationToken);
+
+        // Anything still held belongs to a transaction that was abandoned without being rolled back.
+        if (Database.CurrentTransaction is null) ForgetActivity();
+
+        var workerIds = ChangeTracker.Entries<JobLease>().Where(entry => entry.State is EntityState.Added or EntityState.Modified)
+            .Select(entry => entry.Entity.WorkerId).Distinct().ToArray();
+        var names = workerIds.Length == 0 ? []
+            : await Workers.AsNoTracking().Where(worker => workerIds.Contains(worker.Id))
+                .ToDictionaryAsync(worker => worker.Id, worker => worker.Name, cancellationToken);
+        var pending = JobActivityReader.Pending(this, names);
+        var credentialsChanged = JobActivityReader.ChangesCredentials(this);
+
+        var saved = await base.SaveChangesAsync(acceptAllChangesOnSuccess, cancellationToken);
+
+        _unpublished.AddRange(pending.Select(read => read()));
+        if (Database.CurrentTransaction is null) PublishActivity();
+        if (credentialsChanged) activity.CredentialsChanged();
+        return saved;
+    }
 
     public Task<bool> IsFileReservedAsync(int mediaFileId, string[] paths, CancellationToken token = default)
     {
@@ -45,7 +97,7 @@ public sealed class OptimisarrDbContext(DbContextOptions<OptimisarrDbContext> op
             .Select(entry => entry.Entity).ToArray();
         if (!checkAdmission && transitions.Length == 0 && archives.Length == 0 && leases.Length == 0 && replacements.Length == 0)
         {
-            return await base.SaveChangesAsync(acceptAllChangesOnSuccess, cancellationToken);
+            return await SaveAndRecordAsync(acceptAllChangesOnSuccess, cancellationToken);
         }
 
         // Reserve SQLite's write transaction before reading capture counters. Reuse an outer
@@ -63,7 +115,7 @@ public sealed class OptimisarrDbContext(DbContextOptions<OptimisarrDbContext> op
             await DiagnosticEventCapture.AppendLeaseAsync(this, lease, nowUtc, cancellationToken);
         foreach (var replacement in replacements)
             await DiagnosticEventCapture.AppendReplacementAsync(this, replacement, nowUtc, cancellationToken);
-        var saved = await base.SaveChangesAsync(acceptAllChangesOnSuccess, cancellationToken);
+        var saved = await SaveAndRecordAsync(acceptAllChangesOnSuccess, cancellationToken);
         await write.CommitAsync(cancellationToken);
         return saved;
     }

@@ -27,11 +27,11 @@ public sealed class LogReaderTests : IDisposable
         var first = LogReader.Read([file], new(Before: middle.Start, Limit: 2));
 
         Assert.Equal(["d", "e"], Texts(last));
-        Assert.Equal(true, last.HasEarlier);
+        Assert.True(last.HasEarlier);
         Assert.Equal(["b", "c"], Texts(middle));
-        Assert.Equal(true, middle.HasEarlier);
+        Assert.True(middle.HasEarlier);
         Assert.Equal(["a"], Texts(first));
-        Assert.Equal(false, first.HasEarlier);
+        Assert.False(first.HasEarlier);
     }
 
     [Fact]

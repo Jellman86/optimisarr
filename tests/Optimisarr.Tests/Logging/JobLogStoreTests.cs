@@ -86,7 +86,7 @@ public sealed class JobLogStoreTests
     public async Task A_full_log_says_so_once()
     {
         await using var host = await LogTestHost.CreateAsync(jobBytes: 5_000, reserved: 2_000);
-        for (var i = 0; i < 60; i++) host.Say(7, new string('x', 400));
+        for (var i = 0; i < 60; i++) host.Say(7, $"{i} " + new string('x', 400));
 
         var entries = await host.ReadAsync(7);
 

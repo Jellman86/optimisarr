@@ -45,6 +45,7 @@ public static class BoundedToolProcess
             }
         };
         foreach (var argument in arguments) process.StartInfo.ArgumentList.Add(argument);
+        using var trace = ToolTrace.Start(process.StartInfo);
         try
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -65,6 +66,7 @@ public static class BoundedToolProcess
             await Task.WhenAll(stdout, stderr, input, process.WaitForExitAsync(deadline.Token));
             var output = await stdout;
             var error = await stderr;
+            trace.Completed(process.ExitCode, error.Text);
             if (output.Truncated || error.Truncated)
             {
                 return new(-1, string.Empty, "Tool probe output exceeded its bounded capture limit.");
