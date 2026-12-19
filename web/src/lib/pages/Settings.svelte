@@ -1051,7 +1051,7 @@ let settings = $state<Settings>({
                     data-settings-room={room.key}
                     onclick={() => openRoomAt(room.key)}
                   >
-                    <span class="mt-0.5 flex h-8 w-8 flex-none items-center justify-center rounded-lg bg-raised text-ink-2 @2xl:mt-0" aria-hidden="true">
+                    <span class="mt-0.5 flex h-8 w-8 flex-none items-center justify-center rounded-lg bg-accent-soft text-accent-strong @2xl:mt-0" aria-hidden="true">
                       <Icon name={ROOM_ICONS[room.key]} class="h-4 w-4" />
                     </span>
                     <span class="flex min-w-0 flex-1 flex-col gap-1.5 @2xl:flex-row @2xl:items-center @2xl:gap-8">
@@ -1454,7 +1454,7 @@ let settings = $state<Settings>({
               </div>
               <div class="flex flex-wrap items-center gap-2">
                 {#if !w.enabled}<span class="badge tone-muted">{i18n.m.settings.disabled}</span>{/if}
-                {#if w.refreshOnReplace}{@render explainedBadge('tone-ok', i18n.m.settings.badge_refresh, i18n.m.settings.badge_refresh_title)}{/if}
+                {#if w.refreshOnReplace}{@render explainedBadge('tone-accent', i18n.m.settings.badge_refresh, i18n.m.settings.badge_refresh_title)}{/if}
                 {#if !w.showViewerNames}{@render explainedBadge('tone-neutral', i18n.m.settings.badge_viewers_hidden, i18n.m.settings.badge_viewers_hidden_title)}{/if}
                 {#if !w.hasToken}{@render explainedBadge('tone-warn', i18n.m.settings.badge_no_token, i18n.m.settings.badge_no_token_title)}{/if}
                 <button class="btn btn-sm btn-ghost" onclick={() => startEdit(w)}>{i18n.m.settings.edit}</button>
@@ -1530,7 +1530,7 @@ let settings = $state<Settings>({
                         <span class="font-medium text-ink-2">{server.name}</span>
                         <span class="block truncate font-mono text-caption text-ink-4">{server.uri}</span>
                       </span>
-                      <span class="badge flex-shrink-0 {server.local ? 'tone-ok' : 'tone-muted'}">
+                      <span class="badge flex-shrink-0 {server.local ? 'tone-accent' : 'tone-muted'}">
                         {server.local ? i18n.m.settings.badge_local : i18n.m.settings.badge_remote}
                       </span>
                     </button>
@@ -1729,7 +1729,7 @@ let settings = $state<Settings>({
             <div class="flex flex-wrap items-center gap-2">
               {#if !t.enabled}<span class="badge tone-muted">{i18n.m.settings.disabled}</span>{/if}
               {#if t.type === 'Telegram' && !t.hasToken}<span class="badge tone-warn">{i18n.m.settings.badge_no_token}</span>{/if}
-              {#if t.notifyOnReplacement}<span class="badge tone-ok">{i18n.m.settings.badge_replaced}</span>{/if}
+              {#if t.notifyOnReplacement}<span class="badge tone-accent">{i18n.m.settings.badge_replaced}</span>{/if}
               {#if t.notifyOnFailure}<span class="badge tone-warn">{i18n.m.settings.badge_failed}</span>{/if}
               <button class="btn btn-sm btn-ghost" onclick={() => testTarget(t)} disabled={testingTargetId !== null}>
                 {testingTargetId === t.id ? i18n.m.settings.testing : i18n.m.settings.send_test}

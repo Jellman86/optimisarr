@@ -20,9 +20,22 @@ Violet marks actions such as **Save** and the current selection. A band of colou
 advances as a file encodes. Verification uses blue, paused work uses gold and
 errors use raspberry. Look for the stage name and percentage beside the bar.
 
+On the dashboard, grey shows the space still used and the Pulse band shows
+the space reclaimed. A gold extension and a plus sign mean the file grew.
+In **Saved per day**, the height of each bar shows the saving. The dashed
+line marks the daily average, including quiet days. Tap a day to keep its
+figures on screen. Tap it again to return to the total. A filled violet dot
+means a machine is online. An empty ring means it is offline, and the app
+hides its old CPU and GPU readings. Select **Last problem** in the fleet
+list to read the full message from a worker.
+
 Turn on **Settings → System → Appearance → Colour-blind mode** for thicker
 progress bars, static stripes during encoding, diamond stage markers and
-stronger outlines. This browser follows your system’s increased contrast
+stronger outlines. Savings bars use stripes and the daily chart uses a single
+colour. Selected tabs and filters are underlined, and selected cards have an
+inset outline. Warning badges have dashed outlines and error badges have solid
+ones. CPU and GPU readings keep their labels and percentages, with notches
+on the GPU meter. This browser follows your system’s increased contrast
 preference until you choose a setting here. The change takes effect immediately
 and leaves other browsers alone. The Linux sidecar has its own switch at the
 bottom of its page.

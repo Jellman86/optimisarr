@@ -67,7 +67,11 @@
   let isMobile = $state(false)
   $effect(() => {
     const mq = window.matchMedia('(max-width: 767px)')
-    const update = () => (isMobile = mq.matches)
+    const update = () => {
+      isMobile = mq.matches
+      // The page beside an open drawer is inert; widening the window must not leave it that way.
+      if (!isMobile) layout.closeMobile()
+    }
     update()
     mq.addEventListener('change', update)
     return () => mq.removeEventListener('change', update)
@@ -89,6 +93,7 @@
      context above the tray's <main> (itself relative, so it would otherwise paint over the
      language menu where the menu overlaps the tray). -->
 <aside
+  inert={isMobile && !layout.mobileOpen}
   class="app-rail fixed inset-y-0 left-0 z-50 flex h-full w-64 flex-col transition-transform duration-(--motion-base) md:relative md:z-10 md:h-auto md:translate-x-0 md:rounded-[22px] md:transition-[width] {layout.mobileOpen
  ? 'translate-x-0'
  : '-translate-x-full'} {collapsed ? 'md:w-16' : 'md:w-60'}"
@@ -130,6 +135,7 @@
       <button
         class="nav-button relative"
         class:nav-button-active={isActive(item.path)}
+        aria-current={isActive(item.path) ? 'page' : undefined}
         class:nav-button-inactive={!isActive(item.path)}
         aria-label={railCollapsed ? (showActivity ? `${item.label} · ${activity.hardwareActive ? i18n.m.app.encoding_on_gpu : i18n.m.app.encoding_on_cpu}` : item.label) : undefined}
         title={railCollapsed ? item.label : undefined}
@@ -144,13 +150,13 @@
         {#if !railCollapsed}
           <span class="truncate">{item.label}</span>
           {#if !showActivity && badge(item.path)}
-            <span class="nav-badge">{badge(item.path)}</span>
+            <span class="nav-badge {item.path === '/quarantine' ? 'tone-warn' : 'tone-accent'}">{badge(item.path)}</span>
           {/if}
           {#if showActivity}
             <!-- A throbbing GPU chip means the GPU is doing the work; a snail means it's grinding
                  on the CPU. The count shows how many jobs are running. -->
             <span
-              class="ml-auto flex animate-pulse items-center gap-1 {activity.hardwareActive ? 'text-accent' : 'text-warn'}"
+              class="nav-activity ml-auto flex animate-pulse items-center gap-1 {activity.hardwareActive ? 'text-accent' : 'text-warn'}"
               title={activity.hardwareActive ? i18n.m.app.encoding_on_gpu : i18n.m.app.encoding_on_cpu}
             >
               <Icon name={activity.hardwareActive ? 'gpu' : 'snail'} class="h-4 w-4" />
@@ -161,7 +167,7 @@
         {:else if showActivity}
           <!-- Collapsed rail: a small throbbing dot, GPU in the accent or CPU in amber. -->
           <span
-            class="absolute right-1 top-1 h-2 w-2 animate-pulse rounded-full {activity.hardwareActive ? 'bg-accent' : 'bg-warn'}"
+            class="live-marker absolute right-1 top-1 h-2 w-2 animate-pulse rounded-full {activity.hardwareActive ? 'bg-accent' : 'bg-warn'}"
             title={activity.hardwareActive ? i18n.m.app.encoding_on_gpu : i18n.m.app.encoding_on_cpu}
           ></span>
         {/if}

@@ -544,7 +544,8 @@ dashboard: {
     health_ok: "In salute",
     // Dashboard results
     recent_results: 'Risultati recenti',
-    recent_results_hint: 'Ogni file ha superato la verifica prima di sostituire l’originale.',
+    recent_results_hint: 'Ogni file è stato controllato prima di essere messo al suo posto.',
+    history_unavailable: 'Non è stato ancora possibile caricarlo. Verrà fatto un nuovo tentativo a breve.',
     recent_results_empty: 'Ancora nulla di ottimizzato. I file completati compaiono qui con le dimensioni prima e dopo.',
     queue_history: 'Cronologia della coda',
     col_title: 'Titolo',
@@ -831,9 +832,9 @@ filter_all: 'Tutti ({count})',
     confirm_clear_pending_other:
       'Cancellare {count} processi in attesa (in coda + pronti a sostituire) e interrompere qualsiasi processo attivo?\n\nNessun file originale viene modificato. I processi pronti a sostituire perdono l’output ottimizzato e verranno nuovamente codificati se accodati.',
     confirm_replace:
-      'Sostituire l’originale con l’output verificato?\n\nL’originale viene prima spostato in quarantena e potrà essere ripristinato in qualsiasi momento.',
+      'Sostituire l’originale con l’output verificato?\n\nL’originale viene prima spostato in quarantena.',
     confirm_replace_all:
-      'Sostituire tutti i {count} output verificati?\n\nOgni originale viene spostato in quarantena prima della sostituzione e può essere ripristinato in qualsiasi momento.',
+      'Sostituire tutti i {count} output verificati?\n\nOgni originale viene spostato in quarantena prima della sostituzione.',
     now_encoding: 'Codifica in corso',
     now_probing: 'Analisi in corso',
     now_verifying: 'Verifica in corso',

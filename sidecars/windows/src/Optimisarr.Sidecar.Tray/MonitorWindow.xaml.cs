@@ -136,14 +136,22 @@ public partial class MonitorWindow : Window
             var (a, r, g, b) = SidecarTheme.Parse(light ? token.Light : token.Dark);
             Resources[token.Key] = new SolidColorBrush(Color.FromArgb(a, r, g, b));
         }
+        var spectrum = new LinearGradientBrush { StartPoint = new Point(0, 0.5), EndPoint = new Point(1, 0.5) };
+        foreach (var stop in SidecarTheme.Spectrum)
+        {
+            var (a, r, g, b) = SidecarTheme.Parse(light ? stop.Light : stop.Dark);
+            spectrum.GradientStops.Add(new GradientStop(Color.FromArgb(a, r, g, b), stop.Offset));
+        }
+        Resources[SidecarTheme.SpectrumKey] = spectrum;
+        Resources[SidecarTheme.MeterEdgeKey] = Brushes.Transparent;
         if (SystemParameters.HighContrast)
         {
             // A contrast theme states its own colours; a tinted chip would fight them.
             foreach (var token in SidecarTheme.Tokens)
                 Resources[token.Key] = token.Key.EndsWith("Soft", StringComparison.Ordinal) ? SystemColors.WindowBrush : SystemColors.WindowTextBrush;
+            Resources[SidecarTheme.SpectrumKey] = SystemColors.WindowTextBrush;
+            Resources[SidecarTheme.MeterEdgeKey] = SystemColors.WindowTextBrush;
         }
-        // A reduced-motion desktop still gets an honest activity label, without an animated sweep.
-        WorkProgress.IsIndeterminate = SystemParameters.ClientAreaAnimation;
     }
 
     private async Task PollAsync()

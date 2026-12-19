@@ -7,6 +7,7 @@
   import { formatSize } from './lib/format'
   import { theme } from './lib/stores/ui.svelte'
   import { brandAsset } from './lib/brand-style'
+  import LoadMeter from './lib/components/LoadMeter.svelte'
   import BrandCanvas from './lib/components/BrandCanvas.svelte'
   import { isChecking } from './lib/job-presentation'
   import Toggle from './lib/components/Toggle.svelte'
@@ -100,9 +101,11 @@
       speeds = nextSpeeds
       now = at
       error = false
-    } catch { if (!disposed) error = true }
+    } catch { if (!disposed && request === controller) error = true }
     finally {
       clearTimeout(timeout)
+      // A newer read replaced this one; it owns the page and the next poll.
+      if (request !== controller) return
       loading = false
       if (!disposed) timer = setTimeout(refresh, 2000)
     }
@@ -156,7 +159,7 @@
     </div>
     <div class="flex items-center gap-2">
       {#if server}
-        <a class="btn whitespace-nowrap" href={server}><span><span class="hidden sm:inline">Open{' '}</span>Optimisarr</span><Icon name="arrow-up-right" class="h-3.5 w-3.5" /></a>
+        <a class="btn btn-tinted whitespace-nowrap" href={server}><span><span class="hidden sm:inline">Open{' '}</span>Optimisarr</span><Icon name="arrow-up-right" class="h-3.5 w-3.5" /></a>
       {/if}
       <button class="btn btn-ghost btn-icon" onclick={() => theme.toggle()} aria-label={themeLabel} title={themeLabel}>
         <Icon name={theme.icon} class="h-4 w-4" />
@@ -179,16 +182,35 @@
       <!-- The main app's status strip: one state over why, and the few numbers that explain it. -->
       <section class="status-strip card" aria-label="Worker state">
         <div class="status-strip-state">
-          <span class="h-2 w-2 flex-none rounded-full {view.tone === 'live' ? 'live-marker animate-pulse bg-accent' : view.tone === 'ok' ? 'bg-ok' : view.tone === 'warn' ? 'bg-warn' : view.tone === 'bad' ? 'bg-bad' : 'bg-ink-4'}" aria-hidden="true"></span>
+          {#if view.tone === 'ok' || view.tone === 'live'}
+            <span class="fleet-dot fleet-online" class:live-marker={working} class:animate-pulse={working} aria-hidden="true"></span>
+          {:else if status.state === 'Unreachable' || view.tone === 'idle'}
+            <span class="fleet-dot" aria-hidden="true"></span>
+          {:else}
+            <span class="h-2 w-2 flex-none rounded-full {view.tone === 'warn' ? 'bg-warn' : 'bg-bad'}" aria-hidden="true"></span>
+          {/if}
           <div class="status-strip-text">
             <span class="sr-only">State:</span>
-            <span class="status-strip-label text-sm font-semibold {view.tone === 'live' ? 'text-accent' : view.tone === 'warn' ? 'text-warn' : view.tone === 'bad' ? 'text-bad' : 'text-ink'}">{view.label}</span>
+            <span class="status-strip-label text-sm font-semibold {view.tone === 'live' || view.tone === 'ok' ? 'text-accent' : view.tone === 'warn' ? 'text-warn' : view.tone === 'bad' ? 'text-bad' : 'text-ink'}">{view.label}</span>
             <span class="status-strip-reason text-label">{view.detail}</span>
           </div>
         </div>
         <div class="status-strip-fact"><span class="label mb-0">Slots</span><span class="text-sm font-semibold tabular-nums text-ink">{status.jobs.length} / {status.concurrency}</span></div>
-        <div class="status-strip-fact"><span class="label mb-0">CPU</span><span class="text-sm font-semibold tabular-nums text-ink">{cpu != null ? `${cpu}%` : '—'}</span></div>
-        <div class="status-strip-fact"><span class="label mb-0">GPU</span><span class="text-sm font-semibold tabular-nums text-ink">{gpu != null ? `${gpu}%` : '—'}</span>{#if status.metrics?.gpuEngine}<span class="text-xs text-ink-3" data-gpu-engine>{status.metrics.gpuEngine} engine</span>{/if}</div>
+        {#each ['cpu', 'gpu'] as const as resource}
+          {@const reading = resource === 'cpu' ? cpu : gpu}
+          <div class="status-strip-fact tabular-nums">
+            <span class="grid gap-1">
+              <span class="flex items-baseline justify-between gap-2 text-sm font-semibold text-ink">
+                <span class="label mb-0">{resource.toUpperCase()}</span>
+                {reading != null ? reading + '%' : '—'}
+              </span>
+              {#if reading != null}<LoadMeter {resource} percent={reading} compact />{/if}
+            </span>
+            {#if resource === 'gpu' && status.metrics?.gpuEngine}
+              <span class="text-xs text-ink-3" data-gpu-engine>{status.metrics.gpuEngine} engine</span>
+            {/if}
+          </div>
+        {/each}
         <div class="status-strip-fact status-strip-optional"><span class="label mb-0">Free in {status.storage.kind === 'RAM' ? 'RAM' : status.storage.kind.toLowerCase()}</span><span class="text-sm font-semibold tabular-nums text-ink">{formatSize(status.storage.freeBytes)}</span></div>
       </section>
 
@@ -281,7 +303,7 @@
                 <div class="flex flex-wrap items-center gap-2">
                   <span class="inline-flex items-center gap-1.5 text-micro font-medium text-accent"><span class="h-1.5 w-1.5 live-marker animate-pulse rounded-full bg-accent" aria-hidden="true"></span>{STAGES[step].active}</span>
                   <Chip mono>{job.encoder}</Chip>
-                  {#if job.hardwareDecoder}<Chip tone="ok">GPU decode · <span class="font-mono">{job.hardwareDecoder}</span></Chip>{:else}<Chip tone="muted">Software decode</Chip>{/if}
+                  {#if job.hardwareDecoder}<Chip tone="accent">GPU decode · <span class="font-mono">{job.hardwareDecoder}</span></Chip>{:else}<Chip tone="muted">Software decode</Chip>{/if}
                   {#if job.startedAt}<span class="ml-auto text-micro tabular-nums text-ink-3">{sinceLabel(job.startedAt, now)} on this worker</span>{/if}
                 </div>
                 <h2 class="job-title">{job.title}</h2>
@@ -318,7 +340,7 @@
               <figure class="frame" class:audio-spectrum={job.kind === 'Audio'} class:frame-empty={job.previewRevision === 0 && job.kind !== 'Audio'}>
                 {#if job.previewRevision > 0}
                   <img src={`/api/sidecar/jobs/${job.jobId}/preview?v=${job.previewRevision}`} alt={job.kind === 'Audio' ? `Source audio spectrogram of ${job.title}` : `Latest frame of ${job.title}`} />
-                  <figcaption><span class="h-1.5 w-1.5 animate-pulse rounded-full bg-bad" aria-hidden="true"></span>{job.kind === 'Audio' ? 'Source spectrum' : 'Live frame'}</figcaption>
+                  <figcaption class="scheme-dark"><span class="h-1.5 w-1.5 live-marker rounded-full bg-accent" aria-hidden="true"></span>{job.kind === 'Audio' ? 'Source spectrum' : 'Live frame'}</figcaption>
                 {:else}
                   <span class="text-xs text-ink-3">{job.kind === 'Audio' ? 'Spectrum appears once encoding starts' : job.stage === 'FetchingSource' ? 'Frames appear once encoding starts' : 'Waiting for a frame'}</span>
                 {/if}
@@ -329,7 +351,7 @@
             </article>
           {:else}
             <div class="px-5 py-8 text-center">
-              <p class="text-base font-semibold text-ink">{status.state === 'Connected' ? 'Ready for work' : view.label}</p>
+              <p class="text-base font-semibold" class:text-accent={status.state === 'Connected'}>{status.state === 'Connected' ? 'Ready for work' : view.label}</p>
               <p class="mx-auto mt-1 max-w-xl text-sm text-ink-3">
                 {#if status.state === 'Connected'}Nothing assigned right now. Jobs arrive when a library allows workers and this machine can run its encoder.
                 {:else if status.state === 'Draining'}Taking no new jobs. Resume it from Settings → Workers on the server.
@@ -374,7 +396,7 @@
             <p class="label mt-3">Audio encoders</p>
             <div class="flex flex-wrap gap-1.5">{#each status.capabilities.audioEncoders ?? [] as encoder}<Chip mono>{encoder}</Chip>{:else}<span class="text-sm text-ink-3">None reported</span>{/each}</div>
             <p class="label mt-3">Hardware decode</p>
-            <div class="flex flex-wrap gap-1.5">{#each status.capabilities.hardwareDecoders as decoder}<Chip tone="ok" mono>{decoder}</Chip>{:else}<span class="text-sm text-ink-3">Software only</span>{/each}</div>
+            <div class="flex flex-wrap gap-1.5">{#each status.capabilities.hardwareDecoders as decoder}<Chip tone="accent" mono>{decoder}</Chip>{:else}<span class="text-sm text-ink-3">Software only</span>{/each}</div>
             <p class="label mt-3">Quality measurement</p>
             <Chip>{status.capabilities.vmaf === 'Cuda' ? 'VMAF · CUDA' : status.capabilities.vmaf === 'Cpu' ? 'VMAF · CPU' : 'Unavailable'}</Chip>
           {:else}
@@ -420,12 +442,12 @@
   .poster img { width: 100%; height: 100%; object-fit: cover; }
   .job-title { margin: .5rem 0 .9rem; font-size: 1.3rem; line-height: 1.3; letter-spacing: -.025em; font-weight: 600; color: var(--ink); overflow-wrap: anywhere; }
   .readout { display: flex; flex-wrap: wrap; align-items: baseline; gap: .4rem 1rem; margin: .6rem 0 .25rem; font-size: .75rem; color: var(--ink-3); font-variant-numeric: tabular-nums; }
-  .readout strong { font-size: 1rem; color: var(--ink); font-weight: 600; }
+  .readout strong { font-size: 1rem; color: var(--accent); font-weight: 600; }
   .frame { position: relative; margin: 0; aspect-ratio: 16 / 9; border-radius: .6rem; overflow: hidden; display: grid; place-items: center; background: var(--sunken); box-shadow: var(--inset-1); align-self: start; }
   .spectrum-caption { grid-column: 2 / -1; }
   .audio-spectrum { aspect-ratio: 10 / 3; }
   .frame img { width: 100%; height: 100%; object-fit: contain; background: #000; }
-  .frame figcaption { position: absolute; left: .5rem; top: .5rem; display: flex; align-items: center; gap: .35rem; padding: .15rem .45rem; border-radius: 999px; background: rgba(0, 0, 0, .6); color: #fff; font: 600 .625rem/1 var(--font-sans); letter-spacing: .08em; text-transform: uppercase; }
+  .frame figcaption { position: absolute; left: .5rem; top: .5rem; display: flex; align-items: center; gap: .35rem; padding: .15rem .45rem; border-radius: 999px; background: rgba(0, 0, 0, .72); color: #fff; font: 600 .625rem/1 var(--font-sans); letter-spacing: .08em; text-transform: uppercase; }
   .flow { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: .5rem; padding: 1rem; }
   .flow li { display: flex; flex-direction: column; gap: .45rem; padding: .7rem .75rem; border-radius: .6rem; font-size: .75rem; line-height: 1.35; color: var(--ink-3); background: var(--sunken); box-shadow: var(--inset-1); }
   .flow li strong { display: block; font-size: .8125rem; color: var(--ink-2); }

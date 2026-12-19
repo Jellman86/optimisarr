@@ -11,8 +11,8 @@ namespace Optimisarr.Sidecar.Tray;
 /// Everything else in the tray is Windows' own Fluent theme, so it looks like the PC it runs on
 /// and follows its light, dark, accent and contrast settings. The exception is a state: the web
 /// interface, this tray and the Mac menu say "working", "no server" and "revoked" in the same
-/// colours, chosen to stay apart under colour-blindness — success is blue rather than green, a
-/// hold-up gold, a fault raspberry. Each value is written exactly as <c>web/src/app.css</c> writes
+/// colours, chosen to stay apart under colour-blindness: a connected or working machine is
+/// violet, verification blue, a hold-up gold, a fault raspberry. CPU is violet and GPU orchid. Each value is written exactly as <c>web/src/app.css</c> writes
 /// it, with the token named in the comment; <c>scripts/tests/test_sidecar_theme.py</c> fails if
 /// this file, the Mac menu's <c>Instrument.swift</c> and the stylesheet drift apart. The key is
 /// the XAML resource name.
@@ -21,8 +21,28 @@ internal static class SidecarTheme
 {
     internal sealed record Token(string Key, string Light, string Dark);
 
+    internal sealed record SpectrumStop(double Offset, string Light, string Dark);
+
+    internal const string SpectrumKey = "PulseSpectrum";
+    /// <summary>A meter track's outline: invisible normally, drawn under a contrast theme.</summary>
+    internal const string MeterEdgeKey = "MeterEdge";
+
+    /// <summary>The stylesheet's --pulse-spectrum, left to right: what encoding is drawn in.</summary>
+    internal static readonly IReadOnlyList<SpectrumStop> Spectrum =
+    [
+        new(0, Light: "#7135c9", Dark: "#a779ff"),
+        new(0.34, Light: "#ad259d", Dark: "#e16cde"),
+        new(0.64, Light: "#cc275a", Dark: "#ff7192"),
+        new(0.84, Light: "#c34b24", Dark: "#ff9162"),
+        new(1, Light: "#a66b00", Dark: "#ffcc57"),
+    ];
+
     internal static readonly IReadOnlyList<Token> Tokens =
     [
+        new("Accent", Light: "#6d32bf", Dark: "#c3a6ff"),                                  // --accent
+        new("AccentStrong", Light: "#522494", Dark: "#e2d2ff"),                            // --accent-strong
+        new("AccentSoft", Light: "rgba(113, 53, 201, 0.10)", Dark: "rgba(185, 153, 255, 0.15)"), // --accent-soft
+        new("Orchid", Light: "#922789", Dark: "#eb9ce9"),                                  // --pulse-orchid
         new("Ok", Light: "#0062cc", Dark: "#4ea1ff"),                                      // --ok
         new("OkStrong", Light: "#004593", Dark: "#bcdaff"),                                // --ok-strong
         new("OkSoft", Light: "rgba(0, 98, 204, 0.1)", Dark: "rgba(78, 161, 255, 0.15)"),   // --ok-soft

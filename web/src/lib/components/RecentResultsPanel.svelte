@@ -1,6 +1,7 @@
 <script lang="ts">
+  import SizeMeter from './SizeMeter.svelte'
   import type { OptimisationResult } from '../api'
-  import { formatAbsoluteDateTime, formatDateTime, formatSize, mediaTitle, sizeBarShares, sizeChangeStatus } from '../format'
+  import { formatAbsoluteDateTime, formatDateTime, formatSize, mediaTitle } from '../format'
   import { i18n } from '../i18n/i18n.svelte'
   import { router } from '../stores/ui.svelte'
   import DataTable from './DataTable.svelte'
@@ -8,7 +9,7 @@
   import SizeChange from './SizeChange.svelte'
   import Thumbnail from './Thumbnail.svelte'
 
-  let { results }: { results: OptimisationResult[] | null } = $props()
+  let { results, unavailable = false }: { results: OptimisationResult[] | null; unavailable?: boolean } = $props()
 
   let now = $state(new Date())
   $effect(() => {
@@ -21,13 +22,13 @@
 <section class="results card @container flex h-full flex-col overflow-clip" aria-labelledby="recent-results-heading">
   <PanelHeader as="h2" id="recent-results-heading" title={i18n.m.dashboard.recent_results} hint={i18n.m.dashboard.recent_results_hint} hintClass="hidden @min-[88rem]:inline">
     {#snippet trailing()}
-      <button class="rounded text-xs font-semibold text-accent hover:underline focus-ring" onclick={() => router.go('/queue')}>
+      <button class="touch-area rounded text-xs font-semibold text-accent hover:underline focus-ring" onclick={() => router.go('/queue')}>
         {i18n.m.dashboard.queue_history}
       </button>
     {/snippet}
   </PanelHeader>
 
-  <DataTable bare density="compact" rowCount={results?.length ?? 0} loading={results === null} labelledby="recent-results-heading">
+  <DataTable bare density="compact" rowCount={results?.length ?? 0} loading={results === null && !unavailable} labelledby="recent-results-heading">
     {#snippet head()}
       <tr>
         <th scope="col" class="data-table-primary">{i18n.m.dashboard.col_title}</th>
@@ -42,8 +43,6 @@
     {/snippet}
     {#each results ?? [] as result (result.jobId)}
       {@const title = mediaTitle(result.relativePath)}
-      {@const status = sizeChangeStatus(result.sourceSizeBytes, result.outputSizeBytes)}
-      {@const shares = sizeBarShares(result.sourceSizeBytes, result.outputSizeBytes)}
       <tr>
         <td class="data-table-primary">
           <div class="flex min-w-0 items-center gap-3">
@@ -61,19 +60,7 @@
         <td class="max-sm:flex-1 max-sm:self-baseline">
           <div class="flex min-w-0 flex-col gap-1.5">
             <span class="truncate text-xs tabular-nums">{formatSize(result.sourceSizeBytes)} → {formatSize(result.outputSizeBytes)}</span>
-            <!-- The bar is measured against whichever of the two files is the larger one, so a
-                 file that grew shows the part that overflows the source instead of a full bar
-                 that reads as a saving. -->
-            <span class="block h-1.5 overflow-hidden rounded-full bg-[var(--raised)]" aria-hidden="true">
-              {#if shares !== null && status === 'grew'}
-                <span class="flex h-full">
-                  <span class="block h-full rounded-l-full bg-ink-4" style="width: {shares.source}%"></span>
-                  <span class="block h-full rounded-r-full bg-warn" style="width: {shares.output - shares.source}%"></span>
-                </span>
-              {:else if shares !== null}
-                <span class="block h-full rounded-full {status === 'saved' ? 'bg-ok' : 'bg-ink-4'}" style="width: {shares.output}%"></span>
-              {/if}
-            </span>
+            <SizeMeter source={result.sourceSizeBytes} output={result.outputSizeBytes} />
           </div>
         </td>
         <td class="whitespace-nowrap font-semibold tabular-nums max-sm:self-baseline">
@@ -86,7 +73,7 @@
       </tr>
     {/each}
     {#snippet loadingState()}<div class="h-40 w-full animate-pulse rounded-lg bg-[var(--lit)]" aria-hidden="true"></div><span class="sr-only">{i18n.m.common.loading_short}</span>{/snippet}
-    {#snippet empty()}{i18n.m.dashboard.recent_results_empty}{/snippet}
+    {#snippet empty()}{unavailable ? i18n.m.dashboard.history_unavailable : i18n.m.dashboard.recent_results_empty}{/snippet}
   </DataTable>
 </section>
 

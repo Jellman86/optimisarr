@@ -25,6 +25,7 @@
   import SizeChange from '../components/SizeChange.svelte'
   import Banner from '../components/Banner.svelte'
   import PageHeader from '../components/PageHeader.svelte'
+  import TableSkeleton from '../components/TableSkeleton.svelte'
   import UsageGraph from '../components/UsageGraph.svelte'
   import VerificationChecks from '../components/VerificationChecks.svelte'
   import JobResult from '../components/JobResult.svelte'
@@ -157,8 +158,9 @@
   // Unknown until the settings arrive; the server refuses a replacement under dry-run either way.
   let dryRun = $state(false)
   let retentionDays = $state<number | null>(null)
-  // How long Accept anyway's original stays in Quarantine, worded as JobResult says it for Replace.
-  const acceptUndo = $derived(retentionDays === null
+  // How long a replaced original stays in Quarantine, worded as JobResult says it. Every
+  // confirmation shows it, because retention or approval can end the chance to put it back.
+  const replaceUndo = $derived(retentionDays === null
     ? i18n.m.jobResult.replace_undo
     : retentionDays === 0
       ? i18n.m.jobResult.replace_undo_kept
@@ -748,6 +750,7 @@
         return 'tone-ok'
       case 'Failed':
         return 'tone-bad'
+      case 'Queued':
       case 'Cancelled':
         return 'bg-raised text-ink-3'
       default:
@@ -900,6 +903,9 @@
   {/if}
   {#if activeTab === 'failures'}
     <FailuresPanel />
+  {:else if loading}
+    <!-- Alerts and working jobs sit above the list, so drawing the list first would push it down. -->
+    <TableSkeleton density="compact" />
   {:else}
     {#if counts.review > 0}
       <button class="queue-review-alert card tone-warn focus-ring" onclick={showSizeReviews} aria-controls="queue-list">
@@ -969,7 +975,7 @@
     {/if}
 
 
-    {#if !loading && leadJob}
+    {#if leadJob}
       <section class="grid gap-2" aria-label={i18n.m.queue.working_now}>
         <div class="flex items-baseline gap-2 text-caption"><h2 class="font-semibold text-ink-2">{i18n.m.queue.working_now}</h2><span class="text-ink-3">{processingJobs.length}</span></div>
         <WorkingJob job={leadJob} queue={queueStatus} telemetry={live[leadJob.id]} selected={selectedJobId === leadJob.id} onopen={(event) => selectRow(leadJob!.id, event)} />
@@ -977,7 +983,7 @@
           <WorkingJob {job} queue={queueStatus} telemetry={live[job.id]} compact selected={selectedJobId === job.id} onopen={(event) => selectRow(job.id, event)} />
         {/each}
       </section>
-    {:else if !loading && jobs.length > 0}
+    {:else if jobs.length > 0}
       <p class="queue-idle"><Icon name="pause" />{i18n.m.queue.nothing_processing}{#if queuedCount > 0}{plural(queuedCount, i18n.m.queue.queued_waiting_one, i18n.m.queue.queued_waiting_other, queuedCount.toLocaleString())}{/if}</p>
     {/if}
 
@@ -1176,7 +1182,7 @@
           <div class="mt-6 mb-3 text-caption text-ink-3">{i18n.m.dashboard.this_server} · {i18n.m.queue.host_usage}</div>
           <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <UsageGraph label="CPU" data={activity.cpuHistory} current={activity.metrics?.cpuPercent ?? null} color="var(--accent)" />
-            {#if selectedJob.status === 'Transcoding'}<UsageGraph label="GPU" data={activity.gpuHistory} current={activity.metrics?.gpuPercent ?? null} color="var(--ink-3)" unavailable={gpuUnavailable} detail={activity.metrics?.gpuEngine} />{/if}
+            {#if selectedJob.status === 'Transcoding'}<UsageGraph label="GPU" data={activity.gpuHistory} current={activity.metrics?.gpuPercent ?? null} color="var(--pulse-orchid)" unavailable={gpuUnavailable} detail={activity.metrics?.gpuEngine} />{/if}
           </div>
         {/if}
 
@@ -1345,7 +1351,7 @@
           ondismiss={() => (batchOutcome = null)}
         />
       {/if}
-      <DataTable data-keyboard-list density="compact" rowCount={pagedJobs.length} {loading} error={loadError} labelledby="queue-list-title" footer={visibleJobs.length > 0 ? queuePagination : undefined}>
+      <DataTable data-keyboard-list density="compact" rowCount={pagedJobs.length} error={loadError} labelledby="queue-list-title" footer={visibleJobs.length > 0 ? queuePagination : undefined}>
         {#snippet head()}
           <tr><th scope="col" class="selection-column"><SelectionCheckbox checked={selection.isEverySelected(filteredJobIds)} indeterminate={selection.isSomeSelected(filteredJobIds) && !selection.isEverySelected(filteredJobIds)} label={i18n.m.queue.batch_select_all} onchange={toggleSelectAllJobs} /></th><th scope="col" class="data-table-primary">{i18n.m.queue.col_file}</th><th scope="col" class="w-[37%] sm:w-1/4">{i18n.m.queue.col_status}</th><th scope="col" class="verification-column hidden w-[17%] sm:table-cell">{i18n.m.queue.col_verification}</th><th scope="col" class="action-column hidden w-[15%] sm:table-cell"><span class="sr-only">{i18n.m.queue.view_job}</span></th></tr>
         {/snippet}
@@ -1409,7 +1415,7 @@
     <p class="mb-4 whitespace-pre-line">{replacementTarget === 'all'
       ? t(i18n.m.queue.confirm_replace_all, { count: readyToReplaceCount.toLocaleString() })
       : acceptingBelowTarget ? i18n.m.queue.accept_body : i18n.m.queue.confirm_replace}</p>
-    {#if replacementTarget !== 'all' && acceptingBelowTarget}<p class="mb-4" data-accept-undo>{acceptUndo}</p>{/if}
+    <p class="mb-4" data-replace-undo>{replaceUndo}</p>
     {#if replacementTarget !== 'all'}
       {@const target = replacementTarget}
       <p class="mb-4 break-words">{jobName(target)}</p>
@@ -1424,8 +1430,8 @@
       {/if}
     {/if}
     {#if replacementError}
-      <div role="alert" class="mb-4">
-        <Banner kind="error">{replacementError}</Banner>
+      <Banner kind="error" class="mb-4">
+        {replacementError}
         {#if replacementFailures.length > 0}
           <ul class="mt-3 space-y-3 text-sm">
             {#each replacementFailures as failure (failure.jobId)}
@@ -1433,7 +1439,7 @@
             {/each}
           </ul>
         {/if}
-      </div>
+      </Banner>
     {/if}
     <div class="flex justify-end gap-3">
       <button class="btn btn-ghost" onclick={closeReplacement} disabled={replacementPending}>{i18n.m.common.cancel}</button>

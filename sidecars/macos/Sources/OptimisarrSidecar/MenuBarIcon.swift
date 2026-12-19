@@ -50,17 +50,28 @@ enum MenuBarIcon {
         image.lockFocus()
         let mark = dark ? artwork : lightArtwork
         mark.draw(in: NSRect(x: 0, y: 0, width: 18, height: 18))
-        switch status {
-        case .connected, .working: break
-        default:
-            NSColor.windowBackgroundColor.setFill()
-            NSBezierPath(ovalIn: NSRect(x: 12, y: 0, width: 6, height: 6)).fill()
-            NSColor.systemOrange.setFill()
-            NSBezierPath(ovalIn: NSRect(x: 13, y: 1, width: 4, height: 4)).fill()
+        if !status.isConnected {
+            NSApp.effectiveAppearance.performAsCurrentDrawingAppearance {
+                drawBadge(NSColor(status.tone.ink), hollow: status.tone != .bad)
+            }
         }
         image.unlockFocus()
         image.isTemplate = false
         return image
+    }
+
+    /// Hollow while the Mac is only out of touch, solid when somebody has to act.
+    private static func drawBadge(_ colour: NSColor, hollow: Bool) {
+        NSColor.windowBackgroundColor.setFill()
+        NSBezierPath(ovalIn: NSRect(x: 11, y: 0, width: 7, height: 7)).fill()
+        colour.set()
+        if hollow {
+            let ring = NSBezierPath(ovalIn: NSRect(x: 12.75, y: 1.75, width: 3.5, height: 3.5))
+            ring.lineWidth = 1.5
+            ring.stroke()
+        } else {
+            NSBezierPath(ovalIn: NSRect(x: 12, y: 1, width: 5, height: 5)).fill()
+        }
     }
 
     static func frameIndex(for status: SidecarStatus, spin: Double, reduceMotion: Bool) -> Int? {

@@ -16,7 +16,7 @@
   // `<button class="table-sort">`; the arrow follows `aria-sort`, so sorting needs nothing here.
   import type { Snippet } from 'svelte'
   import type { HTMLAttributes } from 'svelte/elements'
-  import { i18n } from '../i18n/i18n.svelte'
+  import TableSkeleton from './TableSkeleton.svelte'
 
   let {
     rowCount,
@@ -97,21 +97,11 @@
       </table>
     </div>
   {:else if loading}
-    <div class={[loadingState ? 'data-table-state' : 'data-table-skeleton', density === 'compact' && 'data-table-compact', !bare && 'card']} role="status">
-      {#if loadingState}
-        {@render loadingState()}
-      {:else}
-        <span class="sr-only">{i18n.m.common.loading_short}</span>
-        <div aria-hidden="true">
-          {#each [1, 2, 3, 4, 5, 6] as row (row)}
-            <div class="data-table-skeleton-row">
-              <span class="h-3 w-1/2 rounded bg-line"></span>
-              <span class="h-3 w-1/5 rounded bg-line"></span>
-            </div>
-          {/each}
-        </div>
-      {/if}
-    </div>
+    {#if loadingState}
+      <div class={['data-table-state', density === 'compact' && 'data-table-compact', !bare && 'card']} role="status">{@render loadingState()}</div>
+    {:else}
+      <TableSkeleton {bare} {density} />
+    {/if}
   {:else if error}
     {#if errorState}<div class={['data-table-state', !bare && 'card']}>{@render errorState(error)}</div>{/if}
   {:else if empty}

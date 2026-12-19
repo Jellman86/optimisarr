@@ -96,13 +96,13 @@
     <div class="schedule-dispatch-head">
       <div>
         <p class="schedule-eyebrow">{i18n.m.schedule.dispatch_status}</p>
-        <h2 class="schedule-dispatch-title">
+        <h2 class="schedule-dispatch-title" class:text-accent={queueStatus.canStart} class:text-warn={!queueStatus.canStart}>
           {#if queueStatus.canStart}{i18n.m.schedule.queue_ready}
           {:else if queueStatus.manuallyPaused}{i18n.m.schedule.queue_paused}
           {:else}{i18n.m.schedule.queue_blocked}{/if}
         </h2>
       </div>
-      <button class="btn" onclick={() => router.go('/settings/encoding')}>{i18n.m.settings.room_encoding}</button>
+      <button class="btn btn-tinted" onclick={() => router.go('/settings/encoding')}>{i18n.m.settings.room_encoding}</button>
     </div>
     <p class="schedule-dispatch-reason" class:blocked={!queueStatus.canStart}>{dispatchExplanation}</p>
     {#if !queueStatus.canStart}<PlaybackHolds holds={queueStatus.playbackHolds ?? []} />{/if}
@@ -127,7 +127,7 @@
             <div class="schedule-library-head">
               <h3>{lib.name}</h3>
               {#if !lib.enabled}<span class="badge tone-muted">{i18n.m.libraries.badge_disabled}</span>
-              {:else if open}<span class="badge tone-ok">{i18n.m.schedule.in_window}</span>
+              {:else if open}<span class="badge tone-accent">{i18n.m.schedule.in_window}</span>
               {:else}<span class="badge tone-neutral">{i18n.m.schedule.outside_window}</span>{/if}
             </div>
             <div class="schedule-window">
@@ -144,7 +144,7 @@
               <div><dt>{i18n.m.schedule.col_auto_replace}</dt><dd>{filesChoice(lib) === 'auto' ? i18n.m.schedule.when_verified : i18n.m.common.off}</dd></div>
               <div><dt>{i18n.m.schedule.col_last_enqueued}</dt><dd>{lib.lastAutoEnqueueAt ? formatDateTime(lib.lastAutoEnqueueAt, new Date(), i18n.locale) : i18n.m.common.never}</dd></div>
             </dl>
-            <button class="schedule-configure focus-ring" onclick={() => router.go(`/libraries/${lib.id}/configure`)}>{i18n.m.libraries.configure}<span aria-hidden="true">↗</span></button>
+            <button class="schedule-configure focus-ring text-accent" onclick={() => router.go(`/libraries/${lib.id}/configure`)}>{i18n.m.libraries.configure}<span aria-hidden="true">↗</span></button>
           </article>
         {/each}
       </div>
@@ -159,7 +159,7 @@
 <style>
   .schedule-dispatch-head, .schedule-section-head, .schedule-library-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 1rem; }
   .schedule-eyebrow, .schedule-window > span, .schedule-metrics dt, .schedule-library-facts dt { color: var(--ink-3); font-size: .75rem; font-weight: 600; }
-  .schedule-dispatch-title { color: var(--ink); font-size: var(--text-title); font-weight: 650; letter-spacing: -.02em; line-height: 1.25; margin-top: .35rem; }
+  .schedule-dispatch-title { font-size: var(--text-title); font-weight: 650; letter-spacing: -.02em; line-height: 1.25; margin-top: .35rem; }
   .schedule-dispatch-reason { color: var(--ink-2); font-size: .875rem; line-height: 1.5; margin-top: 1rem; overflow-wrap: anywhere; }
   .schedule-dispatch-reason.blocked { color: var(--warn); }
   .schedule-metrics { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .75rem; margin-top: 1.25rem; }
@@ -179,7 +179,7 @@
   .schedule-library-reason { color: var(--ink-3); font-size: .8125rem; line-height: 1.5; margin-top: .75rem; min-height: 2.4em; overflow-wrap: anywhere; }
   .schedule-library-facts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; border-top: 1px solid var(--divide-soft); margin-top: 1.25rem; padding-top: 1rem; }
   .schedule-library-facts dd { color: var(--ink-2); font-size: .8125rem; margin-top: .3rem; overflow-wrap: anywhere; }
-  .schedule-configure { align-self: flex-end; display: inline-flex; align-items: center; gap: .5rem; color: var(--accent); font-size: .8125rem; font-weight: 600; min-height: 2.75rem; margin-top: auto; padding-top: .875rem; }
+  .schedule-configure { align-self: flex-end; display: inline-flex; align-items: center; gap: .5rem; font-size: .8125rem; font-weight: 600; min-height: 2.75rem; margin-top: auto; padding-top: .875rem; }
   .schedule-configure:hover { text-decoration: underline; }
   @media (max-width: 560px) { .schedule-metrics { grid-template-columns: 1fr; }.schedule-dispatch-head, .schedule-section-head { flex-wrap: wrap; } }
 </style>

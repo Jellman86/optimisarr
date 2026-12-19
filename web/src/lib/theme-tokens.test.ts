@@ -109,7 +109,7 @@ test('state colours stay distinguishable for colour-blind readers and legible on
   for (const [name, selector] of [['light', /^:root\s*\{/m], ['dark', /^html\.dark\b/m]] as const) {
     const tokens = scheme(css, selector)
     const states = ['ok', 'warn', 'bad'] as const
-    for (const state of [...states, 'accent', 'ink-3']) {
+    for (const state of [...states, 'accent', 'pulse-orchid', 'ink-3']) {
       assert.ok(tokens[state], `${name}: --${state} must be a six-digit hex`)
       const ratio = contrast(tokens[state], tokens.panel)
       if (ratio < 4.5) problems.push(`${name}: --${state} on --panel is ${ratio.toFixed(2)}:1`)
@@ -168,12 +168,21 @@ function colours(css: string, selector: RegExp): Record<string, string> {
 test('controls that are not text clear 3:1 on the surfaces they sit on, in both schemes', () => {
   const css = readFileSync(join(root, 'app.css'), 'utf8')
   const directFloors: [token: string, surfaces: string[]][] = [
+    ['accent', ['sunken']],
+    ['pulse-orchid', ['sunken']],
     ['switch-off', ['panel']],
     ['focus', ['panel', 'ground']],
   ]
   const problems: string[] = []
   for (const [name, selector] of [['light', /^:root\s*\{/m], ['dark', /^html\.dark\b/m]] as const) {
     const tokens = colours(css, selector)
+    const start = css.search(selector)
+    const block = css.slice(start, css.indexOf('\n}', start))
+    const stops = block.match(/--pulse-spectrum: (.*);/)?.[1].match(/#[0-9a-f]{6}/gi) ?? []
+    assert.ok(stops.length >= 2, name + ' must define the Pulse band')
+    for (const stop of stops) {
+      assert.ok(contrast(stop, tokens.panel) >= 3, name + ' savings chart must stand out at ' + stop)
+    }
     for (const surface of ['panel', 'raised']) {
       const track = over(tokens.lit, tokens[surface])
       assert.ok(contrast(tokens.accent, track) >= 3, name + ' progress must stand out against the track')
@@ -277,7 +286,7 @@ const budgets = {
   'arbitrary font sizes (text-[…px|rem])': { budget: 0, count: countArbitraryFontSizes },
   'stroked edges (border-line)': { budget: 0, count: countStrokedEdges },
   'per-control height overrides (min-h-11)': { budget: 0, count: countMinH11Overrides },
-  'lines of page-scoped CSS (<style>)': { budget: 573, count: countStyleLines },
+  'lines of page-scoped CSS (<style>)': { budget: 564, count: countStyleLines },
 }
 
 for (const [drift, { budget, count }] of Object.entries(budgets)) {

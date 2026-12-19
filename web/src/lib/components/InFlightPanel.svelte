@@ -1,4 +1,5 @@
 <script lang="ts">
+  import SizeMeter from './SizeMeter.svelte'
   import type { Job, OptimisationResult, QueueStatus } from '../api'
   import { formatDateTime, formatSize, mediaTitle } from '../format'
   import Chip from './Chip.svelte'
@@ -100,28 +101,29 @@
         <p class="mt-0.5 text-xs text-ink-3">{i18n.m.queue.playback_waiting_hint}</p>
         <PlaybackHolds {holds} />
       </div>
-    {:else}
-    <p class="px-4 pt-5 text-sm text-ink-3" class:pb-5={!lastResult}>
-      {#if queueState?.kind === 'idle'}
-        {i18n.m.dashboard.in_flight_idle}
-      {:else if queueState?.detail}
-        {queueState.detail}
-      {:else}
-        {i18n.m.dashboard.in_flight_none}
-      {/if}
-    </p>
+    {:else if queueState?.kind !== 'idle' || !lastResult}
+      <p class="px-4 pt-5 text-sm text-ink-3" class:pb-5={!lastResult}>
+        {#if queueState?.kind === 'idle'}
+          {i18n.m.dashboard.in_flight_idle}
+        {:else if queueState?.detail}
+          {queueState.detail}
+        {:else}
+          {i18n.m.dashboard.in_flight_none}
+        {/if}
+      </p>
     {/if}
     {#if lastResult && lastTitle}
       <!-- While nothing runs, the last finished title stands in for the work, so the panel
            answers "what has it been doing?" instead of sitting empty. -->
-      <section class="last-result" aria-label={i18n.m.dashboard.last_finished}>
+      <section class="flex items-center gap-3 p-4 @min-[26rem]:gap-4 @max-[26rem]:[&_[data-thumbnail]]:h-27 @max-[26rem]:[&_[data-thumbnail]]:w-18" aria-label={i18n.m.dashboard.last_finished}>
         <Thumbnail mediaFileId={lastResult.mediaFileId} size="lg" />
-        <span class="last-result-text">
-          <span class="label mb-0">{i18n.m.dashboard.last_finished}</span>
+        <span class="flex min-w-0 flex-1 flex-col gap-1 wrap-anywhere">
+          <span class="text-xs font-semibold text-accent">{i18n.m.dashboard.last_finished}</span>
           <strong class="truncate text-title font-semibold text-ink">{lastTitle.primary ?? i18n.m.dashboard.unnamed_file}</strong>
           {#if lastTitle.episode}<span class="text-sm text-ink-2">{[lastTitle.episode, lastTitle.secondary].filter(Boolean).join(' · ')}</span>{/if}
-          <span class="mt-2 text-sm tabular-nums text-ink-2">{formatSize(lastResult.sourceSizeBytes)} → {formatSize(lastResult.outputSizeBytes)} <SizeChange sourceSizeBytes={lastResult.sourceSizeBytes} outputSizeBytes={lastResult.outputSizeBytes} class="font-semibold" /></span>
-          <span class="text-xs text-ink-3">{[lastResult.libraryName, lastResult.workerName ?? i18n.m.dashboard.this_server, formatDateTime(lastResult.finishedAt, new Date(), i18n.locale)].filter(Boolean).join(' · ')}</span>
+          <span class="mt-1.5 flex flex-wrap items-center justify-between gap-x-1 text-sm tabular-nums text-ink-2">{formatSize(lastResult.sourceSizeBytes)} → {formatSize(lastResult.outputSizeBytes)} <SizeChange sourceSizeBytes={lastResult.sourceSizeBytes} outputSizeBytes={lastResult.outputSizeBytes} class="font-semibold" /></span>
+          <SizeMeter source={lastResult.sourceSizeBytes} output={lastResult.outputSizeBytes} />
+          <span class="mt-1 text-xs text-balance text-ink-3">{[lastResult.libraryName, lastResult.workerName ?? i18n.m.dashboard.this_server, formatDateTime(lastResult.finishedAt, new Date(), i18n.locale)].filter(Boolean).join(' · ')}</span>
         </span>
       </section>
     {/if}
@@ -140,7 +142,7 @@
               <Thumbnail mediaFileId={job.mediaFileId} size="sm" />
               <button
                 type="button"
-                class="block min-w-0 flex-1 truncate rounded-sm text-left text-sm font-medium text-ink hover:underline focus-ring"
+                class="touch-target block min-w-0 flex-1 truncate rounded-sm text-left text-sm font-medium text-ink hover:underline focus-ring"
                 onclick={() => router.go('/queue')}
                 title={job.relativePath ?? undefined}
               >{title.primary ?? fileName(job.relativePath)}{#if title.episode}{' '}<span class="font-normal text-ink-3">{[title.episode, title.secondary].filter(Boolean).join(' · ')}</span>{/if}</button>
@@ -208,25 +210,9 @@
     {#if hidden > 0}
       <button
         type="button"
-        class="hairline-t w-full px-4 py-2.5 text-left text-xs text-ink-3 transition-colors hover:text-accent focus-ring-inset"
+        class="touch-target hairline-t w-full px-4 py-2.5 text-left text-xs text-ink-3 transition-colors hover:text-accent focus-ring-inset"
         onclick={() => router.go('/queue')}
       >{t(i18n.m.dashboard.in_flight_more, { count: hidden.toLocaleString() })}</button>
     {/if}
   {/if}
 </section>
-
-<style>
-  .last-result {
-    display: flex;
-    align-items: center;
-    gap: 1rem;
-    width: calc(100% - 2rem);
-    margin: 1rem;
-    padding: 1rem;
-    overflow: hidden;
-    border-radius: 12px;
-    background: var(--sunken);
-    text-align: left;
-  }
-  .last-result-text { display: flex; min-width: 0; flex-direction: column; gap: 0.15rem; }
-</style>

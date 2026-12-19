@@ -46,7 +46,7 @@
     <ul class="m-0 grid list-none divide-y divide-line-soft p-0 {wideGrid}">
       {#if ready > 0}
         <li class="flex items-center gap-3 px-4 py-3 {wideItem}">
-          <span class="flex min-w-16 flex-none items-center gap-2 text-ink {wideCount}">
+          <span class="flex min-w-14 flex-none items-center gap-1.5 text-ink {wideCount}">
             <OkMark class="h-4 w-4" />
             <span class="text-title font-semibold tabular-nums">{ready.toLocaleString()}</span>
           </span>
@@ -60,7 +60,7 @@
 
       {#if quarantined > 0}
         <li class="flex items-center gap-3 px-4 py-3 {wideItem}">
-          <span class="flex min-w-16 flex-none items-center gap-2 text-ink-2 {wideCount}">
+          <span class="flex min-w-14 flex-none items-center gap-1.5 text-warn {wideCount}">
             <Icon name="clock" class="h-4 w-4" />
             <span class="text-title font-semibold tabular-nums">{quarantined.toLocaleString()}</span>
           </span>
@@ -70,13 +70,13 @@
               {t(i18n.m.dashboard.reclaim_on_approve, { size: formatSize(stats?.quarantineReclaimableBytes ?? 0) })}
             </div>
           </div>
-          <button type="button" class="btn btn-sm flex-none" onclick={() => router.go('/quarantine')}>{i18n.m.dashboard.action_review}</button>
+          <button type="button" class="btn btn-sm btn-tinted flex-none" onclick={() => router.go('/quarantine')}>{i18n.m.dashboard.action_review}</button>
         </li>
       {/if}
 
       {#if failed > 0}
         <li class="flex items-center gap-3 px-4 py-3 {wideItem}">
-          <span class="flex min-w-16 flex-none items-center gap-2 text-bad {wideCount}">
+          <span class="flex min-w-14 flex-none items-center gap-1.5 text-bad {wideCount}">
             <Icon name="warning" class="h-4 w-4" />
             <span class="text-title font-semibold tabular-nums">{failed.toLocaleString()}</span>
           </span>
@@ -84,7 +84,7 @@
             <div class="text-sm font-medium text-ink">{i18n.m.dashboard.failed_heading}</div>
             <div class="mt-0.5 text-xs text-ink-3">{failureSummary || i18n.m.dashboard.failed_nothing_replaced}</div>
           </div>
-          <button type="button" class="btn btn-sm flex-none" onclick={() => router.go('/queue/failures')}>{i18n.m.dashboard.action_inspect}</button>
+          <button type="button" class="btn btn-sm btn-tinted flex-none" onclick={() => router.go('/queue/failures')}>{i18n.m.dashboard.action_inspect}</button>
         </li>
       {/if}
     </ul>

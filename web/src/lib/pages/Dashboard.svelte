@@ -16,6 +16,7 @@
   import { activity } from '../stores/activity.svelte'
   import Banner from '../components/Banner.svelte'
   import PageHeader from '../components/PageHeader.svelte'
+  import PagePending from '../components/PagePending.svelte'
   import FleetPanel from '../components/FleetPanel.svelte'
   import InFlightPanel from '../components/InFlightPanel.svelte'
   import NeedsYouPanel from '../components/NeedsYouPanel.svelte'
@@ -33,10 +34,17 @@
   let workersAvailable = $state(false)
   let results = $state<OptimisationResult[] | null>(null)
   let dailySavings = $state<DailySaving[] | null>(null)
+  let resultsUnavailable = $state(false)
+  let dailySavingsUnavailable = $state(false)
   let error = $state<string | null>(null)
+  // The panels are drawn together once there is something to put in them. Drawn empty first, each
+  // answer would resize or reorder them under the reader, and health would read as a fault.
+  let ready = $state(false)
   let loadRequest = 0
   let refreshing = false
   let refreshPending = false
+  let disposed = false
+  let retry = $state<() => Promise<void>>()
 
   // Reset flow for the lifetime savings tally: a two-step inline confirm so the headline
   // figure is never wiped on a stray click.
@@ -44,7 +52,6 @@
   let resetting = $state(false)
 
   $effect(() => {
-    let disposed = false
     // Job events are not throttled server-side. Fold a burst into one follow-up read so the
     // page never stacks overlapping nine-request loads.
     async function refresh() {
@@ -54,6 +61,7 @@
         do { refreshPending = false; await load() } while (refreshPending && !disposed)
       } finally { refreshing = false }
     }
+    retry = refresh
     void refresh()
     const unsubscribe = activity.subscribe({ onChanged: () => void refresh() })
     // Fleet and storage figures can also change outside job events.
@@ -68,6 +76,9 @@
 
   async function load() {
     const request = ++loadRequest
+    // Asked for alongside the figures below, so the page waits for the slowest answer and not for
+    // each in turn.
+    const details = Promise.all([loadFailures(), loadResults(), loadDailySavings(), loadFleet()])
     try {
       // These five answer the page. A failure in any of them is a real error worth a banner,
       // because the status bar would otherwise sit there stating a stale state confidently.
@@ -86,39 +97,53 @@
       jobs = jobsResult
       error = null
 
-      // These only enrich: a missing failure breakdown costs a subtitle, an unreachable worker
-      // list costs the sidecar rows, and the history panels keep their last answer. None is
-      // worth losing the page over.
-      const [failuresResult, resultsResult, dailyResult] = await Promise.allSettled([
-        api.jobFailures(),
-        api.results(12),
-        api.dailySavings(30),
-      ])
-      if (request !== loadRequest) return
-      failures = failuresResult.status === 'fulfilled' ? failuresResult.value : []
-      if (resultsResult.status === 'fulfilled') results = resultsResult.value
-      if (dailyResult.status === 'fulfilled') dailySavings = dailyResult.value
-      await loadFleet(request)
+      // The history is worth a moment's wait on the first visit, never a blank page.
+      if (!ready) await Promise.race([details, new Promise(resolve => setTimeout(resolve, 1000))])
+      if (request === loadRequest) ready = true
     } catch (err) {
       if (request === loadRequest) error = err instanceof Error ? err.message : i18n.m.dashboard.error_load
     }
   }
 
+  // These only enrich: a missing failure breakdown costs a subtitle, an unreachable worker
+  // list costs the sidecar rows, and the history panels keep their last answer. None is
+  // worth losing the page over, so each is shown when it arrives and holds up nothing else.
+  const loadFailures = enrichment(() => api.jobFailures(), (answer) => { failures = answer ?? [] })
+  const loadResults = enrichment(() => api.results(12), (answer) => {
+    results = answer ?? results
+    resultsUnavailable = results === null
+  })
+  const loadDailySavings = enrichment(() => api.dailySavings(30), (answer) => {
+    dailySavings = answer ?? dailySavings
+    dailySavingsUnavailable = dailySavings === null
+  })
   // Saved choices and explicit deployment overrides can disable workers. Ask settings before
   // listing the fleet so a disabled service does not turn a valid local dashboard into an error.
-  async function loadFleet(request: number) {
-    try {
-      const settings = await api.settings()
-      if (request !== loadRequest) return
-      const available = settings.remoteWorkersAvailable && settings.remoteWorkersEnabled
-      const fleet = available ? await api.workers() : []
-      if (request !== loadRequest) return
-      workersAvailable = available
-      workers = fleet
-    } catch {
-      if (request !== loadRequest) return
-      workersAvailable = false
-      workers = []
+  const loadFleet = enrichment(async () => {
+    const settings = await api.settings()
+    const available = settings.remoteWorkersAvailable && settings.remoteWorkersEnabled
+    return { available, workers: available ? await api.workers() : [] }
+  }, (answer) => {
+    workersAvailable = answer?.available ?? false
+    workers = answer?.workers ?? []
+  })
+
+  /** Asks one question at a time. Asked again before the answer, it asks once more afterwards, so
+   *  a slow endpoint never collects a pile of requests or leaves an older answer on the page. */
+  function enrichment<T>(ask: () => Promise<T>, show: (answer: T | null) => void): () => Promise<void> {
+    let asking = false
+    let askAgain = false
+    return async () => {
+      if (asking) { askAgain = true; return }
+      asking = true
+      try {
+        do {
+          askAgain = false
+          const answer = await ask().catch(() => null)
+          if (disposed) return
+          show(answer)
+        } while (askAgain)
+      } finally { asking = false }
     }
   }
 
@@ -165,7 +190,7 @@
 <PageHeader title={i18n.m.nav.dashboard} subtitle={i18n.m.dashboard.subtitle} />
 
 {#if error}
-  <Banner kind="error" class="mb-6">{error}</Banner>
+  <Banner kind="error" class="mb-6">{error}{#if !ready}<button class="btn ml-3" onclick={() => void retry?.()}>{i18n.m.setup.retry}</button>{/if}</Banner>
 {/if}
 
 <!-- One grid that reorganises by the width it is given, not by the window: a phone stacks, a
@@ -175,6 +200,9 @@
   <div class="area-needs"><NeedsYouPanel {stats} {failures} /></div>
 {/snippet}
 
+{#if !ready}
+  {#if !error}<PagePending />{/if}
+{:else}
 <div class="@container">
   <div class="dashboard-grid grid grid-cols-1 gap-4 *:min-w-0" class:needs-first={needsAttention}>
     {#if needsAttention}{@render needsYou()}{/if}
@@ -184,10 +212,11 @@
     <div class="area-inflight"><InFlightPanel {jobs} {queue} state={queueState} lastResult={results?.[0] ?? null} /></div>
     <div class="area-fleet"><FleetPanel {workers} {workersAvailable} {runningLocally} localFreeBytes={queue?.freeDiskBytes ?? null} /></div>
     {#if !needsAttention}{@render needsYou()}{/if}
-    <div class="area-chart"><SavedPerDayPanel days={dailySavings} /></div>
-    <div class="area-recent"><RecentResultsPanel {results} /></div>
+    <div class="area-chart"><SavedPerDayPanel days={dailySavings} unavailable={dailySavingsUnavailable} /></div>
+    <div class="area-recent"><RecentResultsPanel {results} unavailable={resultsUnavailable} /></div>
   </div>
 </div>
+{/if}
 
 <style>
   /* A phone stacks the panels in markup order; each wider layout reads row by row in that order. */

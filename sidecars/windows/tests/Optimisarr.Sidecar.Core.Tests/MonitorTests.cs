@@ -73,9 +73,9 @@ public sealed class MonitorTests
     }
 
     [Theory]
-    [InlineData("Working", 1, false, false, "Working", "ok")]
-    [InlineData("Connected", 0, false, false, "Ready", "ok")]
-    [InlineData("Connected", 0, true, false, "Paused", "info")]
+    [InlineData("Working", 1, false, false, "Working", "live")]
+    [InlineData("Connected", 0, false, false, "Ready", "live")]
+    [InlineData("Connected", 0, true, false, "Paused", "warn")]
     [InlineData("Connected", 0, false, true, "Shutdown armed", "warn")]
     [InlineData("Unreachable", 0, false, false, "No server", "warn")]
     [InlineData("Unpaired", 0, false, false, "Not paired", "info")]
@@ -99,6 +99,69 @@ public sealed class MonitorTests
         model.Disconnect("No local connection");
         Assert.Equal("Worker offline", model.State);
         Assert.Equal("bad", model.StateTone);
+    }
+
+    [Theory]
+    [InlineData("Connected", true)]
+    [InlineData("Working", true)]
+    [InlineData("Unreachable", false)]
+    [InlineData("Unpaired", false)]
+    [InlineData("Stopped", false)]
+    [InlineData("Faulted", false)]
+    public void The_indicator_is_filled_only_while_the_server_is_connected(string state, bool connected)
+    {
+        var model = new Optimisarr.Sidecar.Tray.MonitorViewModel();
+        Assert.False(model.Connected);
+        model.Update(new MonitorSnapshot("PC", state, "", false, "http://test", null, null, [], null, "test"));
+        Assert.Equal(connected, model.Connected);
+        model.Disconnect("Offline");
+        Assert.False(model.Connected);
+    }
+
+    [Fact]
+    public void Losing_the_server_mid_job_keeps_the_explanation_in_the_warning_tone()
+    {
+        var model = new Optimisarr.Sidecar.Tray.MonitorViewModel();
+        model.Update(new MonitorSnapshot("PC", "Unreachable", "Cannot reach the server", false, "http://test", null, null,
+            [new MonitorJob(7, "Film", "hevc_nvenc", RemoteStage.Encoding, 1)], null, "test"));
+        Assert.Equal("Working", model.State);
+        Assert.False(model.Connected);
+        Assert.Equal("warn", model.StatusDetailTone);
+        model.Update(model.Snapshot! with { State = "Faulted", Jobs = [] });
+        Assert.Equal("bad", model.StatusDetailTone);
+    }
+
+    [Fact]
+    public void Load_meters_show_bounded_readings_and_disappear_when_there_is_none()
+    {
+        var model = new Optimisarr.Sidecar.Tray.MonitorViewModel();
+        model.Update(new MonitorSnapshot("PC", "Connected", "", false, "http://test", new MachineLoad(0, 1.4), null, [], null, "test"));
+        Assert.True(model.HasCpu);
+        Assert.Equal(0, model.CpuPercent);
+        Assert.True(model.HasGpu);
+        Assert.Equal(100, model.GpuPercent);
+
+        model.Update(model.Snapshot! with { Load = new MachineLoad(0.18, double.NaN) });
+        Assert.Equal(18, model.CpuPercent, 6);
+        Assert.False(model.HasGpu);
+        Assert.Equal(0, model.GpuPercent);
+
+        model.Disconnect("Offline");
+        Assert.False(model.HasCpu);
+        Assert.Equal(0, model.CpuPercent);
+    }
+
+    [Theory]
+    [InlineData(RemoteStage.Encoding, "encoding")]
+    [InlineData(RemoteStage.Measuring, "checking")]
+    [InlineData(RemoteStage.FetchingSource, "transfer")]
+    [InlineData(RemoteStage.Delivering, "transfer")]
+    public void The_progress_colour_follows_the_stage_named_beside_it(RemoteStage stage, string tone)
+    {
+        var model = new Optimisarr.Sidecar.Tray.MonitorViewModel();
+        model.Update(new MonitorSnapshot("PC", "Working", "", false, "http://test", null, null,
+            [new MonitorJob(7, "Film", "hevc_nvenc", stage, null)], null, "test"));
+        Assert.Equal(tone, model.ProgressTone);
     }
 
     [Theory]

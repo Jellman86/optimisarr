@@ -123,6 +123,9 @@ test('replace all confirms on page, replaces every ready job in one request, and
   await page.getByRole('button', { name: 'Replace all (2)' }).click()
   const confirmation = page.locator('#queue-replacement-dialog')
   await expect(confirmation).toContainText('Replace all 2 verified outputs?')
+  // Retention can delete the original, so nothing here may promise it can always be put back.
+  await expect(confirmation).not.toContainText('at any time')
+  await expect(confirmation.locator('[data-replace-undo]')).toContainText('cannot be undone')
   expect(bulkRequests()).toBe(0)
   await confirmation.getByRole('button', { name: 'Replace', exact: true }).click()
   await expect(page).toHaveURL(/#\/quarantine$/)
@@ -320,6 +323,7 @@ test('a remote job says where it is, and a job kept for a worker says it is wait
   const rows = page.locator('tbody tr')
   await expect(rows.filter({ hasText: 'Chicago Fire' })).toHaveCount(0)
   await expect(rows.filter({ hasText: 'Severance' })).toContainText('waiting for a worker')
+  await expect(rows.filter({ hasText: 'Severance' }).locator('.badge').filter({ hasText: 'Queued' })).not.toHaveClass(/tone-warn/)
 })
 
 test('a job a worker failed on QSV says so, shows what FFmpeg said and is retried without QSV', async ({ page }) => {
@@ -1590,7 +1594,7 @@ test('a file that only missed its picture target can be accepted by hand after c
   const confirmation = page.locator('#queue-replacement-dialog')
   await expect(confirmation.getByRole('heading', { name: 'Scored 94, target was 95' })).toBeVisible()
   await expect(confirmation).toContainText('Every other check passed. Accepting moves the original to Quarantine and puts this file in its place.')
-  await expect(confirmation.locator('[data-accept-undo]')).toHaveText('You can put the original back for 30 days. After that it is deleted and this cannot be undone.')
+  await expect(confirmation.locator('[data-replace-undo]')).toHaveText('You can put the original back for 30 days. After that it is deleted and this cannot be undone.')
   await expect(confirmation.locator('[data-replacement-compare] video').last()).toHaveAttribute('src', '/api/jobs/9/output/content')
   await confirmation.getByRole('button', { name: 'Accept and replace' }).click()
 

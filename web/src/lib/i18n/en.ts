@@ -642,7 +642,8 @@ export const en = {
     health_ok: "Healthy",
     // Dashboard results
     recent_results: 'Recent results',
-    recent_results_hint: 'Each file passed verification before it replaced its original.',
+    recent_results_hint: 'Each file was checked before it was put in place.',
+    history_unavailable: 'Couldn’t load this yet. It will be tried again shortly.',
     recent_results_empty: 'Nothing optimised yet. Finished files appear here with their sizes before and after.',
     queue_history: 'Queue history',
     col_title: 'Title',
@@ -930,9 +931,9 @@ filter_all: 'All ({count})',
     confirm_clear_pending_other:
       'Clear {count} pending jobs (queued + ready-to-replace) and stop anything running?\n\nNo original files are touched. Ready-to-replace jobs lose their optimised output and will be re-encoded if enqueued again.',
     confirm_replace:
-      'Replace the original with the verified output?\n\nThe original is moved to quarantine first and can be rolled back at any time.',
+      'Replace the original with the verified output?\n\nThe original is moved to quarantine first.',
     confirm_replace_all:
-      'Replace all {count} verified outputs?\n\nEach original is moved to quarantine before replacement and can be rolled back at any time.',
+      'Replace all {count} verified outputs?\n\nEach original is moved to quarantine before replacement.',
     now_encoding: 'Now encoding',
     now_probing: 'Now probing',
     now_verifying: 'Now verifying',

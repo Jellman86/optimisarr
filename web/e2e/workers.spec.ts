@@ -134,6 +134,16 @@ test('a sidecar behind the server says so and links to the matching release', as
   await expect(cards.nth(1).getByTestId('worker-update')).toHaveCount(0)
 })
 
+test('only online workers show their last CPU and GPU readings', async ({ page }) => {
+  await mockWorkers(page, workers.map(worker => ({ ...worker, cpuBusyFraction: .12, gpuBusyFraction: .08 })))
+  await page.goto('/#/settings/workers')
+  const cards = page.getByTestId('worker-card')
+  await expect(cards.filter({ hasText: 'Mac Studio' }).locator('.load-meter')).toHaveCount(2)
+  const offline = cards.filter({ hasText: 'Office PC' })
+  await expect(offline).toContainText('Offline')
+  await expect(offline.getByTestId('worker-load')).toHaveCount(0)
+})
+
 test('an offline sidecar can be removed from the list, a working one cannot', async ({ page }) => {
   // Revoking keeps the record, which is right for a worker turned off deliberately. An orphan —
   // the same machine paired twice — needs clearing, and there was no way to do it.

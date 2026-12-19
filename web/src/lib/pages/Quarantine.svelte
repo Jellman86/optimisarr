@@ -6,6 +6,7 @@
   import { router } from '../stores/ui.svelte'
   import Banner from '../components/Banner.svelte'
   import PageHeader from '../components/PageHeader.svelte'
+  import TableSkeleton from '../components/TableSkeleton.svelte'
   import DataTable from '../components/DataTable.svelte'
   import Segmented from '../components/Segmented.svelte'
   import Icon from '../components/Icon.svelte'
@@ -239,7 +240,8 @@
       <span aria-hidden="true">/</span><span aria-current="page" class="text-ink">{i18n.m.quarantine.review_title}</span>
     </nav>
     <header class="card relative flex items-center gap-5 overflow-hidden p-5 sm:p-6">
-      {#if selected}<PosterGlow mediaFileId={selected.mediaFileId} /><div class="relative"><Thumbnail mediaFileId={selected.mediaFileId} size="lg" /></div>{/if}
+      {#if selected}<PosterGlow mediaFileId={selected.mediaFileId} />{/if}
+      {#if selected || detailLoading}<div class="relative"><Thumbnail mediaFileId={selected?.mediaFileId} size="lg" /></div>{/if}
       <div class="relative min-w-0 flex-1">
         <h1 class="page-title break-words outline-none" tabindex="-1" data-page-heading bind:this={heading}>{selected ? fileName(selected.finalPath) : i18n.m.quarantine.review_title}</h1>
         {#if selected}
@@ -252,7 +254,7 @@
       </div>
     </header>
     {#if detailLoading}
-      <div class="card p-8 text-center text-ink-3" role="status">{i18n.m.quarantine.loading_comparison}</div>
+      <div class="card page-pending p-8 text-ink-3" role="status">{i18n.m.quarantine.loading_comparison}</div>
     {:else if detailError}
       <Banner kind="error">{detailError}<button class="btn ml-3" onclick={() => selectedId && loadDetail(selectedId)}>{i18n.m.setup.retry}</button></Banner>
     {:else if selected}
@@ -261,7 +263,7 @@
       <div class="review-metrics grid grid-cols-3 gap-2 sm:gap-4">
         <div class="card p-3 sm:p-5"><p class="min-h-10 text-xs text-ink-3 sm:min-h-0">{r.status === 'Replaced' ? i18n.m.quarantine.original_quarantined : i18n.m.shared.original}</p><p class="mt-2 text-base font-semibold tabular-nums sm:text-xl">{formatSize(r.originalSizeBytes)}</p></div>
         <div class="card p-3 sm:p-5"><p class="min-h-10 text-xs text-ink-3 sm:min-h-0">{r.status === 'Replaced' ? i18n.m.quarantine.replacement_in_place : i18n.m.shared.encoded}</p><p class="mt-2 text-base font-semibold tabular-nums sm:text-xl">{formatSize(r.newSizeBytes)}</p></div>
-        <div class="card p-3 sm:p-5"><p class="min-h-10 break-words text-xs text-ink-3 sm:min-h-0">{i18n.m.quarantine.col_size_change}</p><p class="mt-2 text-base font-semibold tabular-nums sm:text-xl">{formatSizeChangeBytes(r.originalSizeBytes, r.newSizeBytes)} <span class="whitespace-nowrap text-sm">(<SizeChange sourceSizeBytes={r.originalSizeBytes} outputSizeBytes={r.newSizeBytes} />)</span></p></div>
+        <div class="card p-3 sm:p-5"><p class="min-h-10 break-words text-xs text-ink-3 sm:min-h-0">{i18n.m.quarantine.col_size_change}</p><p class="mt-2 text-base font-semibold tabular-nums sm:text-xl">{formatSizeChangeBytes(r.originalSizeBytes, r.newSizeBytes)} <span class="whitespace-nowrap text-xs sm:text-sm"><SizeChange sourceSizeBytes={r.originalSizeBytes} outputSizeBytes={r.newSizeBytes} /></span></p></div>
       </div>
       {#if r.status === 'Replaced'}
         <section class="card p-4 sm:p-6" aria-labelledby="quarantine-compare">
@@ -300,7 +302,7 @@
             <h2 id="quarantine-decision" class="text-label font-semibold text-ink">{i18n.m.quarantine.decision_title}</h2>
             <p class="mt-1 max-w-3xl text-caption text-ink-3">{i18n.m.quarantine.action_note}</p>
           </div>
-          {#if error}<div class="w-full" role="alert"><Banner kind="error">{error}</Banner></div>{/if}
+          {#if error}<div class="w-full"><Banner kind="error">{error}</Banner></div>{/if}
           <div class="flex w-full flex-wrap gap-3 sm:w-auto">
             <button class="btn btn-lg btn-primary max-sm:flex-auto" onclick={() => decide(r, 'approve')} disabled={busy}><Icon name="check" />{busyId === r.id ? i18n.m.quarantine.working : i18n.m.quarantine.approve_free_space}</button>
             <button class="btn btn-lg btn-danger max-sm:flex-auto" onclick={() => decide(r, 'reject')} disabled={busy}><Icon name="rotate" />{i18n.m.quarantine.reject_roll_back}</button>
@@ -321,6 +323,11 @@
 </PageHeader>
 
 {#if loadError}<Banner kind="error" class="mb-4">{loadError}<button class="btn ml-3" onclick={load}>{i18n.m.setup.retry}</button></Banner>{/if}
+
+{#if loading}
+  <!-- What sits above the list depends on what is in it, so both are drawn together. -->
+  <TableSkeleton density="compact" />
+{/if}
 
 {#if duplicates.length > 0 && replacements.length > 0}
   <Segmented class="mb-4" label={i18n.m.quarantine.kind_label} value={kind} onselect={(value) => { chosenKind = value }} items={[
@@ -385,8 +392,8 @@
   </div>
 {/if}
 
-{#if loading || (kind !== 'duplicate' && (replacements.length > 0 || duplicates.length === 0))}
-  <DataTable rowCount={replacements.length} {loading} error={loadError} label={i18n.m.nav.quarantine} density="compact" scroll="contained" bind:scroller={tableScrollEl} data-quarantine-list data-keyboard-list class="quarantine-table" footer={replacements.length > 0 ? replacementCount : undefined}>
+{#if !loading && kind !== 'duplicate' && (replacements.length > 0 || duplicates.length === 0)}
+  <DataTable rowCount={replacements.length} error={loadError} label={i18n.m.nav.quarantine} density="compact" scroll="contained" bind:scroller={tableScrollEl} data-quarantine-list data-keyboard-list class="quarantine-table" footer={replacements.length > 0 ? replacementCount : undefined}>
     {#snippet head()}
       <tr>
         <th scope="col" class="w-28 sm:w-32">{i18n.m.quarantine.col_status}</th>
@@ -428,7 +435,7 @@
         </td>
         <td class="text-caption tabular-nums">
           <span class="whitespace-nowrap">{formatSize(r.originalSizeBytes)} → {formatSize(r.newSizeBytes)}</span>
-          <span class="whitespace-nowrap">(<SizeChange sourceSizeBytes={r.originalSizeBytes} outputSizeBytes={r.newSizeBytes} />)</span>
+          <span class="whitespace-nowrap"><SizeChange sourceSizeBytes={r.originalSizeBytes} outputSizeBytes={r.newSizeBytes} /></span>
         </td>
         <td class="hidden text-caption text-ink-3 md:table-cell"><time datetime={r.replacedAt} title={formatAbsoluteDateTime(r.replacedAt, i18n.locale)}>{formatDateTime(r.replacedAt, new Date(), i18n.locale)}</time></td>
       </tr>

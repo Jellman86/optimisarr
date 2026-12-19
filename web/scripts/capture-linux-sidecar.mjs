@@ -41,7 +41,7 @@ const base = {
 }
 const states = {
   audio: { ...base, jobs: [audio] },
-  encoding: { ...base, jobs: [video] },
+  encoding: { ...base, jobs: [video], metrics: { ...base.metrics, gpuPercent: 53, gpuEngine: 'Video' } },
   idle: { ...base, state: 'Connected', jobs: [], metrics: { ...base.metrics, cpuPercent: 2 },
     recent: [{ jobId: 41, title: 'Paper Satellites · Documentation clip', delivered: true,
       finishedAt: '2026-09-17T11:56:00Z' }] },

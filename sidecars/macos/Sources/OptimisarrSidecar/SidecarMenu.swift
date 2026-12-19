@@ -104,11 +104,14 @@ struct SidecarMenu: View {
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Optimisarr").font(.system(size: 17, weight: .semibold))
-                    Text(machineName)
-                        .font(.system(size: 12)).foregroundStyle(Instrument.ink3).lineLimit(1)
+                    HStack(spacing: 7) {
+                        ConnectionDot(connected: session.status.isConnected)
+                        Text(machineName)
+                            .font(.system(size: 12)).foregroundStyle(Instrument.ink3).lineLimit(1)
+                    }
                 }
                 Spacer()
-                StatusChip(text: chipText, tone: chipTone)
+                StatusChip(text: chipText, tone: Self.chipTone(session))
                 Button { page = page == "preferences" ? "activity" : "preferences" } label: {
                     Image(systemName: "gearshape").font(.system(size: 14)).frame(width: 18, height: 18)
                 }.buttonStyle(.borderless).help("Preferences").accessibilityLabel("Preferences")
@@ -131,10 +134,10 @@ struct SidecarMenu: View {
         return session.status.readout
     }
 
-    private var chipTone: Tone {
-        if session.shutdown.armed || session.workReadinessNotice != nil { return .warn }
-        if session.isPaused { return .info }
-        if session.workCapacityNotice != nil { return .warn }
+    /// Anything holding new work back is gold, whoever asked for it.
+    static func chipTone(_ session: SidecarSession) -> Tone {
+        if session.shutdown.armed || session.workReadinessNotice != nil || session.isPaused
+            || session.workCapacityNotice != nil { return .warn }
         return session.status.tone
     }
 
@@ -343,11 +346,8 @@ struct SidecarMenu: View {
                     }
                 }.foregroundStyle(Instrument.ink3).help(storage.path)
             }
-            Group {
-                if let fraction = progress.fraction { ProgressView(value: fraction) } else { ProgressView() }
-            }
-            .progressViewStyle(.linear).controlSize(.small).padding(.top, 4)
-            .accessibilityValue(progress.fraction.map { "\(Int(($0 * 100).rounded())) percent" } ?? "in progress")
+            PulseProgressBar(paint: ProgressPaint(progress), fraction: progress.fraction)
+                .padding(.top, 4)
 
             HStack(spacing: 8) {
                 Text(Self.progressLine(jobId: jobId, progress: progress, session: session))
@@ -406,10 +406,12 @@ struct SidecarMenu: View {
     /// is why the note under them stays even when the panel is otherwise terse.
     private var cells: some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 0) {
-                ReadoutCell(figure: session.cpu.map(Self.percent) ?? "—", unit: "CPU load")
+            HStack(alignment: .top, spacing: 0) {
+                ReadoutCell(figure: session.cpu.map(Self.percent) ?? "—", unit: "CPU load",
+                            meter: LoadMeter(resource: .cpu, load: session.cpu))
                 Rectangle().fill(Instrument.separator).frame(width: 1, height: 34).padding(.horizontal, 12)
-                ReadoutCell(figure: session.gpu.map { Self.percent($0.device) } ?? "—", unit: "GPU load")
+                ReadoutCell(figure: session.gpu.map { Self.percent($0.device) } ?? "—", unit: "GPU load",
+                            meter: LoadMeter(resource: .gpu, load: session.gpu?.device))
                 Rectangle().fill(Instrument.separator).frame(width: 1, height: 34).padding(.horizontal, 12)
                 ReadoutCell(figure: session.freeScratchBytes.map(Self.gigabytes) ?? "—", unit: "Work capacity")
             }.monitorCard()
@@ -466,7 +468,7 @@ struct SidecarMenu: View {
         VStack(alignment: .leading, spacing: 6) {
             Label("Update available", systemImage: "arrow.down.circle.fill")
                 .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(Instrument.accent)
+                .foregroundStyle(Instrument.pulse)
             Text("The server is on \(update.version) and this sidecar is older. Older sidecars can fail good encodes.")
                 .font(.system(size: 12)).foregroundStyle(Instrument.ink3)
                 .fixedSize(horizontal: false, vertical: true)
@@ -597,14 +599,22 @@ private extension JobOutcome {
     }
 }
 
-private extension SidecarStatus {
+extension SidecarStatus {
+    /// Whether the server is in touch and giving this Mac work.
+    var isConnected: Bool {
+        switch self {
+        case .connected, .working: return true
+        default: return false
+        }
+    }
+
     /// What the state means, as one of the web interface's tones, used by the chip and by fault
-    /// text. Blue means the machine is doing what it should, gold that something may pass on its
+    /// text. Violet means the machine is doing what it should, gold that something may pass on its
     /// own, raspberry that somebody has to act, and graphite a fact rather than a verdict. The
     /// table is shared with the Windows tray (`docs/design/windows-sidecar/README.md`).
     var tone: Tone {
         switch self {
-        case .working, .connected: return .ok
+        case .working, .connected: return .live
         case .unreachable, .disabledOnServer: return .warn
         case .pairingFailed, .revoked: return .bad
         case .unpaired, .pairing: return .info

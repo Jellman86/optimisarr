@@ -10,6 +10,7 @@
   import BrandMark from './lib/components/BrandMark.svelte'
   import Icon from './lib/components/Icon.svelte'
   import DiagnosticCaptureBanner from './lib/components/DiagnosticCaptureBanner.svelte'
+  import PagePending from './lib/components/PagePending.svelte'
   import StatusStrip from './lib/components/StatusStrip.svelte'
   import ShortcutsDialog from './lib/components/ShortcutsDialog.svelte'
   import QuickJumpDialog from './lib/components/QuickJumpDialog.svelte'
@@ -130,6 +131,21 @@
       const heading = main.querySelector<HTMLElement>('[data-page-heading]') ?? main.querySelector<HTMLElement>('h1[tabindex]')
       heading?.focus({ preventScroll: true })
     })
+  })
+
+  // The phone drawer covers the page, so focus goes into it and returns to the button that opened
+  // it. Choosing another page is the exception: its heading takes focus above.
+  let menuButton = $state<HTMLButtonElement>()
+  let drawerOpenedOn: string | null = null
+  $effect(() => {
+    if (layout.mobileOpen) {
+      drawerOpenedOn = untrack(() => pageKey)
+      void tick().then(() => document.querySelector<HTMLElement>('.app-rail button')?.focus({ preventScroll: true }))
+    } else if (drawerOpenedOn !== null) {
+      const stayed = drawerOpenedOn === untrack(() => pageKey)
+      drawerOpenedOn = null
+      if (stayed) void tick().then(() => menuButton?.focus({ preventScroll: true }))
+    }
   })
 
   // Keyboard shortcuts belong to the signed-in application only. Each one moves, finds, selects
@@ -362,17 +378,17 @@
 
   <!-- min-w-0 is essential: without it this flex child sizes to its widest content
        (tables, grids) and pushes the page off-screen to the right on small viewports. -->
-  <div class="flex min-w-0 flex-1 flex-col md:app-tray md:overflow-hidden md:rounded-[18px]">
+  <div inert={layout.mobileOpen} class="flex min-w-0 flex-1 flex-col md:app-tray md:overflow-hidden md:rounded-[18px]">
     <!-- Mobile top bar: hamburger + brand + theme. Hidden once the sidebar is in-flow (md+). -->
     <header
       class="flex items-center gap-3 bg-glass px-4 py-3 shadow-[var(--lift-1)] md:hidden"
     >
-      <button class="btn btn-ghost btn-icon" aria-label={i18n.m.nav.open_menu} onclick={() => layout.toggleMobile()}>
+      <button bind:this={menuButton} class="btn btn-ghost btn-icon" aria-label={i18n.m.nav.open_menu} onclick={() => layout.toggleMobile()}>
         <svg class="h-6 w-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
           <path stroke-linecap="round" stroke-linejoin="round" d="M4 6h16M4 12h16M4 18h16" />
         </svg>
       </button>
-      <button class="focus-ring flex items-center gap-2 rounded-md px-1" onclick={() => router.go('/')}>
+      <button class="touch-target focus-ring flex items-center gap-2 rounded-md px-1" onclick={() => router.go('/')}>
         <BrandMark class="h-7 w-7" />
         <span class="font-bold tracking-tight text-ink">Optimisarr</span>
       </button>
@@ -403,9 +419,7 @@
               <button type="button" class="btn btn-primary" onclick={() => location.reload()}>{i18n.m.common.reload_page}</button>
             </div>
           {:else}
-            <div class="page-pending" role="status">
-              <span class="page-pending-label text-body text-ink-3">{i18n.m.common.loading_short}</span>
-            </div>
+            <PagePending />
           {/if}
         {/key}
       </div>

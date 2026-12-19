@@ -108,3 +108,11 @@ test('both entry points respect system contrast unless explicitly overridden', (
     assert.equal(classes.get('enhanced'), stored === 'on' || (stored !== 'off' && more))
   }
 })
+
+test('the browser bar starts in the page ground the app then keeps', () => {
+  const ground = readFileSync(join(web, 'src', 'app.css'), 'utf8').match(/--ground:\s*(#[0-9a-f]{6})/)?.[1]
+  assert.ok(ground, 'app.css must define the light page ground')
+  for (const entry of entries) {
+    assert.equal(html(entry).match(/<meta name="theme-color" content="([^"]+)"/)?.[1], ground, entry)
+  }
+})

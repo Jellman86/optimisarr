@@ -1,4 +1,5 @@
 <script lang="ts">
+  import SizeMeter from './SizeMeter.svelte'
   import type { Stats } from '../api'
   import { formatSize } from '../format'
   import { i18n, t } from '../i18n/i18n.svelte'
@@ -27,7 +28,6 @@
   // another: filesOptimised is a lifetime tally and discoveredFiles is the inventory as it stands,
   // so their difference is not "work left to do" — most of it is simply not eligible.
   let optimised = $derived(stats != null && stats.filesOptimised > 0)
-  let keptShare = $derived(stats && stats.originalBytes > 0 ? Math.min(100, (stats.optimisedBytes / stats.originalBytes) * 100) : 0)
 </script>
 
 {#snippet resetControls()}
@@ -49,7 +49,7 @@
 
   <div class="flex flex-1 flex-col gap-4 p-4">
     <div>
-      <div class="text-display font-bold tracking-[-0.03em] tabular-nums text-ink">
+      <div class="text-display font-bold tracking-[-0.03em] tabular-nums" class:text-accent={stats && stats.bytesSaved > 0}>
         {stats ? formatSize(stats.bytesSaved) : '—'}
       </div>
       <p class="mt-2 text-sm text-ink-2">
@@ -62,10 +62,7 @@
     {#if optimised && stats}
       <!-- What the originals took against what the copies take now: the saving as a share. -->
       <div class="mt-auto">
-        <div class="flex h-2.5 overflow-hidden rounded-full bg-[var(--raised)]" aria-hidden="true">
-          <div class="h-full bg-ink-4" style="width: {keptShare}%"></div>
-          <div class="h-full flex-1 bg-ok/80"></div>
-        </div>
+        <SizeMeter source={stats.originalBytes} output={stats.optimisedBytes} large />
         <p class="mt-2 text-xs tabular-nums text-ink-3">
           {t(i18n.m.dashboard.originals_now, { original: formatSize(stats.originalBytes), optimised: formatSize(stats.optimisedBytes) })}
         </p>
@@ -88,7 +85,7 @@
     <div class="border-l border-line-soft px-4 py-3">
       <dt class="label mb-0.5">{i18n.m.dashboard.health}</dt>
       <dd class="m-0 flex items-center gap-1.5 {healthy ? 'text-ink-2' : 'text-warn'}">
-        {#if healthy}<OkMark />{:else}<Icon name="warning" class="h-3.5 w-3.5" />{/if}
+        {#if healthy}<OkMark class="text-accent" />{:else}<Icon name="warning" class="h-3.5 w-3.5" />{/if}
         {healthy ? i18n.m.dashboard.health_ok : i18n.m.dashboard.needs_attention}
         <InfoTip label={t(i18n.m.common.about_information, { label: i18n.m.dashboard.health })} text={healthDetail} />
       </dd>
