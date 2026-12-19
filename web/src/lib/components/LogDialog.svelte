@@ -329,7 +329,7 @@
       <div class="grid grid-cols-[max-content_minmax(0,1fr)] gap-x-3.5 px-4 py-1 font-mono text-xs leading-relaxed text-ink-2 sm:grid-cols-[max-content_7rem_minmax(0,1fr)] sm:px-6 sm:py-0.5 {problem === 'Error' ? 'bg-bad-soft' : problem === 'Warning' ? 'bg-warn-soft' : ''}" data-log-level={problem}>
         <time class="whitespace-nowrap text-ink-4 tabular-nums" datetime={item.entry.time} title={full.format(new Date(item.entry.time))}>{server ? full.format(new Date(item.entry.time)) : clock.format(new Date(item.entry.time))}</time>
         <span class="flex min-w-0 items-center gap-1 font-semibold wrap-anywhere {problem === 'Error' ? 'text-bad-strong' : problem === 'Warning' ? 'text-warn-strong' : 'text-ink-3'}">{#if problem === 'Error'}<Icon name="x" class="h-3 w-3" />{i18n.m.log.error}{:else if problem === 'Warning'}<Icon name="warning" class="h-3 w-3" />{i18n.m.log.warning}{:else}{server ? item.entry.source : categories[logCategory(item.entry.code)]}{/if}</span>
-        <span class="min-w-0 whitespace-pre-wrap wrap-anywhere max-sm:col-span-full">{#if !server && item.entry.source !== 'Server'}<span class="text-ink-3">{item.entry.source}: </span>{/if}{@render marked(item.entry.text)}</span>
+        <span class="min-w-0 whitespace-pre-wrap wrap-anywhere max-sm:col-span-full">{#if !server && item.entry.source !== 'Server'}<span class="text-ink-3">{item.entry.source}:</span>{' '}{/if}{@render marked(item.entry.text)}</span>
       </div>
     {:else}
       <details class="px-4 py-0.5 font-mono text-xs leading-relaxed sm:px-6">

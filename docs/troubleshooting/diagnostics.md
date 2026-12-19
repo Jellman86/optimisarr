@@ -28,98 +28,49 @@ No copyrighted material is used.
 
 ![System Tools card showing FFmpeg, VMAF, and ffprobe availability and executable paths](../images/optimisarr-settings-tools-dark.png)
 
-## Collect diagnostic evidence
+## Job logs and server logs
 
-Open **Settings → System → Diagnostic capture** before reproducing a problem. Choose
-**1 hour**, **24 hours**, **7 days**, or **Until stopped**, optionally limited to one job.
-The page lists online participants. Local capture requires protocol 10 sidecars; older
-workers remain usable for media work but are identified as needing an update for local diagnostics.
-**Include full media paths in the export** and **Continue recording after server restart**
-are off by default. Even an **Until stopped** capture stops on restart unless that second
-option was selected. A recording indicator remains visible throughout the application.
+Every job writes its own readable log file from the moment it is queued, across every attempt on
+this server and on protocol 17 sidecars, with nothing to switch on first.
 
-Choose **Stop and collect** to stop recording, allow online workers to send their final
-records, and download a session bundle. Collection waits up to 35 seconds; an offline worker
-or incomplete upload is explicitly listed in the manifest. **Stop capture** stops without
-downloading. Expiry also stops recording. Sidecars renew consent on check-in and stop local
-recording within 90 seconds of losing the server, or sooner at the disclosed expiry.
+- Open a job from **Queue** (or use **Open log** on a failed job or row menu) to view its log,
+  switch between **All** and **Problems**, search, follow a running job live, **Copy** all matching
+  lines, or **Download** as plain text or JSON (`.jsonl`).
+- Turn on **Hide file names** before copying or downloading to replace the job's paths, file names,
+  and title and omit FFmpeg file tag lines. The switch applies to the screen, **Copy**, and
+  **Download** together, so what you share matches what you see. Still read the log through before
+  posting it publicly.
+- Configure logging under **Settings → System → Logging** (unless locked by an environment
+  variable):
+  - **Normal** (default): every step, verification score, size outcome, warning, error, and the
+    command and output of any FFmpeg or ffprobe run that fails.
+  - **Verbose**: adds every FFmpeg/ffprobe command, FFmpeg output (excluding progress lines),
+    probe results, every adaptive quality window measurement, and Optimisarr's debug messages.
+    Changing the level applies from the next line, including to running jobs and connected workers.
+  - **Log folder**: defaults to `/config/logs` (per-job files in `jobs/job-<id>.jsonl`, non-job
+    server logs in `server/`). Cannot overlap a library, work, or quarantine folder. Changing the
+    folder moves finished logs across safely while running jobs finish where they started.
+  - **Retention**: hourly tidy removes job logs older than **Keep logs for** (default 90 days;
+    `0` keeps until the job is deleted) and then the oldest finished logs until total size stays
+    under **Use at most** (default 500 MB; 50 MB to 100 GB). Logs for jobs in progress or awaiting
+    a decision are never pruned. Each job log is capped at 10 MB (reserving the last 1 MB for steps
+    and problems), and server logs roll at 5 × 10 MB.
+- **Remote workers**: protocol 17 sidecars spool their own lines on disk (up to 10 MB per job),
+  send them in numbered batches while the job runs, and catch up after sleep, a lost connection, or
+  a restart for up to 24 hours after the lease ends. Older workers keep working and show the
+  server's side of the job with a note to update the worker.
+- **Safety and secrets**: logging never slows, alters, or fails a job. If the log folder fills up or
+  becomes unwritable, logging falls back to the default folder (or the container log) with a warning
+  in Settings while jobs carry on. Stored tokens, API keys, webhook URLs, admin tokens, worker
+  credentials, pairing codes, and authorisation headers are stripped before writing on both the
+  worker and the server.
+- **Support summary**: `GET /api/diagnostics` remains available behind the admin token (when set)
+  and reads recent failed job logs from the job log files, falling back to legacy `ProcessLog`
+  entries for jobs finished before job logs existed.
 
-![Diagnostic capture settings with duration, scope, retention and privacy controls](../images/optimisarr-diagnostics-settings-dark.png)
+![Logging settings showing Normal and Verbose levels, log folder, retention, and server log link](../images/optimisarr-settings-logging-dark.png)
 
-Select a retained capture to download it again, pin it, or delete an ended, unpinned capture.
-Leaving **Job ID to export** empty downloads the session; optional time limits filter its
-timeline by server receipt time. A job export includes that job's complete captured history.
-Worker downloads filter the session timeline by worker. Related current job summaries can
-contain context outside the selected time or worker filter. Queue job details separate current
-verification from captured historical gates and provide **Copy issue summary**. The Failures
-view also offers a direct download; when no capture exists, it opens capture settings.
-
-![Recording diagnostic capture with collection and retained-history controls](../images/optimisarr-diagnostics-recording-dark.png)
-
-### What the bundle establishes
-
-Schema version **4** correlates job, execution attempt, parent job, worker, lease, sidecar
-instance and local sequence. Server receipt IDs and timestamps provide ordering; worker
-clock times are retained separately and may differ. Replay uploads do not duplicate events.
-If a preview or comparison lease has been deleted, a bounded
-`Worker.LeaseEvidenceUnavailable` marker acknowledges the missing evidence so later records
-can still arrive. `Worker.JournalRecoveryIncomplete` discloses a corrupt or oversized local
-journal; the number of lost records is unknown. These participants report collection with
-omissions. Local exports also retain the recovery warning.
-Attempt archive events preserve rejected reports even when a retry clears the current report.
-New lease events freeze worker version, OS, architecture, protocol and advertised encoders;
-sidecars record SHA-256 identities for their actual encoding, probe and measurement tools.
-Missing hashes remain unknown. Existing leases identify worker metadata as
-`CurrentWorkerRegistration`, which must not be mistaken for an attempt-time snapshot.
-
-Captured evidence includes bounded verification outcomes, VMAF and audio-distance summaries,
-source/candidate hashes and sizes, numeric stream/timestamp/decode summaries where available,
-contract identities, scheduling hold reasons, transfer acknowledgements and replacement or
-rollback outcomes. Policy snapshots are event-time values; saved contract hashes identify the
-frozen worker contracts. These identities do not establish that verification passed. Current
-lease evidence labels availability as `Available`, `Missing`, `Malformed`, or `Oversized`;
-`Available` means readable evidence, not a passing verdict or an existing candidate file.
-Legacy timing methods and tool identities that were never recorded remain unknown.
-
-The manifest reference identifies the selected captured event history and export scope. It
-is stable across repeated downloads of the same captured history; it is **not** a checksum
-of mutable current-job context or the complete downloaded file. Share the JSON alongside the
-copied summary when investigating an issue.
-
-### Privacy, bounds and local recovery
-
-Capture is off until explicitly started. A session stores at most 10,000 events and the chosen
-64 KiB–16 MiB storage budget (the UI offers 1–16 MiB, default 4 MiB). At most 20 sessions are
-retained. Routine retention defaults to seven days after capture ends, configurable from
-1–30 days; a recorded failure defaults to 30 days, configurable up to 90 days and never below
-routine retention. Pinning prevents automatic pruning. Cleanup runs at startup and every six
-hours. A visible cap warning and manifest omissions explain incomplete history.
-
-Session exports are bounded to 8 MiB, 200 job summaries and bounded attempts, leases and report
-checks. If necessary, later events or job context are omitted with an explanation; select a
-narrower time range for another export. Job bundles bound attempts to eight, leases to 500,
-and current report checks to 100; frozen event reports retain up to 32 checks, prioritising
-failures. The timeline displays the latest 100 captured records; downloads retain the bounded
-history. These limits do not stop or weaken media verification.
-
-Raw process text, commands, credentials, probe tags, viewer identities and media payloads are
-excluded. Only canonical known tool-error phrases and typed measurements enter captured events.
-Commands and saved contracts may be represented by hashes. Full paths require explicit opt-in;
-review any export before sharing it publicly.
-
-Each sidecar keeps a private local journal, bounded to 2,048 entries, 1 MiB and seven days.
-Rotation counts records lost before acknowledgement; the bundle reports
-`CollectedWithLocalOmissions` when a final upload discloses such a loss. Acknowledged records
-remain locally exportable until local retention removes them. Local recovery never reactivates
-recording without renewed consent. Use **Export local diagnostics…** in the Mac menu,
-**Export local diagnostics… (administrator)** in the Windows tray, or the Linux sidecar's
-**Export local diagnostics** link if the server is unavailable. Windows asks for administrator
-access to read the protected service journal; cancelling the prompt leaves the worker running.
-Local exports contain structured records and tool hashes, not the worker credential or raw logs.
-
-This is an administrative feature. Protect remote UI/API access with an authenticated reverse
-proxy or admin token. Bundles can reveal technical information about the media policy even
-without full paths.
+![Job log viewer showing attempts, search, problems filter, and Hide file names switch](../images/optimisarr-job-log-dark.png)
 
 ## Common causes
 

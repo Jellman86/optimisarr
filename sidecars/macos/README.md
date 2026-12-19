@@ -467,15 +467,12 @@ these repository secrets:
 
 Base64 a file for pasting with `base64 -i <file> | pbcopy`.
 
-## Diagnostic capture and local export
+## Job logs
 
-Enhanced capture is off by default and requires an explicit session in the server’s
-**Settings → System → Diagnostic capture**. Protocol 10 sidecars mirror structured job,
-stage, transfer and tool-identity records during that session. Loss of server contact
-stops recording within 90 seconds; restarting a sidecar never reactivates capture by itself.
-
-Use **Export local diagnostics…** in the menu’s **More** actions to recover retained records while the server is unavailable.
-The local journal is bounded to 2,048 records, 1 MiB and seven days. It excludes pairing
-credentials, arbitrary process output and media payloads. See the
-[diagnostic guide](../../docs/troubleshooting/diagnostics.md#collect-diagnostic-evidence)
-for collection, retention and sharing boundaries.
+Protocol 17 sidecars automatically record their own steps, failures, and (at **Verbose** or when a
+command fails) FFmpeg/ffprobe commands and output for each job they hold. Lines are spooled under
+`Application Support/OptimisarrSidecar/JobLogs` (override with `OPTIMISARR_JOB_LOG_DIR`, capped at
+10 MB per job), filtered for credentials, sent in numbered batches while the job runs, and retried
+after sleep, a lost connection, or a restart for up to 24 hours after the lease ends. Open any
+job's log from the Optimisarr web app. See the
+[troubleshooting guide](../../docs/troubleshooting/diagnostics.md#job-logs-and-server-logs).
