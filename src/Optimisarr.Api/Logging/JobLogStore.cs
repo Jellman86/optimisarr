@@ -195,7 +195,7 @@ public sealed class JobLogStore(LoggingSettings settings, LogPaths paths, LogSec
             _usingFallback = !LogFiles.CanWrite(Configured);
             _unavailable = _usingFallback && !LogFiles.CanWrite(paths.DefaultFolder);
             _serverFile = null;
-            _jobs.Clear();
+            ResetJobStates(forceFolder: _usingFallback ? paths.DefaultFolder : null);
             if (_usingFallback && !wasUsingFallback) WarnAboutFolder();
         }
         finally { _files.Release(); }
@@ -338,11 +338,13 @@ public sealed class JobLogStore(LoggingSettings settings, LogPaths paths, LogSec
             // One line can be the problem; a disk-full error or a folder that fails a fresh write test
             // means this folder cannot be trusted right now.
             if (!IsDiskFull(ex) && LogFiles.CanWrite(Folder)) throw;
-            _jobs.Clear();
             _serverFile = null;
             if (!_usingFallback && Configured != paths.DefaultFolder && LogFiles.CanWrite(paths.DefaultFolder))
             {
                 _usingFallback = true;
+                // Keep each job's attempt and identity, and steer writes to the fallback folder even
+                // when the job's earlier file is still readable on the full configured disk.
+                ResetJobStates(forceFolder: paths.DefaultFolder);
                 WarnAboutFolder();
                 try
                 {
@@ -356,6 +358,7 @@ public sealed class JobLogStore(LoggingSettings settings, LogPaths paths, LogSec
             }
             _usingFallback = true;
             _unavailable = true;
+            ResetJobStates(forceFolder: null);
             WarnAboutFolder();
             ToContainerLog(item);
         }
@@ -395,7 +398,9 @@ public sealed class JobLogStore(LoggingSettings settings, LogPaths paths, LogSec
             _jobs[jobId] = new JobState { EnqueuedAt = resetAt, Loaded = true, Folder = Folder };
         }
         var state = State(jobId);
-        state.Folder ??= AllFolders().FirstOrDefault(folder => Continues(LogFiles.JobFile(folder, jobId), jobId, state.EnqueuedAt)) ?? Folder;
+        state.Folder ??= _usingFallback
+            ? Folder
+            : AllFolders().FirstOrDefault(folder => Continues(LogFiles.JobFile(folder, jobId), jobId, state.EnqueuedAt)) ?? Folder;
         var path = LogFiles.JobFile(state.Folder, jobId);
         if (!state.Loaded) Load(jobId, path, state, output);
 
@@ -473,7 +478,7 @@ public sealed class JobLogStore(LoggingSettings settings, LogPaths paths, LogSec
                 state.Received[lease] = Math.Max(sequence, state.Received.GetValueOrDefault(lease));
                 continue;
             }
-            state.Attempt = entry!.Attempt;
+            state.Attempt = Math.Max(state.Attempt, entry!.Attempt);
             state.DetailStopped |= entry.Code == "log.detailStopped";
             state.Full |= entry.Code == "log.full";
         }
@@ -534,6 +539,14 @@ public sealed class JobLogStore(LoggingSettings settings, LogPaths paths, LogSec
 
     private DateTimeOffset? KnownEnqueuedAt(int jobId) =>
         _knownEnqueuedAt.TryGetValue(jobId, out var enqueuedAt) ? enqueuedAt : null;
+
+    private void ResetJobStates(string? forceFolder)
+    {
+        var preserved = _jobs.Select(pair => (pair.Key, pair.Value.Attempt, EnqueuedAt: pair.Value.EnqueuedAt ?? KnownEnqueuedAt(pair.Key))).ToList();
+        _jobs.Clear();
+        foreach (var (jobId, attempt, enqueuedAt) in preserved)
+            _jobs[jobId] = new JobState { Attempt = attempt, EnqueuedAt = enqueuedAt, Folder = forceFolder };
+    }
 
     private JobState State(int jobId)
     {
@@ -630,7 +643,14 @@ public sealed class JobLogStore(LoggingSettings settings, LogPaths paths, LogSec
             // Both folders hold part of this log, because one was unavailable for a while.
             var old = ReadHeader(source);
             var current = ReadHeader(target);
-            if (old is not null && current is not null)
+            if (old is not null && current is null && IsEmptyOrHeaderless(target))
+            {
+                // The disk filled right after creating an empty or headerless target file; replace it
+                // with the valid fallback copy rather than blocking recovery.
+                LogFiles.TryDelete(target);
+                MoveFile(source, target);
+            }
+            else if (old is not null && current is not null)
             {
                 if (HeadersCompatibleForMerge(old, current, jobId))
                 {
@@ -648,6 +668,22 @@ public sealed class JobLogStore(LoggingSettings settings, LogPaths paths, LogSec
         }
         else MoveFile(source, target);
         _jobs.Remove(jobId);
+    }
+
+    private static bool IsEmptyOrHeaderless(string path)
+    {
+        try
+        {
+            var file = new FileInfo(path);
+            if (!file.Exists || LogFiles.IsLink(file) || LogFiles.IsLink(file.Directory!)) return false;
+            if (file.Length == 0) return true;
+            foreach (var line in File.ReadLines(path))
+            {
+                if (JobLogFormat.TryParseHeader(line, out _) || JobLogFormat.TryParse(line, out _)) return false;
+            }
+            return true;
+        }
+        catch (Exception ex) when (LogFiles.IsFileError(ex)) { return false; }
     }
 
     private static void WriteMerged(string older, string newer, JobLogHeader header)

@@ -53,6 +53,14 @@ public sealed class LogFolderRulesTests
                 LogFolderRules.Check(link, [library], Path.Combine(root, "work"), Path.Combine(root, "trash")));
             Assert.Equal(LogFolderProblem.OverlapsLibrary,
                 LogFolderRules.Check(Path.Combine(link, "nested", "logs"), [library], Path.Combine(root, "work"), Path.Combine(root, "trash")));
+
+            // Chained symlinks where the link target traverses another symlink.
+            var alias = Path.Combine(root, "alias");
+            File.CreateSymbolicLink(alias, root);
+            var chained = Path.Combine(root, "chained-link");
+            File.CreateSymbolicLink(chained, Path.Combine(alias, "films", "nested"));
+            Assert.Equal(LogFolderProblem.OverlapsLibrary,
+                LogFolderRules.Check(chained, [library], Path.Combine(root, "work"), Path.Combine(root, "trash")));
         }
         finally { Directory.Delete(root, recursive: true); }
     }

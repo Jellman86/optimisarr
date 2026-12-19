@@ -188,8 +188,8 @@ internal static class SettingsEndpoints
             activity.Invalidate();
             if (result.Applied)
             {
-                await logHousekeeping.ApplySettingsAsync(cancellationToken);
-                await logSecrets.ReloadAsync(cancellationToken);
+                await logHousekeeping.ApplySettingsAsync(CancellationToken.None);
+                await logSecrets.ReloadAsync(CancellationToken.None);
             }
             return result.Applied
                 ? Results.Ok(result)

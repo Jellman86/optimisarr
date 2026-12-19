@@ -107,7 +107,7 @@ internal static class LoggingEndpoints
                 current.Folder.Source == LogSettingSource.Environment ? null : folder,
                 current.KeepDays.Source == LogSettingSource.Environment ? null : request.KeepDays,
                 current.MaxMegabytes.Source == LogSettingSource.Environment ? null : request.MaxMegabytes), cancellationToken);
-            await housekeeping.ApplySettingsAsync(cancellationToken);
+            await housekeeping.ApplySettingsAsync(CancellationToken.None);
             // Moving and trimming logs can take a while on a slow disk, so nobody waits for it.
             _ = Task.Run(async () =>
             {

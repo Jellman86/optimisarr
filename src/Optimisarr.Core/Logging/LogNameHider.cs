@@ -65,17 +65,10 @@ public sealed partial class LogNameHider
     private static string WithoutFileTags(string text)
     {
         var kept = new List<string>();
-        var droppingContinuation = false;
         foreach (var line in text.Split('\n'))
         {
-            if (FileTag().IsMatch(line))
-            {
-                droppingContinuation = true;
+            if (FileTag().IsMatch(line) || FileTagContinuation().IsMatch(line) || JsonFileTag().IsMatch(line))
                 continue;
-            }
-            if (droppingContinuation && FileTagContinuation().IsMatch(line)) continue;
-            droppingContinuation = false;
-            if (JsonFileTag().IsMatch(line)) continue;
             kept.Add(InlineJsonFileTag().Replace(line, "$1\"[hidden]\""));
         }
         return string.Join('\n', kept);

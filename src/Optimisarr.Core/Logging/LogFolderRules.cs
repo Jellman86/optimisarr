@@ -35,8 +35,9 @@ public static class LogFolderRules
         return a.StartsWith(b, PathComparison) || b.StartsWith(a, PathComparison);
     }
 
-    private static string ResolveRealPath(string path)
+    private static string ResolveRealPath(string path, int depth = 0)
     {
+        if (depth >= 16) return path;
         try
         {
             var full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
@@ -50,12 +51,12 @@ public static class LogFolderRules
                 if (Directory.Exists(current))
                 {
                     if (new DirectoryInfo(current).ResolveLinkTarget(returnFinalTarget: true) is { } target)
-                        current = target.FullName;
+                        current = ResolveRealPath(target.FullName, depth + 1);
                 }
                 else if (File.Exists(current))
                 {
                     if (new FileInfo(current).ResolveLinkTarget(returnFinalTarget: true) is { } target)
-                        current = target.FullName;
+                        current = ResolveRealPath(target.FullName, depth + 1);
                 }
                 else
                 {

@@ -361,4 +361,88 @@ public sealed class JobLogStoreTests
             else if (File.Exists(chosen)) File.Delete(chosen);
         }
     }
+
+    [Fact]
+    public async Task A_readable_but_unwritable_chosen_folder_falls_back_preserving_attempt_and_merges_on_recovery()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        var chosen = Path.Combine(Path.GetTempPath(), "optimisarr-log-ro-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            await using var host = await LogTestHost.CreateAsync(new(null, chosen, null, null));
+            var enqueued = DateTimeOffset.UtcNow;
+            var jobId = await host.AddJobAsync(JobStatus.Completed, enqueued);
+            host.Store.Begin(jobId, enqueued, isNew: true);
+            host.Say(jobId, "attempt two before full disk", attempt: 2);
+            await host.ReadAsync(jobId, chosen);
+
+            // Make the existing log and directories read-only (0444 / 0555) so the old log stays
+            // readable, matching a full volume, while any new write fails.
+            var logPath = LogFiles.JobFile(chosen, jobId);
+            var jobsDir = LogFiles.JobDirectory(chosen);
+            var serverDir = LogFiles.ServerDirectory(chosen);
+            File.SetUnixFileMode(logPath, UnixFileMode.UserRead | UnixFileMode.GroupRead | UnixFileMode.OtherRead);
+            File.SetUnixFileMode(jobsDir, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+            File.SetUnixFileMode(serverDir, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+            try
+            {
+                host.Say(jobId, "during outage");
+                Assert.True(await host.Store.FlushAsync(TimeSpan.FromSeconds(10)));
+                Assert.True(host.Store.Status().UsingFallback);
+                Assert.False(host.Store.Status().Unavailable);
+
+                var fallbackEntries = await host.ReadAsync(jobId, host.DefaultFolder);
+                var fallbackEntry = Assert.Single(fallbackEntries);
+                Assert.Equal("during outage", fallbackEntry.Text);
+                Assert.Equal(2, fallbackEntry.Attempt);
+            }
+            finally
+            {
+                File.SetUnixFileMode(jobsDir, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+                File.SetUnixFileMode(serverDir, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+                File.SetUnixFileMode(logPath, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+            }
+
+            await host.Housekeeping.RunAsync(default);
+            Assert.False(host.Store.Status().UsingFallback);
+            var merged = await host.ReadAsync(jobId, chosen);
+            Assert.Equal(["attempt two before full disk", "during outage"], merged.Select(e => e.Text));
+            Assert.All(merged, e => Assert.Equal(2, e.Attempt));
+            Assert.False(File.Exists(LogFiles.JobFile(host.DefaultFolder, jobId)));
+        }
+        finally
+        {
+            if (Directory.Exists(chosen)) Directory.Delete(chosen, true);
+        }
+    }
+
+    [Fact]
+    public async Task An_empty_target_file_does_not_block_recovery_from_fallback()
+    {
+        var chosen = Path.Combine(Path.GetTempPath(), "optimisarr-log-empty-target-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            await using var host = await LogTestHost.CreateAsync(new(null, chosen, null, null));
+            var enqueued = DateTimeOffset.UtcNow;
+            var jobId = await host.AddJobAsync(JobStatus.Completed, enqueued);
+            Directory.CreateDirectory(LogFiles.JobDirectory(chosen));
+            Directory.CreateDirectory(LogFiles.JobDirectory(host.DefaultFolder));
+            // Simulate a 0-byte target left when ENOSPC happened right after file creation.
+            await File.WriteAllBytesAsync(LogFiles.JobFile(chosen, jobId), []);
+            await File.WriteAllLinesAsync(LogFiles.JobFile(host.DefaultFolder, jobId),
+            [
+                JobLogFormat.Header(jobId, enqueued),
+                JobLogFormat.Serialize(new(enqueued.AddSeconds(1), 1, "Server", JobLogLevel.Info, JobLogKind.Step, "x", "recovered line"))
+            ]);
+
+            await host.Housekeeping.RunAsync(default);
+
+            Assert.Equal(["recovered line"], (await host.ReadAsync(jobId, chosen)).Select(e => e.Text));
+            Assert.False(File.Exists(LogFiles.JobFile(host.DefaultFolder, jobId)));
+        }
+        finally
+        {
+            if (Directory.Exists(chosen)) Directory.Delete(chosen, true);
+        }
+    }
 }
