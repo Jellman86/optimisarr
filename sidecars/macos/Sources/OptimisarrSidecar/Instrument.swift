@@ -25,9 +25,9 @@ enum Instrument {
     static let pulseStrong = dynamic(light: "#522494", dark: "#e2d2ff")                             // --accent-strong
     static let pulseSoft = dynamic(light: "rgba(113, 53, 201, 0.10)", dark: "rgba(185, 153, 255, 0.15)") // --accent-soft
     static let orchid = dynamic(light: "#922789", dark: "#eb9ce9")                                  // --pulse-orchid
-    static let ok = dynamic(light: "#0062cc", dark: "#4ea1ff")                                      // --ok
-    static let okStrong = dynamic(light: "#004593", dark: "#bcdaff")                                // --ok-strong
-    static let okSoft = dynamic(light: "rgba(0, 98, 204, 0.1)", dark: "rgba(78, 161, 255, 0.15)")   // --ok-soft
+    static let ok = dynamic(light: "#6d32bf", dark: "#c3a6ff")                                      // --ok
+    static let okStrong = dynamic(light: "#522494", dark: "#e2d2ff")                                // --ok-strong
+    static let okSoft = dynamic(light: "rgba(113, 53, 201, 0.10)", dark: "rgba(185, 153, 255, 0.15)") // --ok-soft
     static let warn = dynamic(light: "#815d00", dark: "#ffc760")                                    // --warn
     static let warnStrong = dynamic(light: "#5c4200", dark: "#fde7a2")                              // --warn-strong
     static let warnSoft = dynamic(light: "rgba(214, 160, 0, 0.17)", dark: "rgba(255, 199, 96, 0.14)") // --warn-soft

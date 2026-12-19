@@ -138,6 +138,16 @@ test('state colours stay distinguishable for colour-blind readers and legible on
   assert.deepEqual(problems, [])
 })
 
+// Success and work in progress are one violet. The filled check, or the stage name beside a bar,
+// tells them apart, so no second hue has to.
+test('success uses the Pulse violet in both schemes', () => {
+  const css = readFileSync(join(root, 'app.css'), 'utf8')
+  for (const selector of [/^:root\s*\{/m, /^html\.dark\b/m]) {
+    const tokens = colours(css, selector)
+    for (const part of ['', '-strong', '-soft', '-line']) assert.equal(tokens[`ok${part}`], tokens[`accent${part}`], `--ok${part}`)
+  }
+})
+
 // A control that is not text still has to be seen to be used: a field's edge, the track of a
 // switch that is off and the focus ring each clear WCAG 1.4.11's 3:1 against the surfaces they
 // are drawn on. axe does not measure these, so this does. A translucent token is measured as it

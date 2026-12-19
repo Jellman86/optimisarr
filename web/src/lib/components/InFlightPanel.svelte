@@ -8,7 +8,7 @@
   import { i18n, t } from '../i18n/i18n.svelte'
   import { router } from '../stores/ui.svelte'
   import type { DashboardState } from '../dashboard-state'
-  import { encoderQualityControl, isChecking, isJobSuspended, jobLocation, jobPercent, jobStageTone, qualityChipLabel, verificationPhase } from '../job-presentation'
+  import { encoderQualityControl, isJobSuspended, jobLocation, jobPercent, jobStageTone, qualityChipLabel, verificationPhase } from '../job-presentation'
   import { counts } from '../stores/counts.svelte'
   import PlaybackHolds from './PlaybackHolds.svelte'
   import PanelHeader from './PanelHeader.svelte'
@@ -133,7 +133,6 @@
         {@const title = mediaTitle(job.relativePath)}
         {@const tone = jobStageTone(job, queue)}
         {@const pct = jobPercent(job)}
-        {@const checking = isChecking(job)}
         {@const encoding = job.status === 'Transcoding' || (job.status === 'Leased' && job.remoteStage === 'Encoding')}
         {@const modeLabel = qualityMode(job.videoQualityMode)}
         <li class="grid gap-3 px-4 py-3 @2xl:grid-cols-[1fr_200px_140px] @2xl:items-center">
@@ -172,14 +171,13 @@
               {#if pct !== null && pct > 0}
                 <div class="progress-fill"
                   class:progress-fill-paused={tone === 'paused'}
-                  class:progress-fill-verifying={checking}
                   class:progress-fill-encoding={encoding && tone === 'live' && !job.finalizing}
                   style:width={`${pct}%`}></div>
               {:else if tone === 'live'}
                 <!-- A running stage with no percentage of its own gets the indeterminate sweep
                      rather than a bar frozen at zero, which reads as stalled. Waiting and paused
                      work stays still: motion is kept for what is actually moving. -->
-                <div class="progress-indeterminate" class:progress-checking={checking}></div>
+                <div class="progress-indeterminate"></div>
               {/if}
             </div>
             {#if (pct !== null && pct > 0) || tone === 'live'}

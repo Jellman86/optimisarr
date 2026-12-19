@@ -8,7 +8,7 @@
   import { layout } from '../stores/ui.svelte'
   import { i18n, t } from '../i18n/i18n.svelte'
   import { formatDuration } from '../format'
-  import { jobPercent, isChecking } from '../job-presentation'
+  import { jobPercent } from '../job-presentation'
   import { leadActivity, type LeadPhase } from '../lead-job'
   import Icon from './Icon.svelte'
   import Chip from './Chip.svelte'
@@ -45,9 +45,7 @@
     waiting: () => i18n.m.app.lead_waiting,
     finalizing: () => i18n.m.app.lead_finalizing,
   }
-  let checking = $derived(job !== null && isChecking(job))
   let fill = $derived(activity.leadPaused ? 'progress-fill-paused'
-    : checking ? 'progress-fill-verifying'
     : lead?.phase === 'encoding' ? 'progress-fill-encoding' : '')
   let heading = $derived(activity.leadPaused ? i18n.m.queue.now_paused : lead ? HEADING[lead.phase]() : i18n.m.app.now_encoding)
   let where = $derived(
@@ -74,7 +72,7 @@
       <Thumbnail mediaFileId={job.mediaFileId} size="sm" />
       <span class="progress-track block h-1 w-full flex-none" role="progressbar" aria-label={`${heading}: ${title}, ${where}`} aria-valuetext={percent === null ? heading : undefined} aria-valuenow={percent ?? undefined} aria-valuemin="0" aria-valuemax="100">
         {#if percent !== null}<span class="progress-fill block {fill}" style="width: {percent}%"></span>
-        {:else if !activity.leadPaused}<span class="progress-indeterminate block" class:progress-checking={checking}></span>{/if}
+        {:else if !activity.leadPaused}<span class="progress-indeterminate block"></span>{/if}
       </span>
     </a>
   {:else}
@@ -114,7 +112,7 @@
         {#if percent !== null}
           <span class="progress-fill block {fill}" style="width: {percent}%"></span>
         {:else if !activity.leadPaused}
-          <span class="progress-indeterminate block" class:progress-checking={checking}></span>
+          <span class="progress-indeterminate block"></span>
         {/if}
       </span>
 

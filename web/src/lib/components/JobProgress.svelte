@@ -1,7 +1,7 @@
 <script lang="ts">
   import type { Job, QueueStatus } from '../api'
   import type { JobProgress } from '../realtime'
-  import { jobPercent, isChecking, isJobSuspended, verificationPhase } from '../job-presentation'
+  import { jobPercent, isJobSuspended, verificationPhase } from '../job-presentation'
   import { formatDuration } from '../format'
   import { i18n, t } from '../i18n/i18n.svelte'
   // `inline` puts the figures beside the bar instead of under it, for a one-line strip.
@@ -39,10 +39,9 @@
     {#if percent !== null}
       <div class="progress-fill"
         class:progress-fill-encoding={encoding && !paused && !job.finalizing}
-        class:progress-fill-verifying={isChecking(job)}
         class:progress-fill-paused={paused}
         style:width={`${percent}%`}></div>
-    {:else if !paused}<div class="progress-indeterminate" class:progress-checking={isChecking(job)}></div>{/if}
+    {:else if !paused}<div class="progress-indeterminate"></div>{/if}
   </div>
   <div class="progress-readout">
     {#if percent !== null}<strong>{percent}%</strong>{/if}

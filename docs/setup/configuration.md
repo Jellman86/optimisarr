@@ -17,8 +17,8 @@ enabled, the app uses still poses for idle and active work. Browser tabs always
 use still icons. Installed sidecars pick up the artwork when you update them.
 
 Violet marks actions such as **Save** and the current selection. A band of colour
-advances as a file encodes. Verification uses blue, paused work uses gold and
-errors use raspberry. Look for the stage name and percentage beside the bar.
+advances as a file encodes. Verification and successful results use violet, paused
+work uses gold and errors use raspberry. Look for the stage name and percentage beside the bar.
 
 On the dashboard, grey shows the space still used and the Pulse band shows
 the space reclaimed. A gold extension and a plus sign mean the file grew.

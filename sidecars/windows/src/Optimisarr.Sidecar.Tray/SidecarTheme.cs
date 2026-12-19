@@ -11,8 +11,8 @@ namespace Optimisarr.Sidecar.Tray;
 /// Everything else in the tray is Windows' own Fluent theme, so it looks like the PC it runs on
 /// and follows its light, dark, accent and contrast settings. The exception is a state: the web
 /// interface, this tray and the Mac menu say "working", "no server" and "revoked" in the same
-/// colours, chosen to stay apart under colour-blindness: a connected or working machine is
-/// violet, verification blue, a hold-up gold, a fault raspberry. CPU is violet and GPU orchid. Each value is written exactly as <c>web/src/app.css</c> writes
+/// colours, chosen to stay apart under colour-blindness: a connected, working or checking
+/// machine is violet, a hold-up gold, a fault raspberry. CPU is violet and GPU orchid. Each value is written exactly as <c>web/src/app.css</c> writes
 /// it, with the token named in the comment; <c>scripts/tests/test_sidecar_theme.py</c> fails if
 /// this file, the Mac menu's <c>Instrument.swift</c> and the stylesheet drift apart. The key is
 /// the XAML resource name.
@@ -43,9 +43,9 @@ internal static class SidecarTheme
         new("AccentStrong", Light: "#522494", Dark: "#e2d2ff"),                            // --accent-strong
         new("AccentSoft", Light: "rgba(113, 53, 201, 0.10)", Dark: "rgba(185, 153, 255, 0.15)"), // --accent-soft
         new("Orchid", Light: "#922789", Dark: "#eb9ce9"),                                  // --pulse-orchid
-        new("Ok", Light: "#0062cc", Dark: "#4ea1ff"),                                      // --ok
-        new("OkStrong", Light: "#004593", Dark: "#bcdaff"),                                // --ok-strong
-        new("OkSoft", Light: "rgba(0, 98, 204, 0.1)", Dark: "rgba(78, 161, 255, 0.15)"),   // --ok-soft
+        new("Ok", Light: "#6d32bf", Dark: "#c3a6ff"),                                      // --ok
+        new("OkStrong", Light: "#522494", Dark: "#e2d2ff"),                                // --ok-strong
+        new("OkSoft", Light: "rgba(113, 53, 201, 0.10)", Dark: "rgba(185, 153, 255, 0.15)"),   // --ok-soft
         new("Warn", Light: "#815d00", Dark: "#ffc760"),                                    // --warn
         new("WarnStrong", Light: "#5c4200", Dark: "#fde7a2"),                              // --warn-strong
         new("WarnSoft", Light: "rgba(214, 160, 0, 0.17)", Dark: "rgba(255, 199, 96, 0.14)"), // --warn-soft

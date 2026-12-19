@@ -18,8 +18,7 @@ export function verificationPhase(job: JobState): 'waiting' | 'evidence' | 'medi
   return job.sidecarVerification ? 'evidence' : 'media'
 }
 
-// Quality measurement can happen before encoding. It shares the blue checking
-// treatment, while its label still distinguishes it from final verification.
+// Quality measurement can happen before encoding. Its label distinguishes it from final verification.
 export function isChecking(job: JobState): boolean {
   return verificationPhase(job) !== null || (job.status === 'Leased' && job.remoteStage === 'Measuring')
 }
