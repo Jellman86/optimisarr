@@ -173,22 +173,16 @@ test('detail surfaces fit the viewport and leave the page scrollable', async ({ 
   for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 }]) {
     await page.setViewportSize(viewport)
     for (const [route, opener] of [
-      ['/inventory', 'button:has-text("Lumen Coast.mkv")'],
-      ['/queue', '[aria-label="Working now"] button:has-text("View job")'],
+      ['/inventory', 'a:has-text("Lumen Coast.mkv")'],
+      ['/queue', '[aria-label="Working now"] a:has-text("View job")'],
     ]) {
       await page.goto(`/#${route}`)
       await page.locator(opener).first().click()
-      const dialog = page.getByRole('dialog')
-      await expect(dialog).toBeVisible()
-      const box = await dialog.boundingBox()
-      expect(box!.x).toBeGreaterThanOrEqual(-2)
-      expect(box!.x + box!.width).toBeLessThanOrEqual(viewport.width + 2)
-      expect(box!.height).toBeLessThanOrEqual(viewport.height + 2)
-      expect(await dialog.evaluate(element => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(2)
+      await expect(page.locator('[data-file-details], [data-job-details]')).toBeVisible()
+      expect(await page.locator('main').evaluate(main => main.scrollWidth - main.clientWidth)).toBeLessThanOrEqual(2)
       await testInfo.attach(`${route.slice(1)}-${viewport.width}`, {
         body: await page.screenshot({ animations: 'disabled' }), contentType: 'image/png',
       })
-      await page.keyboard.press('Escape')
     }
   }
 })

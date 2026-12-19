@@ -73,6 +73,8 @@ export function pageNameFor(path: string): PageName {
 /** True when the rendered page already displays live work, so the sidebar omits NowEncoding. */
 export function showsActiveWork(path: string): boolean {
   const clean = cleanPath(path)
+  // A single job's page is about that job alone, so the sidebar still shows what is running.
+  if (/^\/queue\/\d+$/.test(clean)) return false
   if (clean.startsWith('/queue')) return true
   if (
     clean.startsWith('/libraries')
@@ -99,7 +101,9 @@ function titleParts(path: string, m: Messages): string[] {
   if (clean.startsWith('/libraries')) return [m.nav.libraries]
   if (/^\/inventory\/optimise\/\d+$/.test(clean)) return [m.onePlan.title, m.nav.inventory]
   if (clean === '/inventory/duplicates') return [m.duplicates.title, m.nav.inventory]
+  if (/^\/inventory\/\d+$/.test(clean)) return [m.inventory.file_details, m.nav.inventory]
   if (clean.startsWith('/inventory') || clean.startsWith('/candidates')) return [m.nav.inventory]
+  if (/^\/queue\/\d+$/.test(clean)) return [m.queue.job_details, m.nav.queue]
   if (clean.startsWith('/queue')) return [m.nav.queue]
   if (/^\/quarantine\/\d+$/.test(clean)) return [m.quarantine.review_title, m.nav.quarantine]
   if (clean.startsWith('/quarantine')) return [m.nav.quarantine]

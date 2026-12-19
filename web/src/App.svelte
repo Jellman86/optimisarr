@@ -75,7 +75,9 @@
   let pageKey = $derived.by(() => {
     const path = router.path
     if (path.startsWith('/settings') || path.startsWith('/tools')) return '/settings'
-    if (path === '/queue' || path === '/queue/failures') return '/queue'
+    // A list and the page for one of its items share a component, so the list keeps its place.
+    if (path === '/queue' || path.startsWith('/queue/')) return '/queue'
+    if (path === '/inventory' || /^\/inventory\/\d+$/.test(path)) return '/inventory'
     if (path === '/quarantine' || path.startsWith('/quarantine/')) return '/quarantine'
     const libraryEditor = path.match(/^\/libraries\/(?:new|\d+\/configure)(?:\/|$)/)
     if (libraryEditor) return libraryEditor[0].replace(/\/$/, '')

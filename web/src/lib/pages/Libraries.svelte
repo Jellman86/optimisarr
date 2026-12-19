@@ -13,6 +13,7 @@
   import SettingRow, { type SettingOrigin, type SettingTag } from '../components/SettingRow.svelte'
   import LibrarySummary from '../components/LibrarySummary.svelte'
   import Banner from '../components/Banner.svelte'
+  import Breadcrumbs from '../components/Breadcrumbs.svelte'
   import PageHeader from '../components/PageHeader.svelte'
   import EmptyState from '../components/EmptyState.svelte'
   import CandidateTable from '../components/CandidateTable.svelte'
@@ -1660,15 +1661,12 @@
 {:else}
   <PageHeader title={editorTitle} bind:headingEl={workflowHeading} headingProps={{ 'data-workflow-heading': true }}>
     {#snippet eyebrow()}
-      <nav class="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-ink-3" aria-label={i18n.m.libraryWorkflow.breadcrumb}>
-        <button class="focus-ring hit-target-square rounded px-1 hover:text-accent" onclick={cancelEdit}>{i18n.m.nav.libraries}</button>
-        <span aria-hidden="true">/</span>
-        {#if page !== 'overview' || activeTab !== 'rules'}
-          <button class="focus-ring hit-target-square rounded px-1 hover:text-accent" onclick={() => goPage('overview')}>{form.name || i18n.m.libraries.add_library}</button>
-          <span aria-hidden="true">/</span>
-        {/if}
-        <span aria-current="page" class="break-words text-ink">{editorTitle}</span>
-      </nav>
+      <Breadcrumbs current={editorTitle} trail={[
+        { label: i18n.m.nav.libraries, href: '#/libraries', onclick: event => { event.preventDefault(); cancelEdit() } },
+        ...(page !== 'overview' || activeTab !== 'rules'
+          ? [{ label: form.name || i18n.m.libraries.add_library, href: `#${editorBase}`, onclick: (event: MouseEvent) => { event.preventDefault(); goPage('overview') } }]
+          : []),
+      ]} />
     {/snippet}
     {#snippet description()}
       <p class="page-subtitle break-words" data-library-facts>

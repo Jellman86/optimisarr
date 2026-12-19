@@ -37,10 +37,10 @@
 </script>
 
 {#if passed}
-  <section class="surface-sunken mt-4 px-4.5 py-4 text-label leading-relaxed text-ink-2" aria-labelledby="job-result-heading" data-job-result="passed">
-    <h3 id="job-result-heading" class="text-title font-semibold text-ink">{i18n.m.jobResult.passed_title}</h3>
+  <section class="surface-sunken mt-4 px-4.5 first:mt-0 py-4 text-label leading-relaxed text-ink-2" aria-labelledby="job-result-heading" data-job-result="passed">
+    <h2 id="job-result-heading" class="text-title font-semibold text-ink">{i18n.m.jobResult.passed_title}</h2>
     <p>{i18n.m.jobResult.passed_intro}</p>
-    <h4 class="mt-3.5 text-label font-semibold text-ink">{i18n.m.jobResult.replace_title}</h4>
+    <h3 class="mt-3.5 text-label font-semibold text-ink">{i18n.m.jobResult.replace_title}</h3>
     <ul class="mt-1.5 grid list-disc gap-1.5 pl-4.5">
       <li>{i18n.m.jobResult.replace_moves}</li>
       <li data-replace-undo>{undo}</li>
@@ -55,10 +55,10 @@
     {#if dryRun}<div class="mt-3"><DryRunUnlock {onunlocked} /></div>{/if}
   </section>
 {:else if missed}
-  <section class="surface-sunken mt-4 px-4.5 py-4 text-label leading-relaxed text-ink-2" aria-labelledby="job-result-heading" data-job-result="missed">
-    <h3 id="job-result-heading" class="text-title font-semibold text-ink">{plural(failed.length, i18n.m.jobResult.missed_title_one, i18n.m.jobResult.missed_title_other)}</h3>
+  <section class="surface-sunken mt-4 px-4.5 first:mt-0 py-4 text-label leading-relaxed text-ink-2" aria-labelledby="job-result-heading" data-job-result="missed">
+    <h2 id="job-result-heading" class="text-title font-semibold text-ink">{plural(failed.length, i18n.m.jobResult.missed_title_one, i18n.m.jobResult.missed_title_other)}</h2>
     <p>{i18n.m.jobResult.missed_intro}</p>
-    <h4 class="mt-3.5 text-label font-semibold text-ink">{i18n.m.jobResult.advice_title}</h4>
+    <h3 class="mt-3.5 text-label font-semibold text-ink">{i18n.m.jobResult.advice_title}</h3>
     <ul class="mt-1.5 grid list-disc gap-1.5 pl-4.5">
       {#if canRetryHigher}
         <li data-advice="retry"><strong>{i18n.m.jobResult.advice_retry_title}</strong> {t(i18n.m.jobResult.advice_retry_body, { action: i18n.m.queue.action_retry_higher_quality })}</li>

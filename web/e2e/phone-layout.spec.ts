@@ -199,7 +199,7 @@ test('j, k, x and Enter still walk and open rows in the two-line phone list', as
   await page.keyboard.press('x')
   await expect(boxes.nth(0)).toBeChecked()
   await page.keyboard.press('Enter')
-  await expect(page.getByRole('dialog')).toBeVisible()
+  await expect(page.locator('[data-file-details], [data-job-details]')).toBeVisible()
 })
 
 test('on a phone the status strip keeps to one line, and opens to show the rest', async ({ page }) => {

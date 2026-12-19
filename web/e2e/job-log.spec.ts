@@ -61,7 +61,7 @@ test('a job’s log opens from its details, grouped by attempt, and closes back 
 
   await page.keyboard.press('Escape')
   await expect(log(page)).toBeHidden()
-  await expect(page.locator('#queue-job-dialog')).toBeVisible()
+  await expect(page.locator('[data-job-details]')).toBeVisible()
 })
 
 test('a row and a failed job open the same log', async ({ page }) => {

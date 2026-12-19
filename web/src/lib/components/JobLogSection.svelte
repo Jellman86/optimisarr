@@ -29,12 +29,10 @@
     : null)
 </script>
 
-<section class="hairline-t mt-6 pt-4" aria-labelledby="job-log-heading" data-job-log>
-  <div class="flex items-center justify-between gap-3 max-sm:flex-col max-sm:items-stretch">
-    <div class="min-w-0">
-      <h3 id="job-log-heading" class="text-body font-semibold text-ink">{i18n.m.log.title}</h3>
-      <p class="mt-1 text-caption leading-normal text-ink-3">{facts ?? i18n.m.log.summary_hint}</p>
-    </div>
-    <button type="button" class="btn flex-none" onclick={onopen}>{i18n.m.log.open}</button>
+<div class="flex items-center justify-between gap-3 max-sm:flex-col max-sm:items-stretch" data-job-log>
+  <div class="min-w-0">
+    <h2 id="job-log-heading" class="text-base font-semibold">{i18n.m.log.title}</h2>
+    <p class="mt-1 text-caption leading-normal text-ink-3">{facts ?? i18n.m.log.summary_hint}</p>
   </div>
-</section>
+  <button type="button" class="btn flex-none" onclick={onopen}>{i18n.m.log.open}</button>
+</div>

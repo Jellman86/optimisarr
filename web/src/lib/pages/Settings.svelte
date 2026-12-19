@@ -35,6 +35,7 @@
   import Icon from '../components/Icon.svelte'
   import OkMark from '../components/OkMark.svelte'
   import Banner from '../components/Banner.svelte'
+  import Breadcrumbs from '../components/Breadcrumbs.svelte'
   import PageHeader from '../components/PageHeader.svelte'
   import ConfigSection from '../components/ConfigSection.svelte'
   import ToolsPanel from '../components/ToolsPanel.svelte'
@@ -100,10 +101,6 @@
 
   function openRoomAt(key: RoomKey) {
     router.go(`/settings/${SETTINGS_ROOM_PATHS[key]}`)
-  }
-
-  function closeRoom() {
-    router.go('/settings')
   }
 
   const notificationTypes: NotificationType[] = ['Webhook', 'Discord', 'Telegram', 'Ntfy', 'Apprise']
@@ -1014,13 +1011,7 @@ let settings = $state<Settings>({
     <!-- Inside a room the room is the page: one heading, with the way back above it. -->
     <PageHeader title={currentRoom?.title ?? i18n.m.nav.settings} subtitle={currentRoom?.description ?? ''} headingProps={{ id: 'room-heading' }}>
       {#snippet eyebrow()}
-        <nav class="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-ink-3" aria-label={i18n.m.libraryWorkflow.breadcrumb}>
-          <button type="button" class="focus-ring hit-target-square inline-flex items-center gap-1 rounded px-1 hover:text-accent" onclick={closeRoom}>
-            <Icon name="arrow-left" class="h-3.5 w-3.5" />{i18n.m.settings.all_settings}
-          </button>
-          <span aria-hidden="true">/</span>
-          <span aria-current="page" class="break-words text-ink">{currentRoom?.title ?? i18n.m.nav.settings}</span>
-        </nav>
+        <Breadcrumbs trail={[{ label: i18n.m.nav.settings, href: '#/settings' }]} current={currentRoom?.title ?? i18n.m.nav.settings} />
       {/snippet}
     </PageHeader>
   {/if}

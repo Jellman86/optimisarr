@@ -1644,6 +1644,9 @@ export const api = {
     request<Candidate[]>(`/api/candidates${libraryId ? `?libraryId=${libraryId}` : ''}`),
   candidateSummary: () => request<CandidateSummary[]>('/api/candidates/summary'),
 
+  /** One file paired with its verdict, for the file's own page. */
+  inventoryFile: (id: number) => request<InventoryRow>(`/api/inventory/${id}`),
+
   // The paginated Inventory view: a page of files with their verdicts, plus per-filter counts.
   inventory: (params: { libraryId?: number; show?: InventoryFilter; search?: string; interlaced?: boolean; sort?: InventorySort; page?: number; pageSize?: number }) => {
     const q = new URLSearchParams()

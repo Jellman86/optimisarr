@@ -136,7 +136,7 @@ test('global settings use the same logical section flow as library configuration
     await page.getByRole('button', { name: new RegExp(`^${room}`) }).click()
     const sections = page.locator('[data-config-section]')
     await expect(sections.getByRole('heading', { level: 2 })).toHaveText(headings)
-    await page.getByRole('button', { name: 'All settings' }).click()
+    await page.getByRole('navigation', { name: 'Breadcrumb' }).getByRole('link', { name: 'Settings' }).click()
   }
 
   await page.getByRole('button', { name: /^System/ }).click()
@@ -200,9 +200,9 @@ test('an edit survives walking to another room and back', async ({ page }) => {
   const jobs = page.locator('#max-jobs')
   await jobs.fill('3')
 
-  await page.getByRole('button', { name: 'All settings' }).click()
+  await page.getByRole('navigation', { name: 'Breadcrumb' }).getByRole('link', { name: 'Settings' }).click()
   await page.getByRole('button', { name: /^Files & safety/ }).click()
-  await page.getByRole('button', { name: 'All settings' }).click()
+  await page.getByRole('navigation', { name: 'Breadcrumb' }).getByRole('link', { name: 'Settings' }).click()
   await page.getByRole('button', { name: /^Encoding/ }).click()
 
   await expect(jobs).toHaveValue('3')
@@ -223,7 +223,7 @@ test('leaving settings with an unsaved edit asks first, but moving between rooms
     prompts += 1
     void dialog.dismiss()
   })
-  await page.getByRole('button', { name: 'All settings' }).click()
+  await page.getByRole('navigation', { name: 'Breadcrumb' }).getByRole('link', { name: 'Settings' }).click()
   await page.getByRole('button', { name: /^Files & safety/ }).click()
   expect(prompts).toBe(0)
 
@@ -314,7 +314,7 @@ test('every settings room reflows without horizontal page overflow', async ({ pa
       clientWidth: main.clientWidth,
     }))
     expect(fit.scrollWidth).toBeLessThanOrEqual(fit.clientWidth)
-    await page.getByRole('button', { name: 'All settings' }).click()
+    await page.getByRole('navigation', { name: 'Breadcrumb' }).getByRole('link', { name: 'Settings' }).click()
   }
 })
 
@@ -380,7 +380,7 @@ test('control rooms separate processing from connections and keep complete state
   await expect(connections.getByRole('button', { name: /^System/ })).toBeVisible()
   await processing.getByRole('button', { name: /^Encoding/ }).click()
   await page.locator('#max-jobs').fill('3')
-  await page.getByRole('button', { name: 'All settings' }).click()
+  await page.getByRole('navigation', { name: 'Breadcrumb' }).getByRole('link', { name: 'Settings' }).click()
   const encoding = processing.getByRole('button', { name: /^Encoding/ })
   await expect(encoding).toContainText('3 at a time')
   await expect(encoding.locator('[data-room-changes]')).toHaveText('1')
@@ -392,7 +392,7 @@ test('returning from a room restores keyboard focus to its row', async ({ page }
   await mockSettings(page)
   await page.goto('/#/settings')
   await page.getByRole('button', { name: /^Files & safety/ }).click()
-  await page.getByRole('button', { name: 'All settings' }).click()
+  await page.getByRole('navigation', { name: 'Breadcrumb' }).getByRole('link', { name: 'Settings' }).click()
   await expect(page.getByRole('button', { name: /^Files & safety/ })).toBeFocused()
 })
 
@@ -436,7 +436,7 @@ test('the overview is two grouped lists with body-sized state and quiet icons', 
   await expect(headings).toHaveText('Encoding')
   await expect(page.locator('#room-heading')).toBeFocused()
   const trail = page.getByRole('navigation', { name: 'Breadcrumb' })
-  await expect(trail.getByRole('button', { name: 'All settings' })).toBeVisible()
+  await expect(trail.getByRole('link', { name: 'Settings' })).toBeVisible()
   await expect(trail.locator('[aria-current="page"]')).toHaveText('Encoding')
 })
 
@@ -1026,7 +1026,7 @@ test('typing the saved free-disk headroom back clears the dirty state, and saved
   await expect(page.locator('[data-settings-actions]')).toContainText('Settings saved.')
   await expect(page.locator('[data-settings-actions]')).toHaveCSS('position', 'static')
 
-  await page.getByRole('button', { name: 'All settings' }).click()
+  await page.getByRole('navigation', { name: 'Breadcrumb' }).getByRole('link', { name: 'Settings' }).click()
   await expect(page.locator('[data-settings-actions]')).toHaveCount(0)
 })
 

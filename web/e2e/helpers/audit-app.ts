@@ -16,8 +16,10 @@ export const routes = [
   ['photo images', '/libraries/4/configure/images'],
   ['photo checks', '/libraries/4/configure/checks'],
   ['inventory', '/inventory'],
+  ['inventory file', '/inventory/1'],
   ['optimise file', '/inventory/optimise/1'],
   ['queue', '/queue'],
+  ['queue job', '/queue/2'],
   ['queue failures', '/queue/failures'],
   ['quarantine', '/quarantine'],
   ['quarantine review', '/quarantine/1'],
@@ -97,6 +99,8 @@ export async function mockApp(page: Page) {
     })))
     if (path === '/api/candidates') return json(route, fixtures.candidates)
     if (path === '/api/exclusions') return json(route, [])
+    const audited = path.match(/^\/api\/inventory\/(\d+)$/)
+    if (audited) return json(route, { file: fixtures.files[Number(audited[1]) - 1], eligible: true, reason: 'Eligible for optimisation.' })
     if (path === '/api/inventory') return json(route, {
       items: fixtures.files.map(file => ({ file, eligible: true, reason: 'Eligible for optimisation.' })),
       total: fixtures.files.length, counts: { all: fixtures.files.length, eligible: fixtures.files.length, skipped: 0, unprobed: 0, interlaced: 0 },

@@ -1155,9 +1155,6 @@ p {
   .data-table tbody tr:hover td {
     background: var(--lit);
   }
-  .data-table tbody tr.selected-row td {
-    background: var(--accent-soft);
-  }
   .data-table-compact th,
   .data-table-compact td {
     @apply py-2;
@@ -1289,14 +1286,11 @@ p {
     .data-table tbody tr + tr {
       border-top: 1px solid var(--divide-soft);
     }
-    .data-table tbody tr:is(:hover, .selected-row) td {
+    .data-table tbody tr:hover td {
       background: none;
     }
     .data-table tbody tr:hover {
       background: var(--lit);
-    }
-    .data-table tbody tr.selected-row {
-      background: var(--accent-soft);
     }
   }
 
@@ -1383,7 +1377,7 @@ p {
   }
   /* Use a second cue for selections and urgency without changing target sizes.
      Inset strokes leave the keyboard focus ring outside the control. */
-  .enhanced :is(.choice-selected, [role="option"][aria-selected="true"], .data-table tr.selected-row) {
+  .enhanced :is(.choice-selected, [role="option"][aria-selected="true"]) {
     box-shadow: inset 0 0 0 2px currentColor;
   }
   .enhanced :is(.badge, .chip, .nav-badge):is(.tone-warn, .tone-bad) {
@@ -1464,7 +1458,7 @@ p {
 }
 
 @media (forced-colors: active) {
-  :is([role="option"][aria-selected="true"], .filter-toggle[aria-pressed="true"], .choice-selected, .nav-button-active, .filter-pill-on, .segment-on, .data-table tr.selected-row) {
+  :is([role="option"][aria-selected="true"], .filter-toggle[aria-pressed="true"], .choice-selected, .nav-button-active, .filter-pill-on, .segment-on) {
     outline: 2px solid Highlight;
     outline-offset: -3px;
   }
