@@ -345,7 +345,7 @@ versions `1`–`3` preserve existing controls when omitted. See
 | `POST` | `/api/libraries` | Create a library. With `moveOnComplete`, `targetFolder` must exist, be writable, and be outside every library, the working space and Quarantine; otherwise `400` with a `library.targetFolder.*` code. `autoReplace` is stored `false` while `moveOnComplete` is `true`. |
 | `PUT` | `/api/libraries/{id}` | Update a library. The same `targetFolder` rule applies. |
 | `POST` | `/api/libraries/target-folder-check` | Say whether a folder may collect a library's optimised files. Body: `path`, and optionally `libraryId`, `libraryName` and `libraryPath` to judge an unsaved library by the folder it is about to have. Returns `allowed`, `reason` (`none`, `insideLibrary`, `workFolder`, `quarantine`, `missing`, `unwritable`), `libraryName`, an English `message` and `availableBytes`. Creates and removes one empty probe file to test writing. |
-| `DELETE` | `/api/libraries/{id}` | Delete a library record. |
+| `DELETE` | `/api/libraries/{id}` | Delete a library, stop its unfinished jobs and discard their work files. Media files are not touched. Returns `409` and keeps the library while an original can still be restored from Quarantine (`library.delete.originalsInQuarantine`) or a work file is still in use (`library.delete.workInUse`). |
 | `POST` | `/api/libraries/{id}/scan` | Scan one library. |
 | `POST` | `/api/libraries/scan` | Scan all enabled libraries. |
 | `GET` | `/api/media?libraryId={id}` | List discovered files. Omit `libraryId` for all libraries. Optional `status`, `search` (path substring), and `page`/`pageSize`; the pre-paging total is returned in `X-Total-Count`. |

@@ -159,6 +159,7 @@ builder.Services.AddSingleton<ArrWebhookGate>();
 builder.Services.AddSingleton<ArrWebhookIntakeOptions>();
 builder.Services.AddScoped<ArrWebhookService>();
 builder.Services.AddScoped<PreviewService>();
+builder.Services.AddScoped<LibraryRemovalService>();
 builder.Services.AddSingleton<ICalibrationRandomizer, CryptographicCalibrationRandomizer>();
 builder.Services.AddSingleton<BlindCalibrationService>();
 builder.Services.AddScoped<ArrRescanService>();

@@ -2310,3 +2310,23 @@ test('the minimum saving fits a phone without horizontal overflow', async ({ pag
   const accessibility = await new AxeBuilder({ page }).include('[data-setting-row="Minimum saving"]').analyze()
   expect(accessibility.violations).toEqual([])
 })
+
+test('a library with originals still in Quarantine is kept, and the page says what to do first', async ({ page }) => {
+  await mockLibraries(page)
+  await page.route('**/api/libraries/1', async (route) => {
+    if (route.request().method() !== 'DELETE') return route.fallback()
+    await route.fulfill({ status: 409, contentType: 'application/json', body: JSON.stringify({
+      code: 'library.delete.originalsInQuarantine', error: 'English fallback', args: { count: 3 } }) })
+  })
+  let asked = ''
+  page.on('dialog', (dialog) => { asked = dialog.message(); void dialog.accept() })
+  await page.goto('/#/libraries')
+
+  await page.getByRole('button', { name: /^More actions/ }).first().click()
+  await page.getByRole('menuitem', { name: 'Delete', exact: true }).click()
+
+  await expect(page.locator('main').getByRole('alert')).toContainText(
+    'Originals from this library that can still be restored: 3. Approve or restore them in Quarantine, then delete the library.')
+  expect(asked).toContain('stops any unfinished jobs')
+  await expect(page.getByText('Films', { exact: true }).first()).toBeVisible()
+})

@@ -396,22 +396,30 @@ internal static class LibraryEndpoints
         })
         .WithName("UpdateLibrary");
 
+        // Stops the library's unfinished work and discards its scratch files before the rows go.
+        // Refused while an original can still be put back, because its record would go with them.
         app.MapDelete("/api/libraries/{id:int}", async (
             int id,
-            OptimisarrDbContext db,
+            LibraryRemovalService removal,
             CancellationToken cancellationToken) =>
         {
-            var library = await db.Libraries.FirstOrDefaultAsync(l => l.Id == id, cancellationToken);
-            if (library is null)
+            var outcome = await removal.RemoveAsync(id, cancellationToken);
+            return outcome.Status switch
             {
-                return ApiErrors.NotFound("library.notFound", $"No library with id {id}.", new { id });
-            }
-
-            db.Libraries.Remove(library);
-            await db.SaveChangesAsync(cancellationToken);
-            return Results.NoContent();
+                LibraryRemovalStatus.Removed => Results.NoContent(),
+                LibraryRemovalStatus.NotFound =>
+                    ApiErrors.NotFound("library.notFound", $"No library with id {id}.", new { id }),
+                LibraryRemovalStatus.OriginalsInQuarantine => ApiErrors.Conflict("library.delete.originalsInQuarantine",
+                    $"Originals from this library that can still be restored: {outcome.RestorableOriginals}. Approve or restore them in Quarantine, then delete the library.",
+                    new { count = outcome.RestorableOriginals }),
+                _ => ApiErrors.Conflict("library.delete.workInUse",
+                    "The library was kept because one of its work files is still in use. Its unfinished jobs were stopped. Try deleting it again in a moment."),
+            };
         })
-        .WithName("DeleteLibrary");
+        .WithName("DeleteLibrary")
+        .Produces(StatusCodes.Status204NoContent)
+        .Produces<ApiError>(StatusCodes.Status404NotFound)
+        .Produces<ApiError>(StatusCodes.Status409Conflict);
 
         app.MapPost("/api/libraries/{id:int}/scan", async (
             int id,
