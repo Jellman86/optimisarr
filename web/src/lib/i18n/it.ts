@@ -517,14 +517,9 @@ dashboard: {
 
     // Fleet
     fleet: "Macchine",
-    fleet_reporting: "{online} di {total} rispondono",
-    fleet_jobs_one: "{count} lavoro",
-    fleet_jobs_other: "{count} lavori",
     fleet_offline: "Non in linea",
     fleet_no_workers: "Nessun worker abbinato.",
     fleet_pair: "Abbinane uno →",
-    gpu_not_reported: "La GPU non riporta nulla",
-    not_reporting: "Non riporta nulla",
 
     // Needs you
     needs_you: "Richiede la tua attenzione",
@@ -568,10 +563,18 @@ dashboard: {
     originals_now: 'Originali {original} · ora {optimised}',
     in_flight_quality_mode: 'Modalità qualità',
     fleet_col_machine: 'Macchina',
-    fleet_col_load: 'Carico',
     fleet_col_free_space: 'Spazio libero',
     saved_per_day_step_hint: 'Usa le frecce sinistra e destra per ispezionare i singoli giorni.',
     saved_per_day_peak: 'Picco {date}: {size}',
+  fleet_online: "{online} di {total} online",
+  fleet_idle: "Inattivo",
+  fleet_last_seen: "Offline · visto l’ultima volta {time}",
+  fleet_issues_one: "{count} problema",
+  fleet_issues_other: "{count} problemi",
+  fleet_issues_title: "Problemi delle macchine",
+  fleet_issues_subtitle: "L’ultimo problema di ogni macchina, dal più recente.",
+  fleet_issues_close: "Chiudi i problemi delle macchine",
+  fleet_open_workers: "Apri le impostazioni dei worker",
 },
 schedule: {
   error_load: 'Impossibile caricare la pianificazione',

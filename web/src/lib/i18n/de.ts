@@ -526,14 +526,9 @@ export const de: Messages = {
 
     // Fleet
     fleet: "Maschinen",
-    fleet_reporting: "{online} von {total} melden sich",
-    fleet_jobs_one: "{count} Aufgabe",
-    fleet_jobs_other: "{count} Aufgaben",
     fleet_offline: "Offline",
     fleet_no_workers: "Keine Worker gekoppelt.",
     fleet_pair: "Einen koppeln →",
-    gpu_not_reported: "GPU meldet nichts",
-    not_reporting: "Meldet nichts",
 
     // Needs you
     needs_you: "Erfordert Ihre Aufmerksamkeit",
@@ -577,10 +572,18 @@ export const de: Messages = {
     originals_now: 'Originale {original} · jetzt {optimised}',
     in_flight_quality_mode: 'Qualitätsmodus',
     fleet_col_machine: 'Rechner',
-    fleet_col_load: 'Auslastung',
     fleet_col_free_space: 'Freier Speicher',
     saved_per_day_step_hint: 'Mit den Pfeiltasten links und rechts lassen sich einzelne Tage prüfen.',
     saved_per_day_peak: 'Spitze {date}: {size}',
+    fleet_online: "{online} von {total} online",
+    fleet_idle: "Im Leerlauf",
+    fleet_last_seen: "Offline · zuletzt gesehen {time}",
+    fleet_issues_one: "{count} Problem",
+    fleet_issues_other: "{count} Probleme",
+    fleet_issues_title: "Probleme der Rechner",
+    fleet_issues_subtitle: "Das letzte Problem jedes Rechners, das neueste zuerst.",
+    fleet_issues_close: "Probleme der Rechner schließen",
+    fleet_open_workers: "Worker-Einstellungen öffnen",
   },
   schedule: {
     error_load: 'Zeitplan konnte nicht geladen werden',

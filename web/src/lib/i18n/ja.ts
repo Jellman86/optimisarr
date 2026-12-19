@@ -517,14 +517,9 @@ export const ja: Messages = {
 
     // Fleet
     fleet: "マシン",
-    fleet_reporting: "{total} 台中 {online} 台が応答",
-    fleet_jobs_one: "{count} 件のジョブ",
-    fleet_jobs_other: "{count} 件のジョブ",
     fleet_offline: "オフライン",
     fleet_no_workers: "ペアリング済みのワーカーはありません。",
     fleet_pair: "ペアリングする →",
-    gpu_not_reported: "GPU の報告なし",
-    not_reporting: "報告なし",
 
     // Needs you
     needs_you: "対応が必要",
@@ -568,10 +563,18 @@ export const ja: Messages = {
     originals_now: '元のサイズ {original} · 現在 {optimised}',
     in_flight_quality_mode: '品質モード',
     fleet_col_machine: 'マシン',
-    fleet_col_load: '負荷',
     fleet_col_free_space: '空き容量',
     saved_per_day_step_hint: '左右の矢印キーで日ごとの詳細を確認できます。',
     saved_per_day_peak: '最大 {date}: {size}',
+    fleet_online: "{total} 台中 {online} 台がオンライン",
+    fleet_idle: "待機中",
+    fleet_last_seen: "オフライン · 最終確認 {time}",
+    fleet_issues_one: "問題 {count} 件",
+    fleet_issues_other: "問題 {count} 件",
+    fleet_issues_title: "マシンの問題",
+    fleet_issues_subtitle: "各マシンで最後に起きた問題を新しい順に表示します。",
+    fleet_issues_close: "マシンの問題を閉じる",
+    fleet_open_workers: "ワーカー設定を開く",
   },
   schedule: {
     error_load: "スケジュールを読み込めません",

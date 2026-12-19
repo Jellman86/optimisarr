@@ -13,13 +13,15 @@ export function fullReport(job: Job): VerificationReport | null {
   }
 }
 
+type Named = Pick<Job, 'id' | 'relativePath'>
+
 /** The job's file, falling back to its number when the path is unknown. */
-export function jobName(job: Job): string {
+export function jobName(job: Named): string {
   return job.relativePath ?? t(i18n.m.queue.job_fallback, { id: job.id })
 }
 
 /** The file's name without its folder or extension, with scene separators read as spaces. */
-export function jobTitle(job: Job): string {
+export function jobTitle(job: Named): string {
   const base = job.relativePath?.replace(/\\/g, '/').split('/').pop() ?? ''
   return base.replace(/\.[^.]+$/, '').replace(/[._]+/g, ' ').trim() || jobName(job)
 }

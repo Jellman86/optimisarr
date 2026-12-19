@@ -9,7 +9,8 @@
   import { i18n, t } from '../i18n/i18n.svelte'
   import { formatDuration } from '../format'
   import { jobPercent } from '../job-presentation'
-  import { leadActivity, type LeadPhase } from '../lead-job'
+  import { leadActivity } from '../lead-job'
+  import { phaseLabel } from '../lead-labels'
   import Icon from './Icon.svelte'
   import Chip from './Chip.svelte'
   import Thumbnail from './Thumbnail.svelte'
@@ -34,20 +35,9 @@
   // mono under the title read as metadata about the file, and after a worker handed its encode
   // back the card kept calling it an encode on that worker while this server checked the result.
   let lead = $derived(job ? leadActivity(job) : null)
-  const HEADING: Record<LeadPhase, () => string> = {
-    measuring: () => i18n.m.workers.stage_measuring,
-    encoding: () => i18n.m.app.now_encoding,
-    sending: () => i18n.m.app.lead_sending,
-    returning: () => i18n.m.app.lead_returning,
-    starting: () => i18n.m.app.lead_starting,
-    probing: () => i18n.m.app.lead_probing,
-    verifying: () => i18n.m.app.lead_verifying,
-    waiting: () => i18n.m.app.lead_waiting,
-    finalizing: () => i18n.m.app.lead_finalizing,
-  }
   let fill = $derived(activity.leadPaused ? 'progress-fill-paused'
     : lead?.phase === 'encoding' ? 'progress-fill-encoding' : '')
-  let heading = $derived(activity.leadPaused ? i18n.m.queue.now_paused : lead ? HEADING[lead.phase]() : i18n.m.app.now_encoding)
+  let heading = $derived(activity.leadPaused ? i18n.m.queue.now_paused : lead ? phaseLabel(lead.phase) : i18n.m.app.now_encoding)
   let where = $derived(
     !lead ? ''
     : lead.place === 'worker' ? t(i18n.m.app.encoding_on, { name: lead.from ?? '?' })

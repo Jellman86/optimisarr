@@ -517,14 +517,9 @@ export const pt: Messages = {
 
     // Fleet
     fleet: "Máquinas",
-    fleet_reporting: "{online} de {total} a responder",
-    fleet_jobs_one: "{count} trabalho",
-    fleet_jobs_other: "{count} trabalhos",
     fleet_offline: "Offline",
     fleet_no_workers: "Nenhum worker emparelhado.",
     fleet_pair: "Emparelhar um →",
-    gpu_not_reported: "GPU não reporta",
-    not_reporting: "Não reporta",
 
     // Needs you
     needs_you: "Precisa de si",
@@ -568,10 +563,18 @@ export const pt: Messages = {
     originals_now: 'Originais {original} · agora {optimised}',
     in_flight_quality_mode: 'Modo de qualidade',
     fleet_col_machine: 'Máquina',
-    fleet_col_load: 'Carga',
     fleet_col_free_space: 'Espaço livre',
     saved_per_day_step_hint: 'Use as setas esquerda e direita para inspecionar cada dia.',
     saved_per_day_peak: 'Pico {date}: {size}',
+    fleet_online: "{online} de {total} online",
+    fleet_idle: "Inativo",
+    fleet_last_seen: "Offline · visto pela última vez {time}",
+    fleet_issues_one: "{count} problema",
+    fleet_issues_other: "{count} problemas",
+    fleet_issues_title: "Problemas das máquinas",
+    fleet_issues_subtitle: "O último problema de cada máquina, do mais recente ao mais antigo.",
+    fleet_issues_close: "Fechar os problemas das máquinas",
+    fleet_open_workers: "Abrir as definições dos workers",
   },
   schedule: {
     error_load: "Não foi possível carregar a programação",

@@ -517,14 +517,9 @@ export const zh: Messages = {
 
     // Fleet
     fleet: "机器",
-    fleet_reporting: "{total} 台中 {online} 台有响应",
-    fleet_jobs_one: "{count} 个任务",
-    fleet_jobs_other: "{count} 个任务",
     fleet_offline: "离线",
     fleet_no_workers: "尚未配对任何工作机。",
     fleet_pair: "配对一台 →",
-    gpu_not_reported: "GPU 未上报",
-    not_reporting: "未上报",
 
     // Needs you
     needs_you: "需要你处理",
@@ -568,10 +563,18 @@ export const zh: Messages = {
     originals_now: '原始 {original} · 现在 {optimised}',
     in_flight_quality_mode: '质量模式',
     fleet_col_machine: '主机',
-    fleet_col_load: '负载',
     fleet_col_free_space: '可用空间',
     saved_per_day_step_hint: '使用左右方向键查看每一天的详情。',
     saved_per_day_peak: '峰值 {date}：{size}',
+    fleet_online: "{total} 台中 {online} 台在线",
+    fleet_idle: "空闲",
+    fleet_last_seen: "离线 · 上次在线：{time}",
+    fleet_issues_one: "{count} 个问题",
+    fleet_issues_other: "{count} 个问题",
+    fleet_issues_title: "主机问题",
+    fleet_issues_subtitle: "每台主机最近一次出现的问题，最新的在前。",
+    fleet_issues_close: "关闭主机问题",
+    fleet_open_workers: "打开工作节点设置",
   },
   schedule: {
     error_load: "无法加载时间表",

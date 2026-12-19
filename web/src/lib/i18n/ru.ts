@@ -517,14 +517,9 @@ export const ru: Messages = {
 
     // Fleet
     fleet: "Машины",
-    fleet_reporting: "отвечают {online} из {total}",
-    fleet_jobs_one: "{count} задача",
-    fleet_jobs_other: "задач: {count}",
     fleet_offline: "Не в сети",
     fleet_no_workers: "Нет подключённых рабочих машин.",
     fleet_pair: "Подключить →",
-    gpu_not_reported: "GPU не сообщает",
-    not_reporting: "Не сообщает",
 
     // Needs you
     needs_you: "Требует вашего решения",
@@ -568,10 +563,18 @@ export const ru: Messages = {
     originals_now: 'Оригиналы {original} · сейчас {optimised}',
     in_flight_quality_mode: 'Режим качества',
     fleet_col_machine: 'Узел',
-    fleet_col_load: 'Нагрузка',
     fleet_col_free_space: 'Свободно',
     saved_per_day_step_hint: 'Используйте стрелки влево и вправо для просмотра отдельных дней.',
     saved_per_day_peak: 'Пик {date}: {size}',
+    fleet_online: "В сети: {online} из {total}",
+    fleet_idle: "Простаивает",
+    fleet_last_seen: "Не в сети · последняя связь: {time}",
+    fleet_issues_one: "Проблем: {count}",
+    fleet_issues_other: "Проблем: {count}",
+    fleet_issues_title: "Проблемы узлов",
+    fleet_issues_subtitle: "Последняя проблема каждого узла, сначала новые.",
+    fleet_issues_close: "Закрыть список проблем",
+    fleet_open_workers: "Открыть настройки воркеров",
   },
   schedule: {
     error_load: "Не удалось загрузить расписание",

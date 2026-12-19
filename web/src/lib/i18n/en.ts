@@ -614,14 +614,9 @@ export const en = {
 
     // Fleet
     fleet: "Fleet",
-    fleet_reporting: "{online} of {total} reporting",
-    fleet_jobs_one: "{count} job",
-    fleet_jobs_other: "{count} jobs",
     fleet_offline: "Offline",
     fleet_no_workers: "No workers paired.",
     fleet_pair: "Pair one →",
-    gpu_not_reported: "GPU not reported",
-    not_reporting: "Not reporting",
 
     // Needs you
     needs_you: "Needs you",
@@ -666,10 +661,18 @@ export const en = {
     originals_now: 'Originals {original} · now {optimised}',
     in_flight_quality_mode: 'Quality mode',
     fleet_col_machine: 'Machine',
-    fleet_col_load: 'Load',
     fleet_col_free_space: 'Free space',
     saved_per_day_step_hint: 'Use Left and Right arrow keys to inspect individual days.',
     saved_per_day_peak: 'Peak {date}: {size}',
+    fleet_online: "{online} of {total} online",
+    fleet_idle: "Idle",
+    fleet_last_seen: "Offline · last seen {time}",
+    fleet_issues_one: "{count} issue",
+    fleet_issues_other: "{count} issues",
+    fleet_issues_title: "Fleet issues",
+    fleet_issues_subtitle: "The last thing that went wrong on each machine, newest first.",
+    fleet_issues_close: "Close fleet issues",
+    fleet_open_workers: "Open worker settings",
   },
   schedule: {
     error_load: 'Unable to load schedule',

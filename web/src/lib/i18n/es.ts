@@ -520,14 +520,9 @@ language: {
 
     // Fleet
     fleet: "Máquinas",
-    fleet_reporting: "{online} de {total} informando",
-    fleet_jobs_one: "{count} trabajo",
-    fleet_jobs_other: "{count} trabajos",
     fleet_offline: "Sin conexión",
     fleet_no_workers: "No hay workers emparejados.",
     fleet_pair: "Emparejar uno →",
-    gpu_not_reported: "La GPU no informa",
-    not_reporting: "No informa",
 
     // Needs you
     needs_you: "Requiere tu atención",
@@ -571,10 +566,18 @@ language: {
     originals_now: 'Originales {original} · ahora {optimised}',
     in_flight_quality_mode: 'Modo de calidad',
     fleet_col_machine: 'Equipo',
-    fleet_col_load: 'Carga',
     fleet_col_free_space: 'Espacio libre',
     saved_per_day_step_hint: 'Usa las flechas izquierda y derecha para inspeccionar cada día.',
     saved_per_day_peak: 'Máximo {date}: {size}',
+    fleet_online: "{online} de {total} en línea",
+    fleet_idle: "Inactivo",
+    fleet_last_seen: "Sin conexión · visto por última vez {time}",
+    fleet_issues_one: "{count} problema",
+    fleet_issues_other: "{count} problemas",
+    fleet_issues_title: "Problemas de los equipos",
+    fleet_issues_subtitle: "Lo último que falló en cada equipo, primero lo más reciente.",
+    fleet_issues_close: "Cerrar los problemas de los equipos",
+    fleet_open_workers: "Abrir los ajustes de workers",
   },
   schedule: {
     error_load: 'No se pudo cargar el horario',

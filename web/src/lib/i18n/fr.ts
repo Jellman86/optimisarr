@@ -518,14 +518,9 @@ language: {
 
     // Fleet
     fleet: "Machines",
-    fleet_reporting: "{online} sur {total} répondent",
-    fleet_jobs_one: "{count} tâche",
-    fleet_jobs_other: "{count} tâches",
     fleet_offline: "Hors ligne",
     fleet_no_workers: "Aucun worker appairé.",
     fleet_pair: "En appairer un →",
-    gpu_not_reported: "GPU sans relevé",
-    not_reporting: "Aucun relevé",
 
     // Needs you
     needs_you: "Requiert votre attention",
@@ -569,10 +564,18 @@ language: {
     originals_now: 'Originaux {original} · maintenant {optimised}',
     in_flight_quality_mode: 'Mode de qualité',
     fleet_col_machine: 'Hôte',
-    fleet_col_load: 'Charge',
     fleet_col_free_space: 'Espace libre',
     saved_per_day_step_hint: 'Utilisez les flèches gauche et droite pour consulter chaque jour.',
     saved_per_day_peak: 'Pic {date} : {size}',
+    fleet_online: "{online} sur {total} en ligne",
+    fleet_idle: "Inactif",
+    fleet_last_seen: "Hors ligne · vu pour la dernière fois {time}",
+    fleet_issues_one: "{count} problème",
+    fleet_issues_other: "{count} problèmes",
+    fleet_issues_title: "Problèmes des hôtes",
+    fleet_issues_subtitle: "Le dernier problème de chaque hôte, le plus récent en premier.",
+    fleet_issues_close: "Fermer les problèmes des hôtes",
+    fleet_open_workers: "Ouvrir les réglages des workers",
   },
   schedule: {
     error_load: 'Impossible de charger le planning',
