@@ -457,6 +457,7 @@ version-one configuration backups materialise their former global values into ea
 | `POST` | `/api/media/{id}/preview` | Start a throwaway preview encode for one media file. |
 | `GET` | `/api/preview/{jobId}` | Read preview status, comparison stats, and verification report. |
 | `DELETE` | `/api/preview/{jobId}` | Remove preview output. Returns `409 work.cleanupDeferred` when cleanup must retain files and diagnostics for retry. |
+| `GET` | `/api/media/{id}/frames/{step}` | A small still from one tenth of a video (`step` 0 to 9, from the middle of that tenth), shown behind the job working on it. Read from the source once, then kept in memory. `404` for anything that is not a probed video, or when the file gives no frame there. |
 | `GET` | `/api/media/{id}/content` | Stream original media content for comparison. |
 | `GET` | `/api/preview/{jobId}/content` | Stream preview output for comparison. |
 

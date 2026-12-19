@@ -11,6 +11,7 @@
   import { jobPercent } from '../job-presentation'
   import { leadActivity } from '../lead-job'
   import { phaseLabel } from '../lead-labels'
+  import FilmBackdrop from './FilmBackdrop.svelte'
   import Icon from './Icon.svelte'
   import Chip from './Chip.svelte'
   import Thumbnail from './Thumbnail.svelte'
@@ -68,10 +69,11 @@
   {:else}
     <a
       href="#/queue"
-      class="surface-sunken mx-2.5 flex flex-col gap-2.5 p-3 no-underline transition-colors hover:text-ink focus-ring"
+      class="surface-sunken relative isolate mx-2.5 flex flex-col gap-2.5 p-3 no-underline transition-colors hover:text-ink focus-ring"
       aria-label={`${heading}: ${title}, ${where}`}
       onclick={() => layout.closeMobile()}
     >
+      <FilmBackdrop mediaFileId={job.mediaFileId} mediaKind={job.mediaKind} progress={job.progress} />
       <span class="flex items-center gap-2">
         <span class="h-1.5 w-1.5 flex-none rounded-full {activity.leadPaused ? 'bg-warn' : 'live-marker animate-pulse bg-accent'}" aria-hidden="true"></span>
         <span class="label mb-0">{heading}</span>

@@ -515,6 +515,26 @@ internal static class MediaAndQueueEndpoints
         })
         .WithName("MediaThumbnail");
 
+        // A still from one tenth of a film (step 0 to 9), shown behind the job working on it. 404 for
+        // anything else, and the UI then uses the poster.
+        app.MapGet("/api/media/{id:int}/frames/{step:int}", async (
+            int id,
+            int step,
+            ArtworkService artwork,
+            HttpContext context,
+            CancellationToken cancellationToken) =>
+        {
+            var frame = await artwork.GetFrameAsync(id, step, cancellationToken);
+            if (frame is null)
+            {
+                return Results.NotFound();
+            }
+
+            context.Response.Headers.CacheControl = "private, max-age=86400";
+            return Results.File(frame.Value.Bytes, frame.Value.ContentType);
+        })
+        .WithName("MediaFrame");
+
         app.MapGet("/api/playback/{key}/artwork", async (
             string key, ArtworkService artwork, ActivityMonitor activityMonitor,
             HttpContext context, CancellationToken cancellationToken) =>

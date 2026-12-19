@@ -3,6 +3,7 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.Text;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Caching.Memory;
 using Optimisarr.Api.Queue;
 using Optimisarr.Core.Activity;
 using Optimisarr.Core.Domain;
@@ -48,7 +49,12 @@ public sealed class ArtworkService(
     private readonly ConcurrentDictionary<int, (Resolved Value, DateTime At)> _backdropCache = new();
     private readonly ConcurrentDictionary<int, (Resolved Value, DateTime At)> _posterCache = new();
     private readonly ConcurrentDictionary<int, (string Json, DateTime At)> _arrListCache = new();
-    private readonly ConcurrentDictionary<int, DateTime> _noThumbnail = new();
+    private readonly ConcurrentDictionary<(int MediaFileId, int? FrameStep), DateTime> _noThumbnail = new();
+    // A film has at most ten stills of about 40 KB each, so this holds those of the last few films.
+    private const int CachedFrames = 100;
+    private readonly MemoryCache _frames = new(new MemoryCacheOptions { SizeLimit = CachedFrames });
+    // One still is read at a time: they decorate a running job and must not compete with it.
+    private readonly SemaphoreSlim _frameReader = new(1, 1);
 
     /// <summary>Backdrop (wide background) for a job's title, from a connected media server.</summary>
     public async Task<(byte[] Bytes, string ContentType)?> GetBackdropAsync(int jobId, CancellationToken cancellationToken)
@@ -72,8 +78,8 @@ public sealed class ArtworkService(
 
         return media.Kind switch
         {
-            MediaKind.Audio => await ExtractAsync(mediaFileId, media.Path, MediaThumbnail.CoverArtArguments(media.Path), cancellationToken),
-            MediaKind.Image => await ExtractAsync(mediaFileId, media.Path, MediaThumbnail.ImageThumbnailArguments(media.Path, ThumbnailHeight), cancellationToken),
+            MediaKind.Audio => await ExtractAsync((mediaFileId, null), media.Path, MediaThumbnail.CoverArtArguments(media.Path), cancellationToken),
+            MediaKind.Image => await ExtractAsync((mediaFileId, null), media.Path, MediaThumbnail.ImageThumbnailArguments(media.Path, ThumbnailHeight), cancellationToken),
             _ => await GetVideoPosterAsync(mediaFileId, cancellationToken),
         };
     }
@@ -141,16 +147,59 @@ public sealed class ArtworkService(
         return await FetchAsync(resolved, cancellationToken);
     }
 
-    private async Task<(MediaKind Kind, string Path)?> LoadMediaAsync(int mediaFileId, CancellationToken cancellationToken)
+    private sealed record SourceMedia(MediaKind Kind, string Path, double? DurationSeconds, long SizeBytes, DateTimeOffset ModifiedAt);
+
+    private async Task<SourceMedia?> LoadMediaAsync(int mediaFileId, CancellationToken cancellationToken)
     {
         await using var scope = scopeFactory.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<OptimisarrDbContext>();
-        var media = await db.MediaFiles
+        return await db.MediaFiles
             .AsNoTracking()
             .Where(file => file.Id == mediaFileId)
-            .Select(file => new { file.MediaKind, file.Path })
+            .Select(file => new SourceMedia(file.MediaKind, file.Path, file.DurationSeconds, file.SizeBytes, file.ModifiedAt))
             .FirstOrDefaultAsync(cancellationToken);
-        return media is null ? null : (media.MediaKind, media.Path);
+    }
+
+    /// <summary>
+    /// A still from one tenth of a film, shown behind the job working on it. Each is read from the
+    /// source once and then kept in memory. Null for anything that is not a probed video, or when
+    /// the file gives no frame there; the caller falls back to the poster.
+    /// </summary>
+    public async Task<(byte[] Bytes, string ContentType)?> GetFrameAsync(int mediaFileId, int step, CancellationToken cancellationToken)
+    {
+        if (await LoadMediaAsync(mediaFileId, cancellationToken) is not { Kind: MediaKind.Video } media
+            || MediaThumbnail.FramePosition(step, media.DurationSeconds) is not { } position)
+        {
+            return null;
+        }
+
+        // The size and time are part of the key, so a replaced file gets stills of its own.
+        var key = (mediaFileId, step, media.SizeBytes, media.ModifiedAt);
+        if (_frames.TryGetValue(key, out (byte[] Bytes, string ContentType) kept))
+        {
+            return kept;
+        }
+
+        await _frameReader.WaitAsync(cancellationToken);
+        try
+        {
+            if (_frames.TryGetValue(key, out kept))
+            {
+                return kept;
+            }
+
+            var frame = await ExtractAsync((mediaFileId, step), media.Path,
+                MediaThumbnail.FrameArguments(media.Path, position), cancellationToken);
+            if (frame is { } read)
+            {
+                _frames.Set(key, read, new MemoryCacheEntryOptions { Size = 1 });
+            }
+            return frame;
+        }
+        finally
+        {
+            _frameReader.Release();
+        }
     }
 
     // Runs ffmpeg to produce the thumbnail bytes on stdout — embedded cover art (audio) or a scaled
@@ -158,16 +207,16 @@ public sealed class ArtworkService(
     // not respawn ffmpeg for it on every scroll. The source path is always a discrete ffmpeg argument
     // (never a shell string), and the process runs with a timeout and captured stdout/stderr.
     private async Task<(byte[] Bytes, string ContentType)?> ExtractAsync(
-        int mediaFileId, string path, IReadOnlyList<string> arguments, CancellationToken cancellationToken)
+        (int MediaFileId, int? FrameStep) image, string path, IReadOnlyList<string> arguments, CancellationToken cancellationToken)
     {
-        if (_noThumbnail.TryGetValue(mediaFileId, out var at) && DateTime.UtcNow - at < NegativeTtl)
+        if (_noThumbnail.TryGetValue(image, out var at) && DateTime.UtcNow - at < NegativeTtl)
         {
             return null;
         }
 
         if (!File.Exists(path))
         {
-            _noThumbnail[mediaFileId] = DateTime.UtcNow;
+            _noThumbnail[image] = DateTime.UtcNow;
             return null;
         }
 
@@ -230,7 +279,7 @@ public sealed class ArtworkService(
                     || bytes is null
                     || contentType is null)
                 {
-                    _noThumbnail[mediaFileId] = DateTime.UtcNow;
+                    _noThumbnail[image] = DateTime.UtcNow;
                     return null;
                 }
 
@@ -245,7 +294,7 @@ public sealed class ArtworkService(
         {
             // A genuine failure or our own 15s timeout — remember it briefly. A request the caller
             // cancelled is not caught here, so it is not mistaken for a missing thumbnail.
-            _noThumbnail[mediaFileId] = DateTime.UtcNow;
+            _noThumbnail[image] = DateTime.UtcNow;
             return null;
         }
     }

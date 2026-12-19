@@ -7,6 +7,7 @@
   import JobProgress from './JobProgress.svelte'
   import JobStages from './JobStages.svelte'
   import Chip from './Chip.svelte'
+  import FilmBackdrop from './FilmBackdrop.svelte'
   import Icon from './Icon.svelte'
   let { job, queue, telemetry, compact = false, onopen }: {
     job: Job; queue: QueueStatus | null; telemetry?: Telemetry; compact?: boolean; onopen: () => void
@@ -27,7 +28,8 @@
 
 <!-- Two rows beside a small poster: what is happening and to which file, then how far along it
      is. The list below is the page, so a running job takes a strip, not a screen. -->
-<article class="working-job card grid grid-cols-[auto_minmax(0,1fr)] items-center gap-x-3.5 gap-y-2 px-4 py-3" aria-label={title}>
+<article class="working-job card relative isolate grid grid-cols-[auto_minmax(0,1fr)] items-center gap-x-3.5 gap-y-2 px-4 py-3" aria-label={title}>
+  <FilmBackdrop mediaFileId={job.mediaFileId} mediaKind={job.mediaKind} progress={job.progress} />
   <a href={`#/queue/${job.id}`} class="row-span-2 rounded-[5px] focus-ring max-sm:self-start" onclick={onopen} aria-label={title}><Thumbnail mediaFileId={job.mediaFileId} size={compact ? 'sm' : 'md'} /></a>
   <div class="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
     <span class={['inline-flex min-w-0 max-w-full items-center gap-1.5 text-caption font-semibold [overflow-wrap:anywhere]', paused ? 'text-warn' : isLive ? 'text-accent' : 'text-ink-2']}>

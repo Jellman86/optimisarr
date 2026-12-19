@@ -891,6 +891,48 @@ test('loaded queue artwork stays visible across progress updates and queue refre
   }
 })
 
+test('a working card shows the film where the job has got to, and moves on with it', async ({ page }) => {
+  const fixture = { jobs: [{ ...job(1, 'Transcoding', null), mediaKind: 'Video', progress: .42 }] }
+  await mockWorkingQueue(page, fixture)
+  const send = await queueHub(page)
+  const asked: string[] = []
+  await page.route('**/api/media/*/frames/*', route => {
+    asked.push(new URL(route.request().url()).pathname)
+    // One still the film cannot give: the card keeps the last one rather than going blank.
+    if (route.request().url().endsWith('/5')) return route.fulfill({ status: 404 })
+    return route.fulfill({ contentType: 'image/svg+xml', headers: { 'cache-control': 'max-age=60' }, body: '<svg xmlns="http://www.w3.org/2000/svg" width="640" height="360"><rect width="640" height="360" fill="#52748c"/></svg>' })
+  })
+  await page.goto('/#/queue')
+  const card = page.getByRole('region', { name: 'Working now' }).locator('article')
+  const still = card.locator('[data-film-backdrop] img')
+  await expect(still).toHaveAttribute('src', '/api/media/1/frames/4')
+  // It is a picture of the film, not information: nothing is announced and nothing is in the way.
+  await expect(card.locator('[data-film-backdrop]')).toHaveAttribute('aria-hidden', 'true')
+  await card.getByRole('link', { name: 'View job' }).click({ trial: true })
+
+  for (const progress of [.45, .52]) await send('jobProgress', { jobId: 1, progress, fps: 24, speed: 2, etaSeconds: 60 })
+  await expect.poll(() => asked).toContain('/api/media/1/frames/5')
+  await expect(still).toHaveAttribute('src', '/api/media/1/frames/4')
+  await send('jobProgress', { jobId: 1, progress: .61, fps: 24, speed: 2, etaSeconds: 60 })
+  // The two overlap while one fades into the other, then only the new one is left.
+  await expect(still.last()).toHaveAttribute('src', '/api/media/1/frames/6')
+  await expect(still).toHaveCount(1)
+})
+
+test('work with no film to show uses its artwork, and no artwork leaves a plain card', async ({ page }) => {
+  await mockWorkingQueue(page, { jobs: [{ ...job(1, 'Transcoding', null), mediaKind: 'Audio', progress: .4 }, { ...job(2, 'Transcoding', null), mediaKind: 'Video', progress: .4 }] })
+  const asked: string[] = []
+  await page.route('**/api/media/*/frames/*', route => { asked.push(route.request().url()); return route.fulfill({ status: 404 }) })
+  await page.route('**/api/media/1/thumbnail', route => route.fulfill({ contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200"><rect width="200" height="200" fill="#52748c"/></svg>' }))
+  await page.route('**/api/media/2/thumbnail', route => route.fulfill({ status: 404 }))
+  await page.goto('/#/queue')
+  const cards = page.getByRole('region', { name: 'Working now' }).locator('article')
+  await expect(cards.filter({ hasText: 'Film 1' }).locator('[data-film-backdrop] img')).toHaveAttribute('src', '/api/media/1/thumbnail')
+  await expect.poll(() => asked.length).toBeGreaterThan(0)
+  await expect(cards.filter({ hasText: 'Film 2' }).locator('[data-film-backdrop]')).toHaveCount(0)
+  expect(asked.every(url => url.includes('/media/2/'))).toBe(true)
+})
+
 test('a missing working poster stays settled through refreshes and recovers for the next media item', async ({ page }) => {
   const fixture = { jobs: [{ ...job(1, 'Transcoding', null), progress: .3 }] }
   await mockWorkingQueue(page, fixture)
@@ -907,7 +949,9 @@ test('a missing working poster stays settled through refreshes and recovers for 
   const working = page.getByRole('region', { name: 'Working now' })
   await expect(working.locator('[data-thumbnail]')).toBeVisible()
   await expect(working.locator('img')).toHaveCount(0)
-  // The poster asks once and may not ask again.
+  // The poster and the backdrop ask for the same picture, which the browser may fetch once for
+  // both. Once they have their answer, neither may ask again.
+  await page.waitForLoadState('networkidle')
   const initialRequests = missingRequests
   fixture.jobs = [{ ...fixture.jobs[0], progress: .5 }]
   await send('jobsChanged')
@@ -920,8 +964,6 @@ test('a missing working poster stays settled through refreshes and recovers for 
   await expect(poster).toHaveAttribute('src', '/api/media/2/thumbnail')
   await expect(poster).toHaveJSProperty('naturalWidth', 192)
   await expect(poster).toHaveCSS('opacity', '1')
-  // The strip is a calm panel: the artwork is the poster alone, with no glow behind it.
-  await expect(working.locator('.poster-glow')).toHaveCount(0)
 })
 
 for (const width of [375, 1440]) {
