@@ -56,7 +56,7 @@ cp -R build/image-quality-install/share/optimisarr-image-quality/. "${BUNDLE}/Co
 python3 ../../scripts/macos_native_package.py publish "${BUNDLE}/Contents/Resources/native-quality"
 python3 ../../scripts/macos_metadata_package.py "${BUNDLE}/Contents/Resources/metadata"
 
-# Build the Finder icon from the shared Precession artwork.
+# Build the Finder icon from the shared Pulse artwork.
 if [[ -f Resources/AppIcon.png ]]; then
   ./scripts/make-icon.sh >/dev/null
   cp build/AppIcon.icns "${BUNDLE}/Contents/Resources/AppIcon.icns"

@@ -4,6 +4,7 @@
   // Loads its own data so it can be dropped into the Settings "Workers" tab without the
   // host wiring anything up, the same way ToolsPanel does.
   import { api, type Worker, type WorkerJob, type WorkerPairingCode } from '../api'
+  import { isChecking } from '../job-presentation'
   import { formatSize } from '../format'
   import Banner from './Banner.svelte'
   import Chip from './Chip.svelte'
@@ -386,7 +387,13 @@
                       <li>
                         <div class="truncate font-mono text-xs" title={job.relativePath ?? ''}>{fileName(job.relativePath, job.jobId)}</div>
                         <div class="mt-1 flex items-center gap-2">
-                          <div class="progress-track h-1.5 flex-1"><div class="progress-fill" style="width: {Math.round(job.progress * 100)}%"></div></div>
+                          <div class="progress-track h-1.5 flex-1">
+                            {#if job.stage === 'Encoding'}
+                              <div class="progress-fill progress-fill-encoding" style="width: {Math.round(job.progress * 100)}%"></div>
+                            {:else if isChecking({ status: 'Leased', remoteStage: job.stage })}
+                              <div class="progress-indeterminate progress-checking"></div>
+                            {/if}
+                          </div>
                           <span class="flex-shrink-0 whitespace-nowrap text-xs tabular-nums text-ink-3">
                             {stageLabel(job)}{job.stage === 'Encoding' ? ` ${Math.round(job.progress * 100)}%` : ''}
                           </span>

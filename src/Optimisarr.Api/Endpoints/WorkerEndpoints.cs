@@ -155,7 +155,7 @@ internal sealed record HeartbeatResponse(
     /// </summary>
     string? UpdateVersion = null,
     string? UpdateUrl = null,
-    /// <summary>The server's brand mark, so a sidecar's own page shows what the operator chose.</summary>
+    /// <summary>The application mark for compatible sidecar pages.</summary>
     string? BrandStyle = null,
     SidecarDiagnosticConsent? DiagnosticCapture = null);
 
@@ -372,7 +372,7 @@ internal static class WorkerEndpoints
                 worker.DrainRequestedAt is not null,
                 update.ReleaseUrl is null ? null : update.LatestVersion,
                 update.ReleaseUrl,
-                BrandStyles.WireName(await settings.GetBrandStyleAsync(cancellationToken)),
+                BrandStyles.Current,
                 capture is null || worker.ProtocolVersion < 10 ? null : new SidecarDiagnosticConsent(capture.Id, DateTimeOffset.UtcNow, capture.ExpiresAt, capture.ScopedJobId,
                     !capture.EventLimitReached && DiagnosticCapturePolicy.IsRunning(capture.StartedAt, capture.ExpiresAt, capture.StoppedAt, DateTimeOffset.UtcNow))));
         })

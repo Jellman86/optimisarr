@@ -81,9 +81,8 @@ internal static class SettingsEndpoints
         })
         .WithName("UpdateSettings");
 
-        // Server-wide so every browser, and every paired sidecar's own page, shows the same mark.
-        app.MapGet("/api/settings/appearance", async (SettingsStore settings, CancellationToken cancellationToken) =>
-            Results.Ok(new AppearanceDto(BrandStyles.WireName(await settings.GetBrandStyleAsync(cancellationToken)))))
+        // Older browsers still read and write the appearance setting.
+        app.MapGet("/api/settings/appearance", () => Results.Ok(new AppearanceDto(BrandStyles.Current)))
         .WithName("GetAppearance")
         .Produces<AppearanceDto>();
 
@@ -92,13 +91,13 @@ internal static class SettingsEndpoints
             SettingsStore settings,
             CancellationToken cancellationToken) =>
         {
-            if (!BrandStyles.TryParse(request.BrandStyle, out var style))
+            if (!BrandStyles.IsKnown(request.BrandStyle))
             {
-                return ApiErrors.BadRequest("settings.brandStyle.invalid", "Brand style must be precession, stellar, pulse or frame-stack.");
+                return ApiErrors.BadRequest("settings.brandStyle.invalid", "Unknown application icon.");
             }
 
-            await settings.SetBrandStyleAsync(style, cancellationToken);
-            return Results.Ok(new AppearanceDto(BrandStyles.WireName(style)));
+            await settings.SaveCurrentBrandAsync(cancellationToken);
+            return Results.Ok(new AppearanceDto(BrandStyles.Current));
         })
         .WithName("UpdateAppearance")
         .Produces<AppearanceDto>()

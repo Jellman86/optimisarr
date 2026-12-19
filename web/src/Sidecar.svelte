@@ -1,13 +1,15 @@
 <script lang="ts">
   // The Linux sidecar's own page. It says what this worker is doing for the server, in the main
-  // app's language: the same mark (the one the server chose), the same status strip, the same
+  // app's language: the same Pulse mark, the same status strip, the same
   // working-job card with artwork and a live frame. It can pair an unpaired worker and nothing
   // else; pausing, scheduling and revoking stay on the server.
   import { onMount } from 'svelte'
   import { formatSize } from './lib/format'
   import { theme } from './lib/stores/ui.svelte'
-  import { brandAsset, parseBrandStyle } from './lib/brand-style'
+  import { brandAsset } from './lib/brand-style'
   import BrandCanvas from './lib/components/BrandCanvas.svelte'
+  import { isChecking } from './lib/job-presentation'
+  import Toggle from './lib/components/Toggle.svelte'
   import Chip from './lib/components/Chip.svelte'
   import Icon from './lib/components/Icon.svelte'
   import OkMark from './lib/components/OkMark.svelte'
@@ -51,7 +53,6 @@
   let pairing = $state(false)
   let pairProblem = $state<string | null>(null)
 
-  const style = $derived(parseBrandStyle(status?.brandStyle ?? null))
   const working = $derived((status?.jobs.length ?? 0) > 0)
   const view = $derived(status ? workerState(status.state, status.jobs.length) : null)
   const host = $derived(serverHost(status?.serverAddress))
@@ -75,7 +76,7 @@
 
   // The tab's icon follows the page: the server's mark, lit while work is running.
   $effect(() => {
-    const href = brandAsset(style, theme.isDark, working, true)
+    const href = brandAsset(theme.isDark, working, true)
     for (const link of document.querySelectorAll<HTMLLinkElement>('link[rel~="icon"]')) link.href = href
   })
 
@@ -147,7 +148,7 @@
 <div class="mx-auto max-w-300 px-6 pb-8 max-sm:px-4 max-sm:pb-6">
   <header class="flex items-center justify-between gap-4 pb-4 pt-5">
     <div class="flex min-w-0 items-center gap-3">
-      <BrandCanvas {style} {working} dark={theme.isDark} class="h-11 w-11 flex-none" />
+      <BrandCanvas {working} dark={theme.isDark} class="h-11 w-11 flex-none" />
       <div class="min-w-0">
         <p class="text-title font-semibold leading-tight tracking-tight text-ink">Optimisarr</p>
         <p class="label mb-0 mt-0.5 whitespace-nowrap">Linux sidecar</p>
@@ -172,13 +173,13 @@
       </section>
     {:else if loading}
       <section class="card flex items-center gap-3 p-5 text-sm text-ink-2" role="status">
-        <span class="h-2 w-2 animate-pulse rounded-full bg-accent" aria-hidden="true"></span>Loading worker status…
+        <span class="h-2 w-2 live-marker animate-pulse rounded-full bg-accent" aria-hidden="true"></span>Loading worker status…
       </section>
     {:else if status && view}
       <!-- The main app's status strip: one state over why, and the few numbers that explain it. -->
       <section class="status-strip card" aria-label="Worker state">
         <div class="status-strip-state">
-          <span class="h-2 w-2 flex-none rounded-full {view.tone === 'live' ? 'animate-pulse bg-accent' : view.tone === 'ok' ? 'bg-ok' : view.tone === 'warn' ? 'bg-warn' : view.tone === 'bad' ? 'bg-bad' : 'bg-ink-4'}" aria-hidden="true"></span>
+          <span class="h-2 w-2 flex-none rounded-full {view.tone === 'live' ? 'live-marker animate-pulse bg-accent' : view.tone === 'ok' ? 'bg-ok' : view.tone === 'warn' ? 'bg-warn' : view.tone === 'bad' ? 'bg-bad' : 'bg-ink-4'}" aria-hidden="true"></span>
           <div class="status-strip-text">
             <span class="sr-only">State:</span>
             <span class="status-strip-label text-sm font-semibold {view.tone === 'live' ? 'text-accent' : view.tone === 'warn' ? 'text-warn' : view.tone === 'bad' ? 'text-bad' : 'text-ink'}">{view.label}</span>
@@ -255,7 +256,7 @@
             {#if status.capabilities}
               <div class="flex flex-wrap gap-1.5">{#each status.capabilities.videoEncoders as encoder}<Chip mono>{encoder}</Chip>{:else}<span class="text-sm text-ink-3">No working video encoder was found.</span>{/each}</div>
             {:else}
-              <p class="flex items-center gap-2 text-sm text-ink-3"><span class="h-1.5 w-1.5 animate-pulse rounded-full bg-accent" aria-hidden="true"></span>Running real test encodes…</p>
+              <p class="flex items-center gap-2 text-sm text-ink-3"><span class="h-1.5 w-1.5 live-marker animate-pulse rounded-full bg-accent" aria-hidden="true"></span>Running real test encodes…</p>
             {/if}
           </section>
         </div>
@@ -278,14 +279,14 @@
               </div>
               <div class="min-w-0">
                 <div class="flex flex-wrap items-center gap-2">
-                  <span class="inline-flex items-center gap-1.5 text-micro font-medium text-accent"><span class="h-1.5 w-1.5 animate-pulse rounded-full bg-accent" aria-hidden="true"></span>{STAGES[step].active}</span>
+                  <span class="inline-flex items-center gap-1.5 text-micro font-medium text-accent"><span class="h-1.5 w-1.5 live-marker animate-pulse rounded-full bg-accent" aria-hidden="true"></span>{STAGES[step].active}</span>
                   <Chip mono>{job.encoder}</Chip>
                   {#if job.hardwareDecoder}<Chip tone="ok">GPU decode · <span class="font-mono">{job.hardwareDecoder}</span></Chip>{:else}<Chip tone="muted">Software decode</Chip>{/if}
                   {#if job.startedAt}<span class="ml-auto text-micro tabular-nums text-ink-3">{sinceLabel(job.startedAt, now)} on this worker</span>{/if}
                 </div>
                 <h2 class="job-title">{job.title}</h2>
                 <div class="progress-track" role="progressbar" aria-label={`Progress for ${job.title}`} aria-valuemin="0" aria-valuemax="100" aria-valuenow={progress != null ? Math.floor(progress) : undefined} aria-valuetext={progress == null ? STAGES[step].doing : undefined}>
-                  {#if progress != null}<div class="progress-fill" style:width={`${progress}%`}></div>{:else}<div class="progress-indeterminate"></div>{/if}
+                  {#if progress != null}<div class="progress-fill progress-fill-encoding" style:width={`${progress}%`}></div>{:else}<div class="progress-indeterminate" class:progress-checking={isChecking({ status: 'Leased', remoteStage: job.stage })}></div>{/if}
                 </div>
                 <div class="readout">
                   {#if progress != null}
@@ -377,7 +378,7 @@
             <p class="label mt-3">Quality measurement</p>
             <Chip>{status.capabilities.vmaf === 'Cuda' ? 'VMAF · CUDA' : status.capabilities.vmaf === 'Cpu' ? 'VMAF · CPU' : 'Unavailable'}</Chip>
           {:else}
-            <p class="mt-3 flex items-center gap-2 text-sm text-ink-3"><span class="h-1.5 w-1.5 animate-pulse rounded-full bg-accent" aria-hidden="true"></span>Running real test encodes…</p>
+            <p class="mt-3 flex items-center gap-2 text-sm text-ink-3"><span class="h-1.5 w-1.5 live-marker animate-pulse rounded-full bg-accent" aria-hidden="true"></span>Running real test encodes…</p>
           {/if}
         </section>
 
@@ -401,6 +402,7 @@
       </div>
 
       <footer class="flex flex-wrap items-center justify-between gap-x-6 gap-y-2 px-1 pt-2 text-xs text-ink-3">
+        <Toggle bind:checked={theme.enhanced} label="Colour-blind mode" />
         <a class="btn btn-sm btn-ghost -ml-2.5" href="/api/sidecar/diagnostics" download="optimisarr-sidecar-diagnostics.json">Export local diagnostics</a>
         <span class="font-mono">{status.name} · v{status.version}</span>
         <span>This page is read-only apart from pairing. Pause, drain and scheduling live on the server.</span>

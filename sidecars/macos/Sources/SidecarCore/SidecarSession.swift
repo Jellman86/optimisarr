@@ -76,7 +76,7 @@ public final class SidecarSession: ObservableObject {
     /// which they were in every shipped build.
     @Published public internal(set) var cpu: Double?
 
-    /// Phase of the production Precession frame sequence, advanced only while a job is running.
+    /// Phase of the production Pulse frame sequence, advanced only while a job is running.
     @Published public internal(set) var spin: Double = 0
 
     /// How many jobs this Mac takes at once. Chosen by the operator, reported to the server on

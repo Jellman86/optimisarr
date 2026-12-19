@@ -6,12 +6,21 @@ function storedPreference(key: string): string | null {
   try { return localStorage.getItem(key) } catch { return null }
 }
 
-function themeMedia(): MediaQueryList | null {
-  try { return window.matchMedia('(prefers-color-scheme: dark)') } catch { return null }
+function themeMedia(query: string): MediaQueryList | null {
+  try { return window.matchMedia(query) } catch { return null }
 }
 
 function createTheme() {
-  const media = themeMedia()
+  const media = themeMedia('(prefers-color-scheme: dark)')
+  const contrast = themeMedia('(prefers-contrast: more)')
+  const contrastKey = 'optimisarr.contrast'
+  let preference = storedPreference(contrastKey)
+  let enhanced = $state(preference === 'on' || (preference !== 'off' && Boolean(contrast?.matches)))
+  contrast?.addEventListener('change', (event) => {
+    if (preference === 'on' || preference === 'off') return
+    enhanced = event.matches
+    apply()
+  })
   let mode = $state<ThemeMode>(parseThemeMode(storedPreference(THEME_STORAGE_KEY)))
   let dark = $state(resolveDark(mode, media?.matches ?? false))
 
@@ -21,6 +30,7 @@ function createTheme() {
   function apply() {
     const root = document.documentElement
     root.classList.toggle('dark', dark)
+    root.classList.toggle('enhanced', enhanced)
     const ground = getComputedStyle(root).getPropertyValue('--ground').trim()
     if (ground) document.querySelector('meta[name="theme-color"]')?.setAttribute('content', ground)
   }
@@ -48,6 +58,13 @@ function createTheme() {
   apply()
 
   return {
+    get enhanced() { return enhanced },
+    set enhanced(value: boolean) {
+      enhanced = value
+      preference = value ? 'on' : 'off'
+      try { localStorage.setItem(contrastKey, preference) } catch { /* Keep the session choice. */ }
+      apply()
+    },
     // What the owner asked for: follow the system, or pin one scheme.
     get mode() {
       return mode

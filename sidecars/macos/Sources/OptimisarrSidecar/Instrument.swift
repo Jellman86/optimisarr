@@ -24,12 +24,12 @@ enum Instrument {
     static let ok = dynamic(light: "#0062cc", dark: "#4ea1ff")                                      // --ok
     static let okStrong = dynamic(light: "#004593", dark: "#bcdaff")                                // --ok-strong
     static let okSoft = dynamic(light: "rgba(0, 98, 204, 0.1)", dark: "rgba(78, 161, 255, 0.15)")   // --ok-soft
-    static let warn = dynamic(light: "#946b00", dark: "#f5cc4f")                                    // --warn
+    static let warn = dynamic(light: "#815d00", dark: "#ffc760")                                    // --warn
     static let warnStrong = dynamic(light: "#5c4200", dark: "#fde7a2")                              // --warn-strong
-    static let warnSoft = dynamic(light: "rgba(214, 160, 0, 0.17)", dark: "rgba(245, 204, 79, 0.14)") // --warn-soft
-    static let bad = dynamic(light: "#d0216e", dark: "#ff6b9a")                                     // --bad
-    static let badStrong = dynamic(light: "#8e0f48", dark: "#ffc6d8")                               // --bad-strong
-    static let badSoft = dynamic(light: "rgba(208, 33, 110, 0.1)", dark: "rgba(255, 107, 154, 0.14)") // --bad-soft
+    static let warnSoft = dynamic(light: "rgba(214, 160, 0, 0.17)", dark: "rgba(255, 199, 96, 0.14)") // --warn-soft
+    static let bad = dynamic(light: "#c41663", dark: "#ff7192")                                     // --bad
+    static let badStrong = dynamic(light: "#971348", dark: "#ffcad6")                               // --bad-strong
+    static let badSoft = dynamic(light: "rgba(196, 22, 99, 0.08)", dark: "rgba(255, 113, 146, 0.11)") // --bad-soft
     static let info = dynamic(light: "#4f4f57", dark: "#b4b4bb")                                    // --info
     static let infoStrong = dynamic(light: "#2c2c31", dark: "#e6e6eb")                              // --info-strong
     static let infoSoft = dynamic(light: "rgba(118, 118, 128, 0.13)", dark: "rgba(142, 142, 150, 0.18)") // --info-soft

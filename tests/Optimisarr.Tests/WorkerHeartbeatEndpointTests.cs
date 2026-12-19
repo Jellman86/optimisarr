@@ -194,17 +194,10 @@ public sealed class WorkerHeartbeatEndpointTests
         var sidecar = _api.CreateClient();
         sidecar.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer",
             (await paired.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("credential").GetString()!);
-        try
-        {
-            (await admin.PutAsJsonAsync("/api/settings/appearance", new { brandStyle = "stellar" })).EnsureSuccessStatusCode();
-            using var beat = await sidecar.PostAsJsonAsync("/api/workers/heartbeat", Beat());
-            var body = await beat.Content.ReadFromJsonAsync<JsonElement>();
-            Assert.Equal("stellar", body.GetProperty("brandStyle").GetString());
-        }
-        finally
-        {
-            (await admin.PutAsJsonAsync("/api/settings/appearance", new { brandStyle = "precession" })).EnsureSuccessStatusCode();
-        }
+        (await admin.PutAsJsonAsync("/api/settings/appearance", new { brandStyle = "stellar" })).EnsureSuccessStatusCode();
+        using var beat = await sidecar.PostAsJsonAsync("/api/workers/heartbeat", Beat());
+        var body = await beat.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal("pulse", body.GetProperty("brandStyle").GetString());
     }
 
     [Fact]

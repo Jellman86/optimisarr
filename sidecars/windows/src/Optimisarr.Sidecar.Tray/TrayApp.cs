@@ -88,10 +88,8 @@ public sealed class TrayApp : Application
         if (!created) { Shutdown(); return; }
         var window = new MonitorWindow();
         MainWindow = window;
-        using var resource = GetResourceStream(new Uri("pack://application:,,,/Resources/AppIcon.ico")).Stream;
-        using var sourceIcon = new System.Drawing.Icon(resource);
         tray = new Forms.NotifyIcon { Text = "Optimisarr Sidecar — click for activity" };
-        trayIcon = new TrayIconAnimator(tray, sourceIcon, SystemParameters.ClientAreaAnimation);
+        trayIcon = new TrayIconAnimator(tray, SystemParameters.ClientAreaAnimation);
         tray.Visible = true;
         tray.MouseClick += (_, e) => { if (e.Button == Forms.MouseButtons.Left) Dispatcher.Invoke(window.ShowAtTray); };
         var menu = new Forms.ContextMenuStrip();

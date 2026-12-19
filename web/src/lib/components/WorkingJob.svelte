@@ -31,7 +31,7 @@
   <button type="button" class="row-span-2 rounded-[5px] focus-ring max-sm:self-start" onclick={onopen} aria-label={title} aria-haspopup="dialog"><Thumbnail mediaFileId={job.mediaFileId} size={compact ? 'sm' : 'md'} /></button>
   <div class="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
     <span class={['inline-flex min-w-0 max-w-full items-center gap-1.5 text-caption font-semibold [overflow-wrap:anywhere]', paused ? 'text-warn' : isLive ? 'text-accent' : 'text-ink-2']}>
-      <span class={['h-2 w-2 flex-none rounded-full', paused ? 'bg-warn' : isLive ? 'animate-pulse bg-accent' : 'bg-ink-4']} aria-hidden="true"></span>
+      <span class={['h-2 w-2 flex-none rounded-full', paused ? 'bg-warn' : isLive ? 'live-marker animate-pulse bg-accent' : 'bg-ink-4']} aria-hidden="true"></span>
       <span class="min-w-0">{status}</span>
     </span>
     <h3 class={['min-w-0 flex-[1_1_12rem] font-semibold text-ink [overflow-wrap:anywhere]', compact ? 'text-label' : 'text-title']}><button type="button" class="line-clamp-2 rounded text-left focus-ring hover:text-accent" onclick={onopen} aria-haspopup="dialog">{title}</button></h3>

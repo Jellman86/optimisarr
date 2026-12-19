@@ -651,43 +651,21 @@ test('settings child pages use the same content width as their overview', async 
   }
 })
 
-test('the application icon is the server’s choice, so sidecars can show it too', async ({ page }) => {
+test('colour-blind mode is local, survives reload and replaces the icon picker', async ({ page }) => {
   await mockSettings(page)
-  let stored = 'stellar'
-  const saved: string[] = []
-  await page.route('**/api/settings/appearance', async (route) => {
-    if (route.request().method() === 'PUT') {
-      stored = route.request().postDataJSON().brandStyle
-      saved.push(stored)
-    }
-    await route.fulfill({ json: { brandStyle: stored } })
-  })
+  await page.addInitScript(() => localStorage.setItem('optimisarr.brand', 'stellar'))
   await page.goto('/#/settings/system')
-  const select = page.getByLabel('Application icon')
-  await expect(select).toHaveValue('stellar')
-  const preview = page.locator('#appearance canvas')
-  for (const style of ['pulse', 'frame-stack']) {
-    await select.selectOption(style)
-    await expect.poll(() => saved.at(-1)).toBe(style)
-    await expect(preview).toHaveAttribute('data-brand-style', style)
-    await expect(preview).toHaveAttribute('data-light-motion', 'playing')
-    // A second browser must learn the choice even without a cached preference.
-    await page.evaluate(() => localStorage.removeItem('optimisarr.brand'))
-    await page.reload()
-    await expect(select).toHaveValue(style)
-    await expect(page.locator('aside canvas').first()).toHaveAttribute('data-brand-style', style)
-    await expect(page.locator('link[rel~="icon"]').first()).toHaveAttribute('href', new RegExp('/brand/' + style + '/favicon-'))
-  }
-  await select.selectOption('precession')
-  await expect.poll(() => saved).toEqual(['pulse', 'frame-stack', 'precession'])
-  await expect(page.getByText('Could not save the icon on the server')).toHaveCount(0)
-
-  await page.unroute('**/api/settings/appearance')
-  await page.route('**/api/settings/appearance', route => route.fulfill({ status: 500, json: { error: 'down' } }))
-  await select.selectOption('stellar')
-  await expect(page.getByRole('alert')).toContainText('Could not save the icon on the server')
+  await expect(page.locator('aside canvas').first()).toHaveAttribute('data-brand-style', 'pulse')
+  await expect(page.getByLabel('Application icon')).toHaveCount(0)
+  const mode = page.getByRole('checkbox', { name: 'Colour-blind mode' })
+  await mode.click()
+  await expect(mode).toBeChecked()
+  await page.reload()
+  await expect(mode).toBeChecked()
+  await expect(page.locator('html')).toHaveClass(/enhanced/)
+  await mode.click()
+  await expect(page.locator('html')).not.toHaveClass(/enhanced/)
 })
-
 
 test('hiding viewers refreshes playback immediately and persists the saved choice', async ({ page }) => {
   await mockSettings(page)

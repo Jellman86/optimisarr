@@ -1,6 +1,5 @@
-import { createBrandMotion } from './brand-motion'
 import { createActivityMotion } from './activity-motion'
-import { brandAsset, type BrandStyle } from './brand-style'
+import { brandAsset } from './brand-style'
 
 const images = new Map<string, Promise<HTMLImageElement>>()
 function loadImage(path: string) {
@@ -20,12 +19,10 @@ function loadImage(path: string) {
   return promise
 }
 
-export function createBrandPlayer(canvas: HTMLCanvasElement, ctx: CanvasRenderingContext2D, style: BrandStyle = 'precession') {
+export function createBrandPlayer(canvas: HTMLCanvasElement, ctx: CanvasRenderingContext2D) {
   const reduced = matchMedia('(prefers-reduced-motion: reduce)')
-  const precession = style === 'precession' ? createBrandMotion() : undefined
-  const activity = precession ? undefined : createActivityMotion()
-  const motion = (precession ?? activity)!
-  canvas.dataset.brandStyle = style
+  const motion = createActivityMotion()
+  canvas.dataset.brandStyle = 'pulse'
   let renderer: { render(dark: boolean, size: number): CanvasImageSource; destroy(): void } | undefined
   let working = false,
     dark = true,
@@ -59,7 +56,7 @@ export function createBrandPlayer(canvas: HTMLCanvasElement, ctx: CanvasRenderin
       const now = performance.now()
       let elapsed = lastPaint ? Math.min(0.2, (now - lastPaint) / 1000) : 0
       lastPaint = now
-      // Fixed upper step size keeps the spring response consistent across frame rates.
+      // Fixed upper step size keeps the wave speed consistent across frame rates.
       motion.step(0, working)
       while (elapsed > 0) {
         const dt = Math.min(1 / 120, elapsed)
@@ -80,13 +77,11 @@ export function createBrandPlayer(canvas: HTMLCanvasElement, ctx: CanvasRenderin
     ctx.imageSmoothingEnabled = true
     ctx.imageSmoothingQuality = 'high'
     ctx.drawImage(source, 0, 0, size, size)
-    // Only the cubes have ambient lighting at rest. The other icons sleep until the next update.
-    const ambient = style === 'precession' || style === 'stellar'
-    const playing = Boolean(renderer) && !reduced.matches && (ambient || motion.mode !== 'rest')
+    const playing = Boolean(renderer) && !reduced.matches && motion.mode !== 'rest'
     canvas.dataset.lightMotion = playing ? 'playing' : 'still'
     canvas.dataset.brandMode = reduced.matches ? 'rest' : motion.mode
     if (playing) {
-      timer = window.setTimeout(paint, 1000 / (motion.mode !== 'rest' ? 30 : 24))
+      timer = window.setTimeout(paint, 1000 / 30)
     }
   }
 
@@ -96,7 +91,7 @@ export function createBrandPlayer(canvas: HTMLCanvasElement, ctx: CanvasRenderin
       paint()
       return
     }
-    const path = brandAsset(style, dark, working)
+    const path = brandAsset(dark, working)
     const request = ++pending
     if (stillPath !== path) {
       let nextStill: HTMLImageElement
@@ -117,22 +112,10 @@ export function createBrandPlayer(canvas: HTMLCanvasElement, ctx: CanvasRenderin
     if (reduced.matches || renderer || graphicsFailed || preparing || !available()) return
     preparing = true
     try {
-      if (style === 'pulse' || style === 'frame-stack') {
-        const { createMediaIconRenderer } = await import('./media-icons')
-        if (!available() || reduced.matches) return
-        const engine = createMediaIconRenderer(style)
-        renderer = { render: (dark, size) => engine.render(activity!, dark, size), destroy: () => engine.destroy() }
-      } else if (style === 'stellar') {
-        const { createStellarRenderer } = await import('./stellar-renderer')
-        if (!available() || reduced.matches) return
-        const engine = createStellarRenderer()
-        renderer = { render: (dark, size) => engine.render(activity!, dark, size), destroy: () => engine.destroy() }
-      } else {
-        const { createBrandRenderer } = await import('./brand-renderer')
-        if (!available() || reduced.matches) return
-        const engine = createBrandRenderer()
-        renderer = { render: (dark, size) => engine.render(precession!, dark, size), destroy: () => engine.destroy() }
-      }
+      const { createMediaIconRenderer } = await import('./media-icons')
+      if (!available() || reduced.matches) return
+      const engine = createMediaIconRenderer()
+      renderer = { render: (dark, size) => engine.render(motion, dark, size), destroy: () => engine.destroy() }
       // Keep the renderer and motion through all activity and theme changes.
       paint()
     } catch {

@@ -7,7 +7,7 @@
   import { i18n, t } from '../i18n/i18n.svelte'
   import { router } from '../stores/ui.svelte'
   import type { DashboardState } from '../dashboard-state'
-  import { encoderQualityControl, isJobSuspended, jobLocation, jobPercent, jobStageTone, qualityChipLabel, verificationPhase } from '../job-presentation'
+  import { encoderQualityControl, isChecking, isJobSuspended, jobLocation, jobPercent, jobStageTone, qualityChipLabel, verificationPhase } from '../job-presentation'
   import { counts } from '../stores/counts.svelte'
   import PlaybackHolds from './PlaybackHolds.svelte'
   import PanelHeader from './PanelHeader.svelte'
@@ -33,6 +33,7 @@
     if (phase === 'evidence') return i18n.m.queue.phase_evidence
     if (phase === 'media') return i18n.m.queue.phase_media
     if (job.workerName && job.remoteStage) {
+      if (job.remoteStage === 'Measuring') return i18n.m.workers.stage_measuring
       const remote = i18n.m.dashboard.remote_stage as Record<string, string>
       return remote[job.remoteStage] ?? job.remoteStage
     }
@@ -53,11 +54,6 @@
     if (!path) return i18n.m.dashboard.unnamed_file
     const parts = path.split('/')
     return parts[parts.length - 1] || path
-  }
-
-  // Verification is the stage where a pass is worth colouring differently from work in progress.
-  function verifying(job: Job): boolean {
-    return job.status === 'Verifying' || job.status === 'AwaitingVerification' || job.remoteStage === 'Verifying'
   }
 
   // The server sends either a library mode as its enum name or the encoder's own rate control.
@@ -135,6 +131,8 @@
         {@const title = mediaTitle(job.relativePath)}
         {@const tone = jobStageTone(job, queue)}
         {@const pct = jobPercent(job)}
+        {@const checking = isChecking(job)}
+        {@const encoding = job.status === 'Transcoding' || (job.status === 'Leased' && job.remoteStage === 'Encoding')}
         {@const modeLabel = qualityMode(job.videoQualityMode)}
         <li class="grid gap-3 px-4 py-3 @2xl:grid-cols-[1fr_200px_140px] @2xl:items-center">
           <div class="min-w-0">
@@ -156,7 +154,7 @@
 
           <div>
             <div class="mb-1.5 flex items-center gap-1.5 text-micro font-semibold {STAGE_TONE[tone]}" data-stage-tone={tone}>
-              {#if tone === 'live'}<span class="h-1.5 w-1.5 flex-none animate-pulse rounded-full bg-accent" aria-hidden="true"></span>
+              {#if tone === 'live'}<span class="h-1.5 w-1.5 flex-none live-marker animate-pulse rounded-full bg-accent" aria-hidden="true"></span>
               {:else if tone === 'paused'}<span class="h-1.5 w-1.5 flex-none rounded-full bg-warn" aria-hidden="true"></span>{/if}
               {stageLabel(job)}
             </div>
@@ -170,12 +168,16 @@
               aria-valuetext={tone === 'paused' ? i18n.m.queue.now_paused : pct === null ? stageLabel(job) : undefined}
             >
               {#if pct !== null && pct > 0}
-                <div class="progress-fill {tone === 'paused' ? 'bg-warn' : verifying(job) ? 'progress-fill-verifying' : ''}" style="width: {pct}%"></div>
+                <div class="progress-fill"
+                  class:progress-fill-paused={tone === 'paused'}
+                  class:progress-fill-verifying={checking}
+                  class:progress-fill-encoding={encoding && tone === 'live' && !job.finalizing}
+                  style:width={`${pct}%`}></div>
               {:else if tone === 'live'}
                 <!-- A running stage with no percentage of its own gets the indeterminate sweep
                      rather than a bar frozen at zero, which reads as stalled. Waiting and paused
                      work stays still: motion is kept for what is actually moving. -->
-                <div class="progress-indeterminate"></div>
+                <div class="progress-indeterminate" class:progress-checking={checking}></div>
               {/if}
             </div>
             {#if (pct !== null && pct > 0) || tone === 'live'}

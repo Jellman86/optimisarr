@@ -1090,7 +1090,7 @@ export type WorkerUpdate = {
 export type WorkerJob = {
   jobId: number
   relativePath: string | null
-  /** "Claimed" until the worker first reports, then FetchingSource | Encoding | Delivering. */
+  /** "Claimed" until the worker first reports, then FetchingSource | Encoding | Measuring | Delivering. */
   stage: string
   progress: number
 }
@@ -1675,9 +1675,6 @@ export const api = {
   dryRunUnlockEffects: () => request<DryRunUnlockEffects>('/api/settings/dry-run-unlock'),
   saveSettings: (body: Settings) =>
     request<Settings>('/api/settings', { method: 'PUT', body: JSON.stringify(body) }),
-  appearance: () => request<{ brandStyle: string }>('/api/settings/appearance'),
-  saveAppearance: (brandStyle: string) =>
-    request<{ brandStyle: string }>('/api/settings/appearance', { method: 'PUT', body: JSON.stringify({ brandStyle }) }),
   timedCleanupPreview: () => request<TimedCleanupPreview>('/api/settings/cleanup'),
   runTimedCleanup: (confirmedPreview: TimedCleanupPreview) =>
     request<TimedCleanupRunResult>('/api/settings/cleanup', {

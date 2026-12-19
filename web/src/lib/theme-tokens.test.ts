@@ -114,6 +114,10 @@ test('state colours stay distinguishable for colour-blind readers and legible on
       const ratio = contrast(tokens[state], tokens.panel)
       if (ratio < 4.5) problems.push(`${name}: --${state} on --panel is ${ratio.toFixed(2)}:1`)
     }
+    for (const surface of ['panel', 'raised']) {
+      assert.ok(contrast(tokens['accent-fill'], tokens[surface]) >= 3, name + ' primary controls need a visible edge on ' + surface)
+    }
+    assert.ok(contrast(tokens.warn, tokens.ground) >= 4.5, name + ' warnings must be legible on the page')
     for (const fill of ['accent-fill', 'accent-fill-hi'] as const) {
       assert.ok(tokens[fill] && tokens['accent-on'], `${name}: --${fill} and --accent-on must be six-digit hex`)
       const ratio = contrast(tokens['accent-on'], tokens[fill])
@@ -170,6 +174,10 @@ test('controls that are not text clear 3:1 on the surfaces they sit on, in both 
   const problems: string[] = []
   for (const [name, selector] of [['light', /^:root\s*\{/m], ['dark', /^html\.dark\b/m]] as const) {
     const tokens = colours(css, selector)
+    for (const surface of ['panel', 'raised']) {
+      const track = over(tokens.lit, tokens[surface])
+      assert.ok(contrast(tokens.accent, track) >= 3, name + ' progress must stand out against the track')
+    }
     for (const [token, surfaces] of directFloors) {
       assert.ok(tokens[token], `${name}: --${token} must be defined`)
       for (const surface of surfaces) {

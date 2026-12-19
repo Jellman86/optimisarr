@@ -78,7 +78,7 @@ session = new SidecarSession(client, store, Probe, metrics.Load, Task.Delay,
     {
         Console.WriteLine($"{status.State}: {status.Detail}");
         dashboard.Status(status, session?.ServerDraining == true || session?.IsPaused == true);
-        if (session is not null) dashboard.Server(session.BrandStyle, session.AvailableUpdate);
+        if (session is not null) dashboard.ServerUpdate(session.AvailableUpdate);
         lock (healthGate)
         {
             if (status.State is SidecarState.Connected or SidecarState.Working)

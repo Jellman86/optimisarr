@@ -35,7 +35,7 @@ const base = {
   scratchPath: '/work', storage: { kind: 'Disk', freeBytes: 400e9, totalBytes: 1e12 },
   concurrency: 1, capabilities: { videoEncoders: ['libx265'],
     audioEncoders: ['aac', 'libopus', 'libmp3lame'], hardwareDecoders: [], vmaf: 'Cpu' },
-  recent: [], version: applicationVersion, brandStyle: 'precession', update: null,
+  recent: [], version: applicationVersion, brandStyle: 'pulse', update: null,
   pairing: { required: false, configuredServer: null, inProgress: false, problem: null },
   metrics: { cpuPercent: 18, gpuPercent: null, gpuEngine: null, sampledAt: when },
 }
@@ -118,6 +118,7 @@ export async function captureLinuxSidecar(spectrumPath = resolve(web, 'scripts/f
     if (problems.length) throw Error(problems.join('\n'))
     if (selectedStates.length === Object.keys(states).length) await writeFile(
       resolve(images, 'linux-sidecar-screenshot-manifest.json'), JSON.stringify({
+        uiWorkingTreeModified: execFileSync('git', ['status', '--porcelain', '--', 'src', 'scripts'], { cwd: web, encoding: 'utf8' }).trim().length > 0,
         applicationVersion, uiRevision: execFileSync('git', ['rev-parse', 'HEAD'], { cwd: web, encoding: 'utf8' }).trim(),
         source: 'web/src/Sidecar.svelte', fixtureClock: when, fabricated: true,
         capturedOn: new Date().toISOString().slice(0, 10), spectrumSha256: createHash('sha256').update(spectrum).digest('hex'),

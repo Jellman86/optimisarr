@@ -128,8 +128,7 @@ public static class SettingKeys
     public const string ReplacementQuarantineRetentionDays = "replacement.quarantineRetentionDays";
 
     /// <summary>
-    /// The brand mark this server shows. Server-wide rather than per browser so paired sidecars,
-    /// whose own pages live on another origin, can show the same mark.
+    /// Legacy appearance key preserved for portable backups.
     /// </summary>
     public const string BrandStyle = "appearance.brandStyle";
 

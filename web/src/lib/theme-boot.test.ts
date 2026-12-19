@@ -96,3 +96,15 @@ test('a browser that refuses storage or media queries keeps the light scheme', (
     assert.equal(classes.has('dark'), false, `${entry} must not fail on a refused browser API`)
   }
 })
+
+test('both entry points respect system contrast unless explicitly overridden', () => {
+  for (const entry of entries) for (const stored of [null, 'on', 'off', 'invalid']) for (const more of [true, false]) {
+    const classes = new Map<string, boolean>()
+    vm.runInNewContext(bootScript(entry), {
+      localStorage: { getItem: (key: string) => key === 'optimisarr.contrast' ? stored : null },
+      window: { matchMedia: (query: string) => ({ matches: query === '(prefers-contrast: more)' && more }) },
+      document: { documentElement: { classList: { toggle: (key: string, value: boolean) => classes.set(key, value) } } },
+    })
+    assert.equal(classes.get('enhanced'), stored === 'on' || (stored !== 'off' && more))
+  }
+})

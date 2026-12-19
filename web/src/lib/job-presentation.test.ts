@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { jobPercent, jobStep, isWorkingJob, isJobSuspended, isJobStageActive, jobLocation, verificationPhase, localWorkloadCapacity, encoderQualityControl, qualityChipLabel, jobStageTone } from './job-presentation.ts'
+import { isChecking, jobPercent, jobStep, isWorkingJob, isJobSuspended, isJobStageActive, jobLocation, verificationPhase, localWorkloadCapacity, encoderQualityControl, qualityChipLabel, jobStageTone } from './job-presentation.ts'
 
 test('location and verification route describe the current attempt', () => {
   assert.equal(jobLocation({ status: 'Leased', remoteStage: 'Encoding' }), 'worker')
@@ -101,4 +101,11 @@ test('only work that is moving is drawn as live; suspended encodes pause, failur
   for (const status of ['Queued', 'AwaitingVerification', 'ReadyToReplace', 'Completed', 'Cancelled']) {
     assert.equal(jobStageTone({ status }), 'waiting', status)
   }
+})
+
+test('checking covers worker measurement and local verification without changing the job stage', () => {
+  assert.ok(isChecking({ status: 'Leased', remoteStage: 'Measuring' }))
+  assert.ok(isChecking({ status: 'Verifying' }))
+  assert.ok(!isChecking({ status: 'Leased', remoteStage: 'Encoding' }))
+  assert.ok(!isChecking({ status: 'Transcoding', remoteStage: 'Measuring' }))
 })

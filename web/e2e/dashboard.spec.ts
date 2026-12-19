@@ -132,7 +132,7 @@ test('the status bar names the state, and the job list says what is being worked
 })
 
 test('the sidebar shows what is encoding on pages without a live job list', async ({ page }) => {
-  // The mark already turns while work runs; the card beneath the navigation says what the work
+  // The mark already moves while work runs; the card beneath the navigation says what the work
   // is, so a reader on Settings or Libraries does not have to go to the Queue to find out.
   await mockDashboard(page, { queue: { runningJobs: 1 }, jobs: [liveJob()] })
 
@@ -440,7 +440,7 @@ test('a long in-flight list is capped and says what it is hiding', async ({ page
 })
 
 test('the application mark keeps transparency and reports the server state', async ({ page }) => {
-  // A transparent sliced cube turns while work runs, without an opaque square in the rail.
+  // Pulse moves while work runs, without an opaque square in the rail.
   await mockDashboard(page, { queue: { runningJobs: 2 }, jobs: [liveJob()] })
 
   await page.goto('/#/')
@@ -479,34 +479,35 @@ test('the collapsed rail keeps a name on the brand button', async ({ page }) => 
   await expect(page.locator('aside').getByRole('button', { name: 'Dashboard', exact: true }).first()).toBeVisible()
 })
 
-test('the favicon reports precession activity with an excited still', async ({ page }) => {
+test('the favicon reports Pulse activity with an excited still', async ({ page }) => {
   await mockDashboard(page, { queue: { runningJobs: 1 }, jobs: [liveJob()] })
 
   await page.goto('/#/')
 
   const href = page.locator('link[rel~="icon"]').first()
-  await expect(href).toHaveAttribute('href', /\/brand\/favicon-(dark|light)-excited\.png$/, { timeout: 10_000 })
+  await expect(href).toHaveAttribute('href', /\/brand\/pulse\/favicon-(dark|light)-excited\.png$/, { timeout: 10_000 })
 })
 
-test('the cube has smooth edges and moving illumination when idle', async ({ page }) => {
-  await mockDashboard(page)
+test('encoding uses the track spectrum or static stripes, and keeps its percentage in forced colours', async ({ page }) => {
+  await mockDashboard(page, { queue: { runningJobs: 1 }, jobs: [liveJob()] })
   await page.goto('/#/')
-  const mark = page.locator('aside canvas').first()
-  await expect(mark).toHaveAttribute('data-light-state', 'steady')
-  await expect.poll(() => mark.evaluate((el: HTMLCanvasElement) => {
-    const pixels = el.getContext('2d')!.getImageData(0, 0, el.width, el.height).data
-    let partial = 0
-    for (let i = 3; i < pixels.length; i += 4) if (pixels[i] > 0 && pixels[i] < 255) partial++
-    return partial
-  })).toBeGreaterThan(100)
-  expect(await mark.evaluate((el: HTMLCanvasElement) => el.width / el.getBoundingClientRect().width)).toBeGreaterThanOrEqual(2)
-  expect(await mark.evaluate(el => getComputedStyle(el).imageRendering)).toBe('auto')
-  await expect(mark).toHaveAttribute('data-light-motion', 'playing')
-  const still = await mark.evaluate((el: HTMLCanvasElement) => el.toDataURL())
-  await expect.poll(() => mark.evaluate((el: HTMLCanvasElement) => el.toDataURL())).not.toBe(still)
+  const fill = page.locator('main .progress-fill-encoding').first()
+  await expect(fill).toBeVisible()
+  await expect(fill).toHaveCSS('background-image', /^linear-gradient/)
+  await expect(fill.locator('..')).toHaveAttribute('aria-valuenow', '68')
+  await page.evaluate(() => localStorage.setItem('optimisarr.contrast', 'on'))
+  await page.reload()
+  await expect(fill).toHaveCSS('background-image', /^repeating-linear-gradient/)
+  await page.emulateMedia({ forcedColors: 'active' })
+  await expect(fill).toHaveCSS('background-image', 'none')
+  await expect(fill.locator('..')).toHaveAttribute('aria-valuenow', '68')
+  // The sidebar card only appears on pages without an in-flight list.
+  await page.emulateMedia({ forcedColors: 'none' })
+  await page.goto('/#/settings')
+  await expect(page.locator('aside .progress-fill-encoding')).toHaveCSS('background-image', /^repeating-linear-gradient/)
 })
 
-test('remote work animates the slices; reduced motion holds a twisted still', async ({ page }) => {
+test('remote work animates Pulse and reduced motion holds an active still', async ({ page }) => {
   await mockDashboard(page, { jobs: [liveJob({ status: 'Leased', workerName: 'Mac mini' })] })
   await page.goto('/#/')
   const mark = page.locator('aside canvas').first()
@@ -577,7 +578,7 @@ test('a burst of job events folds into one follow-up dashboard refresh', async (
   expect(held.length).toBe(2)
 })
 
-test('job events change the cube state while suspended work keeps moving illumination', async ({ page }) => {
+test('job events change Pulse activity and suspended work settles', async ({ page }) => {
   const fixture: Fixture = { queue: { runningJobs: 1 }, jobs: [liveJob()] }
   await mockDashboard(page, fixture)
   const notify = await mockJobsHub(page)
@@ -588,11 +589,10 @@ test('job events change the cube state while suspended work keeps moving illumin
   await notify.ready
   notify()
   await expect(mark).toHaveAttribute('data-light-state', 'steady')
-  await expect(mark).toHaveAttribute('data-light-motion', 'playing')
-  await page.waitForTimeout(550)
+  await expect(mark).toHaveAttribute('data-light-motion', 'still', { timeout: 15_000 })
   const paused = await mark.evaluate((el: HTMLCanvasElement) => el.toDataURL())
   await page.waitForTimeout(200)
-  expect(await mark.evaluate((el: HTMLCanvasElement) => el.toDataURL())).not.toBe(paused)
+  expect(await mark.evaluate((el: HTMLCanvasElement) => el.toDataURL())).toBe(paused)
   fixture.queue = { runningJobs: 1 }
   notify()
   await expect(mark).toHaveAttribute('data-light-motion', 'playing')
@@ -600,19 +600,12 @@ test('job events change the cube state while suspended work keeps moving illumin
   fixture.jobs = []
   notify()
   await expect(mark).toHaveAttribute('data-light-state', 'steady')
-  await expect(page.locator('link[rel~="icon"]').first()).toHaveAttribute('href', /\/brand\/favicon-(dark|light)-steady\.png$/)
+  await expect(page.locator('link[rel~="icon"]').first()).toHaveAttribute('href', /\/brand\/pulse\/favicon-(dark|light)-steady\.png$/)
 })
 
-test('unavailable precession graphics leaves a complete still and the app usable', async ({ page }) => {
-  await page.addInitScript(() => localStorage.setItem('optimisarr.brand', 'precession'))
+test('missing animation code leaves a complete still and the app usable', async ({ page }) => {
   await mockDashboard(page, { queue: { runningJobs: 1 }, jobs: [liveJob()] })
-  await page.addInitScript(() => {
-    const getContext = HTMLCanvasElement.prototype.getContext
-    HTMLCanvasElement.prototype.getContext = function (...args: Parameters<typeof getContext>) {
-      if (String(args[0]).startsWith('webgl')) return null
-      return getContext.apply(this, args)
-    } as typeof getContext
-  })
+  await page.route('**/media-icons.ts*', route => route.abort())
   await page.goto('/#/')
   const mark = page.locator('aside canvas').first()
   await expect(mark).toHaveAttribute('data-light-state', 'excited')
@@ -623,7 +616,7 @@ test('unavailable precession graphics leaves a complete still and the app usable
 
 test('reduced-motion sessions never load graphics code', async ({ page }) => {
   const graphics: string[] = []
-  page.on('request', request => { if (/(brand-(renderer|geometry|shaders)|stellar-(renderer|sky)|media-icons)/.test(request.url())) graphics.push(request.url()) })
+  page.on('request', request => { if (/media-icons/.test(request.url())) graphics.push(request.url()) })
   const fixture: Fixture = {}
   await page.emulateMedia({ reducedMotion: 'reduce' })
   await mockDashboard(page, fixture)
@@ -639,7 +632,7 @@ test('reduced-motion sessions never load graphics code', async ({ page }) => {
   expect(graphics).toEqual([])
 })
 
-test('the icon stops scheduling paints offscreen and resumes a slow drift when idle', async ({ page }) => {
+test('the icon stops scheduling paints offscreen and rests when idle', async ({ page }) => {
   await page.addInitScript(() => {
     const target = window as Window & { brandPaints: number }
     target.brandPaints = 0
@@ -670,10 +663,10 @@ test('the icon stops scheduling paints offscreen and resumes a slow drift when i
   await notify.ready
   notify()
   await expect(mark).toHaveAttribute('data-light-state', 'steady')
-  await page.waitForTimeout(550)
+  await expect(mark).toHaveAttribute('data-light-motion', 'still', { timeout: 15_000 })
   const idle = await paints()
   await page.waitForTimeout(250)
-  expect(await paints()).toBeGreaterThan(idle)
+  expect(await paints()).toBe(idle)
 })
 
 test('the desktop sidebar has breathing room above and below in both widths', async ({ page }) => {
@@ -694,62 +687,6 @@ test('the desktop sidebar has breathing room above and below in both widths', as
   expect(drawer!.height).toBe(812)
 })
 
-test('idle geometry stays fixed and work/theme changes reuse the same meshes', async ({ page }) => {
-  await page.addInitScript(() => localStorage.setItem('optimisarr.brand', 'precession'))
-  await page.addInitScript(() => {
-    const target = window as Window & { brandGraphics: { buffers: number; angle: number; light: number[] } }
-    target.brandGraphics = { buffers: 0, angle: 0, light: [] }
-    const prototype = WebGLRenderingContext.prototype
-    const createBuffer = prototype.createBuffer
-    prototype.createBuffer = function () {
-      target.brandGraphics.buffers++
-      return createBuffer.call(this)
-    }
-    const names = new Map<WebGLUniformLocation, string>()
-    const location = prototype.getUniformLocation
-    prototype.getUniformLocation = function (program, name) {
-      const result = location.call(this, program, name)
-      if (result) names.set(result, name)
-      return result
-    }
-    const scalar = prototype.uniform1f
-    prototype.uniform1f = function (location, value) {
-      if (location && names.get(location) === 'angle') target.brandGraphics.angle = value
-      return scalar.call(this, location, value)
-    }
-    const vector = prototype.uniform3fv
-    prototype.uniform3fv = function (location, value) {
-      if (location && names.get(location) === 'keyLight') target.brandGraphics.light = Array.from(value)
-      return vector.call(this, location, value)
-    }
-  })
-  const fixture: Fixture = {}
-  await mockDashboard(page, fixture)
-  const notify = await mockJobsHub(page)
-  await page.goto('/#/')
-  const mark = page.locator('aside canvas').first()
-  await expect(mark).toHaveAttribute('data-light-motion', 'playing')
-  const graphics = () => page.evaluate(() => (window as Window & { brandGraphics: { buffers: number; angle: number; light: number[] } }).brandGraphics)
-  const resting = await graphics()
-  await page.waitForTimeout(500)
-  expect((await graphics()).angle).toBe(0)
-  expect((await graphics()).light).not.toEqual(resting.light)
-  fixture.queue = { runningJobs: 1 }
-  fixture.jobs = [liveJob()]
-  await notify.ready
-  notify()
-  await expect(mark).toHaveAttribute('data-light-state', 'excited')
-  await expect.poll(async () => (await graphics()).angle, { timeout: 15_000 }).toBeGreaterThan(.05)
-  await page.getByRole('button', { name: 'Toggle theme', exact: true }).click()
-  await expect(mark).toHaveAttribute('data-light-motion', 'playing')
-  fixture.queue = { runningJobs: 0 }
-  fixture.jobs = []
-  notify()
-  await expect(mark).toHaveAttribute('data-light-state', 'steady')
-  await page.waitForTimeout(500)
-  expect((await graphics()).buffers).toBe(resting.buffers)
-})
-
 test('theme changes update reduced-motion stills and the favicon', async ({ page }) => {
   await page.emulateMedia({ reducedMotion: 'reduce', colorScheme: 'dark' })
   await mockDashboard(page)
@@ -757,10 +694,10 @@ test('theme changes update reduced-motion stills and the favicon', async ({ page
   const mark = page.locator('aside canvas').first()
   const favicon = page.locator('link[rel~="icon"]').first()
   await expect(mark).toHaveAttribute('data-light-motion', 'still')
-  await expect(favicon).toHaveAttribute('href', '/brand/favicon-dark-steady.png')
+  await expect(favicon).toHaveAttribute('href', '/brand/pulse/favicon-dark-steady.png')
   const before = await mark.evaluate((el: HTMLCanvasElement) => el.toDataURL())
   await page.getByRole('button', { name: 'Toggle theme', exact: true }).click()
-  await expect(favicon).toHaveAttribute('href', '/brand/favicon-light-steady.png')
+  await expect(favicon).toHaveAttribute('href', '/brand/pulse/favicon-light-steady.png')
   await expect.poll(() => mark.evaluate((el: HTMLCanvasElement) => el.toDataURL())).not.toBe(before)
   await expect(mark).toHaveAttribute('data-light-motion', 'still')
 })
@@ -792,113 +729,6 @@ test('the sidebar recovers artwork when the next job follows one without a poste
   notify()
   await expect(page.locator('aside [data-thumbnail] img')).toHaveJSProperty('naturalWidth', 192)
   await expect(page.locator('aside [data-thumbnail] img')).toHaveCSS('opacity', '1')
-})
-
-test('a lost graphics context falls back once and still follows theme and activity', async ({ page }) => {
-  await page.addInitScript(() => localStorage.setItem('optimisarr.brand', 'precession'))
-  await page.addInitScript(() => {
-    const getContext = HTMLCanvasElement.prototype.getContext
-    const target = window as Window & { brandContexts: WebGLRenderingContext[] }
-    target.brandContexts = []
-    HTMLCanvasElement.prototype.getContext = function (...args: Parameters<typeof getContext>) {
-      const context = getContext.apply(this, args)
-      if (context instanceof WebGLRenderingContext) target.brandContexts.push(context)
-      return context
-    } as typeof getContext
-    // A renderer retired during initial theme/brand setup stays in the capture list.
-    const retired = document.createElement('canvas')
-    retired.getContext('webgl')?.getExtension('WEBGL_lose_context')?.loseContext()
-    retired.width = retired.height = 1
-  })
-  await page.emulateMedia({ colorScheme: 'dark' })
-  const fixture: Fixture = {}
-  await mockDashboard(page, fixture)
-  const notify = await mockJobsHub(page)
-  await page.goto('/#/')
-  const mark = page.locator('aside canvas').first()
-  await expect(mark).toHaveAttribute('data-light-motion', 'playing')
-  const contexts = await page.evaluate(() => {
-    const contexts = (window as Window & { brandContexts: WebGLRenderingContext[] }).brandContexts
-    const active = contexts.filter(context => context.canvas.width > 1 && !context.isContextLost())
-    for (const context of active) {
-      const loss = context.getExtension('WEBGL_lose_context')
-      if (!loss) throw new Error('A live brand context must support deliberate context loss')
-      loss.loseContext()
-    }
-    return { created: contexts.length, deliberatelyLost: active.length }
-  })
-  expect(contexts.deliberatelyLost).toBeGreaterThan(0)
-  await expect(mark).toHaveAttribute('data-light-motion', 'still')
-  fixture.queue = { runningJobs: 1 }
-  fixture.jobs = [liveJob()]
-  await notify.ready
-  notify()
-  await expect(mark).toHaveAttribute('data-light-state', 'excited')
-  const before = await mark.evaluate((el: HTMLCanvasElement) => el.toDataURL())
-  await page.getByRole('button', { name: 'Toggle theme', exact: true }).click()
-  await expect.poll(() => mark.evaluate((el: HTMLCanvasElement) => el.toDataURL())).not.toBe(before)
-  await expect(mark).toHaveAttribute('data-light-motion', 'still')
-  expect(await page.evaluate(() => (window as Window & { brandContexts: WebGLRenderingContext[] }).brandContexts.length)).toBe(contexts.created)
-})
-
-
-test('precession is first and default, while the stellar icon choice persists with its favicon', async ({ page }) => {
-  await page.emulateMedia({ colorScheme: 'dark', reducedMotion: 'reduce' })
-  await mockDashboard(page)
-  await page.goto('/#/settings/system')
-  const choice = page.getByLabel('Application icon', { exact: true })
-  const mark = page.locator('aside canvas').first()
-  const favicon = page.locator('link[rel~="icon"]').first()
-  await expect(choice).toHaveValue('precession')
-  await expect(choice.locator('option').first()).toHaveAttribute('value', 'precession')
-  await expect(mark).toHaveAttribute('data-brand-style', 'precession')
-  await expect(favicon).toHaveAttribute('href', '/brand/favicon-dark-steady.png')
-  await choice.selectOption('stellar')
-  await expect(mark).toHaveAttribute('data-brand-style', 'stellar')
-  await expect(favicon).toHaveAttribute('href', '/brand/stellar/favicon-dark-steady.png')
-  await page.reload()
-  await expect(choice).toHaveValue('stellar')
-  await expect(mark).toHaveAttribute('data-brand-style', 'stellar')
-  await expect(favicon).toHaveAttribute('href', '/brand/stellar/favicon-dark-steady.png')
-  await choice.selectOption('precession')
-  await expect(mark).toHaveAttribute('data-brand-style', 'precession')
-  await expect(favicon).toHaveAttribute('href', '/brand/favicon-dark-steady.png')
-})
-
-test('stellar activity settles back to idle and retains its renderer through theme changes', async ({ page }) => {
-  await page.addInitScript(() => localStorage.setItem('optimisarr.brand', 'stellar'))
-  const fixture: Fixture = { queue: { runningJobs: 1 }, jobs: [liveJob()] }
-  await mockDashboard(page, fixture)
-  const notify = await mockJobsHub(page)
-  await page.goto('/#/')
-  const mark = page.locator('aside canvas').first()
-  await expect(mark).toHaveAttribute('data-brand-style', 'stellar')
-  await expect(mark).toHaveAttribute('data-light-motion', 'playing')
-  await expect(mark).toHaveAttribute('data-brand-mode', 'cycle')
-  await page.getByRole('button', { name: 'Toggle theme', exact: true }).click()
-  await expect(mark).toHaveAttribute('data-brand-mode', 'cycle')
-  fixture.queue = { runningJobs: 0 }
-  fixture.jobs = []
-  await notify.ready
-  notify()
-  await expect(mark).toHaveAttribute('data-brand-mode', 'settle')
-  await expect(mark).toHaveAttribute('data-brand-mode', 'rest', { timeout: 15_000 })
-  await expect(mark).toHaveAttribute('data-light-motion', 'playing')
-})
-
-test('an unavailable stellar renderer leaves a themed still and a working favicon', async ({ page }) => {
-  await page.addInitScript(() => localStorage.setItem('optimisarr.brand', 'stellar'))
-  await page.route(/stellar-renderer/, route => route.abort())
-  await mockDashboard(page, { queue: { runningJobs: 1 }, jobs: [liveJob()] })
-  await page.goto('/#/')
-  const mark = page.locator('aside canvas').first()
-  await expect(mark).toHaveAttribute('data-light-state', 'excited')
-  await expect(mark).toHaveAttribute('data-light-motion', 'still')
-  await expect(page.locator('link[rel~="icon"]').first()).toHaveAttribute('href', /stellar\/favicon-(dark|light)-excited\.png$/)
-  expect(await mark.evaluate((el: HTMLCanvasElement) => {
-    const pixels = el.getContext('2d')!.getImageData(0, 0, el.width, el.height).data
-    return pixels.some((v, i) => i % 4 === 3 && v > 0)
-  })).toBe(true)
 })
 
 test('the status strip reports the queue on every page and pauses it from there', async ({ page }) => {
@@ -1303,6 +1133,11 @@ test('suspended local encodes pause cleanly in In flight while finalizing work l
   await expect(pausedStage.locator('.animate-pulse')).toHaveCount(0)
   const finalizingStage = inFlight.locator('[data-stage-tone="live"]')
   await expect(finalizingStage).toContainText('Finalising replacement')
+  await page.goto('/#/settings')
+  const card = page.locator('aside').getByRole('link', { name: /Paused/ })
+  await expect(card.locator('.progress-fill-paused')).toBeVisible()
+  await expect(card.locator('.animate-pulse')).toHaveCount(0)
+  await expect(card).not.toContainText(/×|left/)
 })
 
 test('in-flight values carry their names and the encoder’s own quality control', async ({ page }) => {
@@ -1475,33 +1310,31 @@ test('the sidebar toggle names what pressing it will do', async ({ page }) => {
   await expect(collapse).toBeVisible()
 })
 
-for (const style of ['pulse', 'frame-stack']) {
-  test(`${style} animates while working and honours reduced motion and theme changes`, async ({ page }) => {
-    await page.emulateMedia({ colorScheme: 'dark', reducedMotion: 'reduce' })
-    await page.addInitScript(value => localStorage.setItem('optimisarr.brand', value), style)
-    const fixture: Fixture = { queue: { runningJobs: 1 }, jobs: [liveJob()] }
-    await mockDashboard(page, fixture)
-    const notify = await mockJobsHub(page)
-    await page.goto('/#/')
-    const mark = page.locator('aside canvas').first()
-    const favicon = page.locator('link[rel~="icon"]').first()
-    await expect(mark).toHaveAttribute('data-brand-style', style)
-    await expect(mark).toHaveAttribute('data-light-state', 'excited')
-    await expect(mark).toHaveAttribute('data-light-motion', 'still')
-    await expect(favicon).toHaveAttribute('href', `/brand/${style}/favicon-dark-excited.png`)
-    await page.emulateMedia({ reducedMotion: 'no-preference' })
-    await expect(mark).toHaveAttribute('data-light-motion', 'playing')
-    const frame = () => mark.evaluate((el: HTMLCanvasElement) => el.toDataURL())
-    const initial = await frame()
-    await expect.poll(frame).not.toBe(initial)
-    await page.getByRole('button', { name: 'Toggle theme', exact: true }).click()
-    await expect(favicon).toHaveAttribute('href', `/brand/${style}/favicon-light-excited.png`)
-    fixture.queue = { runningJobs: 0 }
-    fixture.jobs = []
-    await notify.ready
-    notify()
-    await expect(favicon).toHaveAttribute('href', `/brand/${style}/favicon-light-steady.png`)
-    await expect(mark).toHaveAttribute('data-brand-mode', 'rest', { timeout: 15_000 })
-    await expect(mark).toHaveAttribute('data-light-motion', 'still')
-  })
-}
+test(`pulse animates while working and honours reduced motion and theme changes`, async ({ page }) => {
+  await page.emulateMedia({ colorScheme: 'dark', reducedMotion: 'reduce' })
+  await page.addInitScript(value => localStorage.setItem('optimisarr.brand', value), 'precession')
+  const fixture: Fixture = { queue: { runningJobs: 1 }, jobs: [liveJob()] }
+  await mockDashboard(page, fixture)
+  const notify = await mockJobsHub(page)
+  await page.goto('/#/')
+  const mark = page.locator('aside canvas').first()
+  const favicon = page.locator('link[rel~="icon"]').first()
+  await expect(mark).toHaveAttribute('data-brand-style', 'pulse')
+  await expect(mark).toHaveAttribute('data-light-state', 'excited')
+  await expect(mark).toHaveAttribute('data-light-motion', 'still')
+  await expect(favicon).toHaveAttribute('href', `/brand/pulse/favicon-dark-excited.png`)
+  await page.emulateMedia({ reducedMotion: 'no-preference' })
+  await expect(mark).toHaveAttribute('data-light-motion', 'playing')
+  const frame = () => mark.evaluate((el: HTMLCanvasElement) => el.toDataURL())
+  const initial = await frame()
+  await expect.poll(frame).not.toBe(initial)
+  await page.getByRole('button', { name: 'Toggle theme', exact: true }).click()
+  await expect(favicon).toHaveAttribute('href', `/brand/pulse/favicon-light-excited.png`)
+  fixture.queue = { runningJobs: 0 }
+  fixture.jobs = []
+  await notify.ready
+  notify()
+  await expect(favicon).toHaveAttribute('href', `/brand/pulse/favicon-light-steady.png`)
+  await expect(mark).toHaveAttribute('data-brand-mode', 'rest', { timeout: 15_000 })
+  await expect(mark).toHaveAttribute('data-light-motion', 'still')
+})

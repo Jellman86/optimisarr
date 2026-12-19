@@ -3,8 +3,9 @@
 // far along it is, and rolling CPU/GPU usage histories for the Queue view's graph. Backed by a
 // single SignalR connection started once at app boot, so the sidebar stays live regardless of
 // which page is open.
-import { api, type Job } from '../api'
+import { api, type Job, type QueueStatus } from '../api'
 import { hasBrandActivity } from '../brand-activity'
+import { isJobSuspended } from '../job-presentation'
 import { pickLeadJob } from '../lead-job'
 import { createJobsConnection, type JobProgress, type JobsHandlers, type SystemMetrics } from '../realtime'
 
@@ -20,6 +21,7 @@ function createActivity() {
   let metrics = $state<SystemMetrics | null>(null)
   let cpuHistory = $state<number[]>([])
   let gpuHistory = $state<number[]>([])
+  let pause = $state<Pick<QueueStatus, 'manualPauseMode' | 'runningEncodesSuspended'> | null>(null)
   let leadJob = $state<Job | null>(null)
   let leadProgress = $state<JobProgress | null>(null)
   let connectionStatus = $state<'connecting' | 'live' | 'reconnecting' | 'polling'>('connecting')
@@ -34,6 +36,7 @@ function createActivity() {
   async function refreshStatus() {
     try {
       const status = await api.queueStatus()
+      pause = status
       activeJobs = status.runningJobs
       suspendedEncodeCount = status.suspendedEncodeCount
       hardwareActive = status.hardwareAccelerated
@@ -145,6 +148,7 @@ function createActivity() {
     get gpuHistory() {
       return gpuHistory
     },
+    get leadPaused() { return leadJob !== null && isJobSuspended(leadJob, pause) },
     get leadJob() {
       return leadJob
     },

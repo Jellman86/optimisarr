@@ -71,7 +71,7 @@ try {
   if(path==='/api/setup')return json(route,{version:1,completedStep:5,currentStep:5,stepCount:5,completed:true})
   if(path==='/api/health')return json(route,{status:'healthy',service:'optimisarr',version:f.applicationVersion})
   if(path==='/api/settings')return json(route,f.settings)
-  if(path==='/api/settings/appearance')return json(route,{brandStyle:'precession'})
+  if(path==='/api/settings/appearance')return json(route,{brandStyle:'pulse'})
   if(path==='/api/results')return json(route,f.results)
   if(path==='/api/results/daily')return json(route,f.dailyResults)
   if(path==='/api/diagnostics/capture')return json(route,null)
@@ -137,6 +137,17 @@ try {
  }
  async function aliases(source,names){for(const name of names){await copyFile(resolve(output,`optimisarr-${source}-${scheme}.png`),resolve(output,`optimisarr-${name}-${scheme}.png`));captured.push(`optimisarr-${name}-${scheme}.png`)}}
  await go('/');await expect(page.getByRole('heading',{name:'Dashboard',exact:true})).toBeVisible();await shot('dashboard',null);await shot('dashboard-main');await aliases('dashboard-main',['dashboard-savings'])
+ const activePanel='section[aria-labelledby="in-flight-heading"]'
+ await shot('progress',activePanel)
+ await go('/settings/system')
+ const contrast=page.getByRole('checkbox',{name:'Colour-blind mode'})
+ await contrast.check()
+ await shot('settings-appearance','#appearance')
+ await go('/')
+ await expect(page.locator('html')).toHaveClass(/enhanced/)
+ await shot('progress-colour-blind',activePanel)
+ await go('/settings/system')
+ await contrast.uncheck()
  await go('/libraries');await expect(page.locator('[data-library-card="1"]')).toBeVisible();await shot('libraries',null);await shot('libraries-main')
  await page.setViewportSize({width:2048,height:1167})
  // A settings page is one long scroll inside the app frame, so the window grows to show all of it.

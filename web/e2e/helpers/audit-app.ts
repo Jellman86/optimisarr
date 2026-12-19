@@ -27,7 +27,7 @@ export async function mockApp(page: Page) {
     if (path === '/api/setup') return json(route, { version: 1, completedStep: 5, currentStep: 5, stepCount: 5, completed: true })
     if (path === '/api/health') return json(route, { status: 'healthy', service: 'optimisarr', version: 'audit' })
     if (path === '/api/settings') return json(route, fixtures.settings)
-    if (path === '/api/settings/appearance') return json(route, { brandStyle: 'precession' })
+    if (path === '/api/settings/appearance') return json(route, { brandStyle: 'pulse' })
     if (path === '/api/diagnostics/capture') return json(route, null)
     if (path === '/api/diagnostics/captures') return json(route, [])
     if (path === '/api/settings/cleanup') return json(route, {

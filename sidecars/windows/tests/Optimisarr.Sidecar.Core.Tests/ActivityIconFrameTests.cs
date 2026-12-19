@@ -5,7 +5,7 @@ namespace Optimisarr.Sidecar.Core.Tests;
 public sealed class ActivityIconFrameTests
 {
     [Fact]
-    public void Index_advances_once_per_tick_and_loops_after_one_precession_cycle()
+    public void Index_advances_once_per_tick_and_loops_after_one_animation_cycle()
     {
         Assert.Equal(0, ActivityIconFrame.Index(true, true, TimeSpan.Zero));
         Assert.Equal(1, ActivityIconFrame.Index(true, true, TimeSpan.FromSeconds(0.1)));
