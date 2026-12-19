@@ -1,5 +1,6 @@
 using Optimisarr.Api.Workers;
 using Microsoft.EntityFrameworkCore;
+using Optimisarr.Core.Logging;
 using Optimisarr.Core.Queue;
 using Optimisarr.Core.Settings;
 using Optimisarr.Core.SuperResolution;
@@ -96,6 +97,9 @@ public sealed class SettingsStore(OptimisarrDbContext db, RemoteWorkersFeature? 
         SettingKeys.RemoteWorkersEnabled,
         SettingKeys.WorkerVerificationRequired,
         SettingKeys.BrandStyle,
+        SettingKeys.LoggingLevel,
+        SettingKeys.LoggingKeepDays,
+        SettingKeys.LoggingMaxMegabytes,
         SettingKeys.RealCuganPreset,
         SettingKeys.RealCuganScale,
         SettingKeys.RealCuganNoiseLevel
@@ -497,6 +501,51 @@ public sealed class SettingsStore(OptimisarrDbContext db, RemoteWorkersFeature? 
         }
 
         await db.SaveChangesAsync(cancellationToken);
+    }
+
+    public async Task<SavedLogging> GetSavedLoggingAsync(CancellationToken cancellationToken)
+    {
+        var values = await db.AppSettings.AsNoTracking()
+            .Where(setting => setting.Key.StartsWith("logging."))
+            .ToDictionaryAsync(setting => setting.Key, setting => setting.Value, cancellationToken);
+        return new(LoggingOptions.ParseLevel(values.GetValueOrDefault(SettingKeys.LoggingLevel)),
+            values.GetValueOrDefault(SettingKeys.LoggingFolder),
+            Number(SettingKeys.LoggingKeepDays), Number(SettingKeys.LoggingMaxMegabytes));
+
+        int? Number(string key) => int.TryParse(values.GetValueOrDefault(key), NumberStyles.Integer, CultureInfo.InvariantCulture, out var value) ? value : null;
+    }
+
+    /// <summary>Stores only the values given, so saving one setting never overwrites another.</summary>
+    public Task SaveLoggingAsync(SavedLogging saved, CancellationToken cancellationToken)
+    {
+        var values = new Dictionary<string, string>();
+        if (saved.Level is { } level) values[SettingKeys.LoggingLevel] = level.ToString();
+        if (saved.Folder is { } folder) values[SettingKeys.LoggingFolder] = folder;
+        if (saved.KeepDays is { } days) values[SettingKeys.LoggingKeepDays] = days.ToString(CultureInfo.InvariantCulture);
+        if (saved.MaxMegabytes is { } megabytes) values[SettingKeys.LoggingMaxMegabytes] = megabytes.ToString(CultureInfo.InvariantCulture);
+        return UpsertManyAsync(values, cancellationToken);
+    }
+
+    public async Task<IReadOnlyList<string>> GetLogFoldersUsedAsync(CancellationToken cancellationToken)
+    {
+        var value = await db.AppSettings.AsNoTracking().Where(setting => setting.Key == SettingKeys.LoggingFoldersUsed)
+            .Select(setting => setting.Value).FirstOrDefaultAsync(cancellationToken);
+        if (string.IsNullOrWhiteSpace(value)) return [];
+        try { return JsonSerializer.Deserialize<string[]>(value) ?? []; }
+        catch (JsonException) { return []; }
+    }
+
+    public Task SetLogFoldersUsedAsync(IReadOnlyList<string> folders, CancellationToken cancellationToken) =>
+        UpsertAsync(SettingKeys.LoggingFoldersUsed, JsonSerializer.Serialize(folders), cancellationToken);
+
+    /// <summary>The moment job logs began on this server, recorded the first time it is asked for.</summary>
+    public async Task<DateTimeOffset> GetOrSetLoggingStartedAtAsync(DateTimeOffset nowUtc, CancellationToken cancellationToken)
+    {
+        var value = await db.AppSettings.AsNoTracking().Where(setting => setting.Key == SettingKeys.LoggingStartedAt)
+            .Select(setting => setting.Value).FirstOrDefaultAsync(cancellationToken);
+        if (DateTimeOffset.TryParse(value, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var started)) return started;
+        await UpsertAsync(SettingKeys.LoggingStartedAt, nowUtc.ToString("O", CultureInfo.InvariantCulture), cancellationToken);
+        return nowUtc;
     }
 
     private static int ParseInt(string? value, int fallback, int min, int max = int.MaxValue) =>

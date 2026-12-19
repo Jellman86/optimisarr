@@ -1,0 +1,517 @@
+using System.Collections.Concurrent;
+using System.Globalization;
+using System.Text;
+using System.Threading.Channels;
+using Optimisarr.Core.Logging;
+
+namespace Optimisarr.Api.Logging;
+
+/// <param name="Folder">Where new logs are being written.</param>
+/// <param name="UsingFallback">The chosen folder cannot be used, so the default one is.</param>
+/// <param name="Unavailable">Neither folder can be used; steps go to the container log only.</param>
+public sealed record LogStorageStatus(string Folder, bool UsingFallback, bool Unavailable, long UsedBytes);
+
+/// <summary>
+/// Writes every job's log, and the server's own. Callers hand over a line and carry on: a bounded
+/// queue and one background writer do the file work, so a slow, full or missing disk can cost log
+/// lines but never hold up, fail or change a job.
+/// </summary>
+public sealed class JobLogStore(LoggingSettings settings, LogPaths paths, LogSecrets secrets, TimeProvider clock, ILogger<JobLogStore> logger)
+    : IAsyncDisposable
+{
+    /// <summary>An entry with this attempt belongs to whichever attempt the job is on.</summary>
+    public const int CurrentAttempt = -1;
+
+    internal const int QueueCapacity = 4096;
+    internal const int MaximumTextLength = 32 * 1024;
+    private const int DetailRefusedAbove = QueueCapacity * 3 / 4;
+    private const int MaximumServerFiles = 5;
+
+    /// <summary>One job's share of the disk. Commands and output stop first, leaving the rest for steps and problems.</summary>
+    internal long MaximumJobBytes { get; init; } = 10L * 1024 * 1024;
+    internal long ReservedForSteps { get; init; } = 1L * 1024 * 1024;
+    internal long MaximumServerFileBytes { get; init; } = 10L * 1024 * 1024;
+
+    private abstract record Item;
+    private sealed record Line(int JobId, JobLogEntry Entry) : Item;
+    private sealed record ServerLine(JobLogEntry Entry) : Item;
+    private sealed record Identify(int JobId, DateTimeOffset EnqueuedAt, bool IsNew) : Item;
+    private sealed record Flush(TaskCompletionSource Done) : Item;
+
+    private sealed class JobState
+    {
+        public int Attempt;
+        public bool Loaded;
+        public bool DetailStopped;
+        public bool Full;
+        public DateTimeOffset? EnqueuedAt;
+        /// <summary>The folder this job's file is in. A running job finishes where it began.</summary>
+        public string? Folder;
+    }
+
+    private readonly Channel<Item> _queue = Channel.CreateBounded<Item>(new BoundedChannelOptions(QueueCapacity) { SingleReader = true });
+    private readonly ConcurrentDictionary<int, int> _dropped = new();
+    private readonly Dictionary<int, JobState> _jobs = [];
+    // Held for every change to a log file, so the writer, the tidy-up and a move never overlap.
+    private readonly SemaphoreSlim _files = new(1, 1);
+    private readonly Lock _startLock = new();
+    private Task? _writer;
+    private volatile bool _usingFallback;
+    private volatile bool _unavailable;
+    private string? _serverFile;
+    private volatile IReadOnlyList<string> _otherFolders = [];
+
+    /// <summary>Folders used before the current one that may still hold logs.</summary>
+    public IReadOnlyList<string> OtherFolders { get => _otherFolders; set => _otherFolders = value; }
+
+    private string Configured => settings.Current.Folder.Value;
+    private string Folder => _usingFallback ? paths.DefaultFolder : Configured;
+
+    /// <summary>Starts writing. Lines offered earlier wait in the queue until the known secrets are loaded.</summary>
+    public void Start()
+    {
+        lock (_startLock)
+        {
+            if (_writer is not null) return;
+            _usingFallback = !LogFiles.CanWrite(Configured);
+            _unavailable = _usingFallback && !LogFiles.CanWrite(paths.DefaultFolder);
+            if (_usingFallback) WarnAboutFolder();
+            _writer = Task.Run(WriteQueueAsync);
+        }
+    }
+
+    public void Append(int jobId, JobLogEntry entry)
+    {
+        if (entry.IsDetail && _queue.Reader.Count > DetailRefusedAbove || !_queue.Writer.TryWrite(new Line(jobId, Bounded(entry))))
+            _dropped.AddOrUpdate(jobId, 1, (_, count) => count + 1);
+    }
+
+    /// <summary>A server line lost to a full queue is still in the container log.</summary>
+    public void AppendServer(JobLogEntry entry) => _queue.Writer.TryWrite(new ServerLine(Bounded(entry)));
+
+    /// <summary>
+    /// Ties the job's file to this job. A new job never continues an existing file: after a restored
+    /// backup, that file describes another job that once had the same number.
+    /// </summary>
+    public void Begin(int jobId, DateTimeOffset enqueuedAt, bool isNew) => _queue.Writer.TryWrite(new Identify(jobId, enqueuedAt, isNew));
+
+    /// <summary>Waits until everything offered so far has been written, for at most <paramref name="timeout"/>.</summary>
+    public async Task<bool> FlushAsync(TimeSpan timeout)
+    {
+        var flush = new Flush(new(TaskCreationOptions.RunContinuationsAsynchronously));
+        using var deadline = new CancellationTokenSource(timeout);
+        try
+        {
+            await _queue.Writer.WriteAsync(flush, deadline.Token);
+            await flush.Done.Task.WaitAsync(deadline.Token);
+            return true;
+        }
+        catch (Exception ex) when (ex is OperationCanceledException or ChannelClosedException) { return false; }
+    }
+
+    public bool UsingFallback => _usingFallback;
+
+    public LogStorageStatus Status() => new(Folder, _usingFallback, _unavailable,
+        LogFiles.JobLogs(Folder).Sum(file => file.SizeBytes) + LogFiles.ServerLogs(Folder).Sum(Length));
+
+    /// <summary>The job's file, wherever it is while a folder change is being carried out. Null when there is none.</summary>
+    public string? FindJobFile(int jobId, DateTimeOffset enqueuedAt)
+    {
+        foreach (var folder in AllFolders())
+        {
+            var path = LogFiles.JobFile(folder, jobId);
+            if (ReadHeader(path) is { } header && Matches(header, jobId, enqueuedAt)) return path;
+        }
+        return null;
+    }
+
+    private IEnumerable<string> AllFolders() =>
+        _otherFolders.Prepend(paths.DefaultFolder).Prepend(Configured).Prepend(Folder).Distinct(StringComparer.Ordinal);
+
+    public IReadOnlyList<string> ServerFiles() => LogFiles.ServerLogs(Folder).Select(file => file.FullName).ToList();
+
+    public async Task DeleteAsync(IReadOnlyCollection<int> jobIds, CancellationToken cancellationToken)
+    {
+        if (jobIds.Count == 0) return;
+        var folders = AllFolders().ToList();
+        await _files.WaitAsync(cancellationToken);
+        try
+        {
+            foreach (var jobId in jobIds)
+            {
+                foreach (var folder in folders) LogFiles.TryDelete(LogFiles.JobFile(folder, jobId));
+                _jobs.Remove(jobId);
+                _dropped.TryRemove(jobId, out _);
+            }
+        }
+        finally { _files.Release(); }
+    }
+
+    /// <summary>
+    /// Tries the chosen folder again after a failure, or a newly chosen one for the first time.
+    /// </summary>
+    public async Task RecheckFolderAsync(CancellationToken cancellationToken)
+    {
+        await _files.WaitAsync(cancellationToken);
+        try
+        {
+            var wasUsingFallback = _usingFallback;
+            _usingFallback = !LogFiles.CanWrite(Configured);
+            _unavailable = _usingFallback && !LogFiles.CanWrite(paths.DefaultFolder);
+            _serverFile = null;
+            _jobs.Clear();
+            if (_usingFallback && !wasUsingFallback) WarnAboutFolder();
+        }
+        finally { _files.Release(); }
+    }
+
+    /// <summary>
+    /// Moves logs left in other folders into the current one. Running jobs finish where they began.
+    /// Returns the folders that still hold logs.
+    /// </summary>
+    public async Task<IReadOnlyList<string>> MoveFromAsync(IEnumerable<string> folders, IReadOnlySet<int> activeJobIds, CancellationToken cancellationToken)
+    {
+        var remaining = new List<string>();
+        foreach (var folder in folders.Where(folder => !string.Equals(folder, Folder, StringComparison.Ordinal)).Distinct())
+        {
+            foreach (var log in LogFiles.JobLogs(folder).Where(log => !activeJobIds.Contains(log.JobId)))
+            {
+                await _files.WaitAsync(cancellationToken);
+                try { if (!_unavailable) MoveJobFile(folder, Folder, log.JobId); }
+                catch (Exception ex) when (LogFiles.IsFileError(ex)) { logger.LogWarning("Could not move a job log to the new log folder: {Reason}", ex.Message); }
+                finally { _files.Release(); }
+            }
+            foreach (var log in LogFiles.ServerLogs(folder))
+            {
+                await _files.WaitAsync(cancellationToken);
+                try { if (!_unavailable) MoveFile(log.FullName, Path.Combine(LogFiles.ServerDirectory(Folder), log.Name)); }
+                catch (Exception ex) when (LogFiles.IsFileError(ex)) { logger.LogWarning("Could not move a server log to the new log folder: {Reason}", ex.Message); }
+                finally { _files.Release(); }
+            }
+            if (LogFiles.JobLogs(folder).Count > 0 || LogFiles.ServerLogs(folder).Count > 0) remaining.Add(folder);
+        }
+        return remaining;
+    }
+
+    /// <summary>Keeps at most five server files, and none older than the age limit.</summary>
+    public async Task TrimServerLogsAsync(DateTimeOffset? olderThan, CancellationToken cancellationToken)
+    {
+        await _files.WaitAsync(cancellationToken);
+        try
+        {
+            var files = LogFiles.ServerLogs(Folder);
+            foreach (var file in files.Where((file, index) => index < files.Count - MaximumServerFiles
+                || index < files.Count - 1 && olderThan is { } limit && file.LastWriteTimeUtc < limit.UtcDateTime))
+                LogFiles.TryDelete(file.FullName);
+        }
+        finally { _files.Release(); }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        _queue.Writer.TryComplete();
+        Task? writer;
+        lock (_startLock) writer = _writer;
+        if (writer is null) return;
+        try { await writer.WaitAsync(TimeSpan.FromSeconds(5)); }
+        catch (TimeoutException) { }
+    }
+
+    private async Task WriteQueueAsync()
+    {
+        while (await _queue.Reader.WaitToReadAsync())
+        {
+            var flushed = new List<TaskCompletionSource>();
+            await _files.WaitAsync();
+            try
+            {
+                using var output = new OpenLog();
+                for (var count = 0; count < 512 && _queue.Reader.TryRead(out var item); count++)
+                {
+                    // One bad line, or a disk that fails in a new way, must not end the writer.
+                    try
+                    {
+                        if (item is Flush flush) flushed.Add(flush.Done);
+                        else Write(item, output);
+                    }
+                    catch (Exception ex)
+                    {
+                        output.Close();
+                        logger.LogWarning("A log line could not be written: {Reason}", ex.Message);
+                    }
+                }
+            }
+            finally { _files.Release(); }
+            foreach (var done in flushed) done.TrySetResult();
+        }
+    }
+
+    private void Write(Item item, OpenLog output)
+    {
+        if (item is Identify identify)
+        {
+            var state = State(identify.JobId);
+            state.EnqueuedAt = identify.EnqueuedAt;
+            if (identify.IsNew)
+            {
+                output.Close();
+                foreach (var folder in AllFolders())
+                    LogFiles.TryDelete(LogFiles.JobFile(folder, identify.JobId));
+                _jobs[identify.JobId] = new JobState { EnqueuedAt = identify.EnqueuedAt, Loaded = true, Folder = Folder };
+                _dropped.TryRemove(identify.JobId, out _);
+            }
+            return;
+        }
+
+        if (_unavailable)
+        {
+            ToContainerLog(item);
+            return;
+        }
+        try { WriteToFolder(item, output); }
+        catch (Exception ex) when (LogFiles.IsFileError(ex))
+        {
+            output.Close();
+            if (item is Line line && State(line.JobId) is { Folder: { } started } state && started != Folder)
+            {
+                // The folder this job began in has gone. The rest of its log goes to the current one.
+                _jobs[line.JobId] = new JobState { Attempt = state.Attempt, EnqueuedAt = state.EnqueuedAt, Folder = Folder };
+                WriteToFolder(item, output);
+                return;
+            }
+            // One line can be the problem; a folder that fails a fresh test is the problem for them all.
+            if (LogFiles.CanWrite(Folder)) throw;
+            _jobs.Clear();
+            _serverFile = null;
+            if (!_usingFallback && LogFiles.CanWrite(paths.DefaultFolder) && Configured != paths.DefaultFolder)
+            {
+                _usingFallback = true;
+                WarnAboutFolder();
+                WriteToFolder(item, output);
+                return;
+            }
+            _usingFallback = true;
+            _unavailable = true;
+            WarnAboutFolder();
+            ToContainerLog(item);
+        }
+    }
+
+    private void WriteToFolder(Item item, OpenLog output)
+    {
+        if (item is ServerLine server) WriteServerLine(server.Entry, output);
+        else if (item is Line line) WriteJobLine(line.JobId, line.Entry, output);
+    }
+
+    private void WriteJobLine(int jobId, JobLogEntry entry, OpenLog output)
+    {
+        var state = State(jobId);
+        state.Folder ??= AllFolders().FirstOrDefault(folder => Continues(LogFiles.JobFile(folder, jobId), jobId, state.EnqueuedAt)) ?? Folder;
+        var path = LogFiles.JobFile(state.Folder, jobId);
+        if (!state.Loaded) Load(jobId, path, state, output);
+
+        var attempt = entry.Attempt == CurrentAttempt ? state.Attempt : entry.Attempt;
+        entry = Clean(entry) with { Attempt = attempt };
+        state.Attempt = attempt;
+
+        var stream = output.Open(path);
+        if (stream.Length == 0) Put(stream, JobLogFormat.Header(jobId, state.EnqueuedAt));
+        if (_dropped.TryRemove(jobId, out var dropped))
+            Put(stream, JobLogFormat.Serialize(Notice(attempt, "log.dropped", $"{dropped} log lines were left out because the log could not keep up.")));
+
+        var line = JobLogFormat.Serialize(entry);
+        var after = stream.Length + Encoding.UTF8.GetByteCount(line) + 1;
+        if (entry.IsDetail && (state.DetailStopped || after > MaximumJobBytes - ReservedForSteps))
+        {
+            if (state.DetailStopped) return;
+            state.DetailStopped = true;
+            Put(stream, JobLogFormat.Serialize(Notice(attempt, "log.detailStopped",
+                "This log is nearly full. Commands and tool output are left out from here; steps and problems continue.")));
+            return;
+        }
+        if (after > MaximumJobBytes)
+        {
+            if (state.Full) return;
+            state.Full = true;
+            Put(stream, JobLogFormat.Serialize(Notice(attempt, "log.full", "This log is full. Nothing more is recorded for this job.")));
+            return;
+        }
+        Put(stream, line);
+    }
+
+    /// <summary>Picks up where an existing file left off: which attempt it was on, and whether its last line was cut short.</summary>
+    private void Load(int jobId, string path, JobState state, OpenLog output)
+    {
+        state.Loaded = true;
+        if (!File.Exists(path)) return;
+        output.Close();
+        if (!Continues(path, jobId, state.EnqueuedAt))
+        {
+            LogFiles.TryDelete(path);
+            return;
+        }
+
+        foreach (var line in File.ReadLines(path))
+        {
+            if (!JobLogFormat.TryParse(line, out var entry)) continue;
+            state.Attempt = entry!.Attempt;
+            state.DetailStopped |= entry.Code == "log.detailStopped";
+            state.Full |= entry.Code == "log.full";
+        }
+
+        using var stream = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite | FileShare.Delete);
+        stream.Seek(-1, SeekOrigin.End);
+        if (stream.ReadByte() != '\n') stream.WriteByte((byte)'\n');
+    }
+
+    private void WriteServerLine(JobLogEntry entry, OpenLog output)
+    {
+        _serverFile ??= LogFiles.ServerLogs(Folder).LastOrDefault()?.FullName ?? LogFiles.ServerFile(Folder, clock.GetUtcNow());
+        var stream = output.Open(_serverFile);
+        if (stream.Length >= MaximumServerFileBytes)
+        {
+            _serverFile = LogFiles.ServerFile(Folder, clock.GetUtcNow());
+            stream = output.Open(_serverFile);
+            var files = LogFiles.ServerLogs(Folder);
+            foreach (var old in files.Take(Math.Max(0, files.Count - MaximumServerFiles))) LogFiles.TryDelete(old.FullName);
+        }
+        Put(stream, JobLogFormat.Serialize(Clean(entry) with { Attempt = 0 }));
+    }
+
+    private JobLogEntry Clean(JobLogEntry entry)
+    {
+        var filter = secrets.Filter;
+        return entry with
+        {
+            Source = filter.Clean(entry.Source),
+            Text = filter.Clean(entry.Text),
+            Values = entry.Values?.ToDictionary(pair => pair.Key, pair => filter.Clean(pair.Value))
+        };
+    }
+
+    private void ToContainerLog(Item item)
+    {
+        if (item is Line { Entry.IsDetail: false } line)
+            logger.LogInformation("Job {JobId} log: {Text}", line.JobId, Clean(line.Entry).Text);
+    }
+
+    private void WarnAboutFolder()
+    {
+        if (_unavailable) logger.LogWarning("The log folder {Folder} and the default folder cannot be written to. Jobs continue; their steps are only in this log.", Configured);
+        else logger.LogWarning("The log folder {Folder} cannot be written to. Using {Fallback} until it can.", Configured, paths.DefaultFolder);
+    }
+
+    private JobLogEntry Notice(int attempt, string code, string text) =>
+        new(clock.GetUtcNow(), attempt, JobLogEntry.ServerSource, JobLogLevel.Info, JobLogKind.Step, code, text);
+
+    private JobState State(int jobId)
+    {
+        if (_jobs.TryGetValue(jobId, out var state)) return state;
+        // Finished jobs are read back from their file if they are ever written to again.
+        if (_jobs.Count > 2000) _jobs.Clear();
+        return _jobs[jobId] = new JobState();
+    }
+
+    private static JobLogEntry Bounded(JobLogEntry entry) => entry.Text.Length <= MaximumTextLength ? entry
+        : entry with { Text = entry.Text[..MaximumTextLength] + $"\n… {entry.Text.Length - MaximumTextLength} more characters left out" };
+
+    private static void Put(FileStream stream, string line)
+    {
+        // One write per line, so a reader never sees the middle of one unless the disk does.
+        stream.Write(Encoding.UTF8.GetBytes(line + "\n"));
+    }
+
+    private static bool Continues(string path, int jobId, DateTimeOffset? enqueuedAt) =>
+        ReadHeader(path) is { } header && header.JobId == jobId && (enqueuedAt is not { } time || Matches(header, jobId, time));
+
+    private static bool Matches(JobLogHeader header, int jobId, DateTimeOffset enqueuedAt) =>
+        header.JobId == jobId && (header.EnqueuedAtMilliseconds is null || header.EnqueuedAtMilliseconds == enqueuedAt.ToUnixTimeMilliseconds());
+
+    private static JobLogHeader? ReadHeader(string path)
+    {
+        try
+        {
+            var file = new FileInfo(path);
+            if (!file.Exists || LogFiles.IsLink(file) || LogFiles.IsLink(file.Directory!)) return null;
+            using var reader = new StreamReader(new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete));
+            return reader.ReadLine() is { } line && JobLogFormat.TryParseHeader(line, out var header) ? header : null;
+        }
+        catch (Exception ex) when (LogFiles.IsFileError(ex)) { return null; }
+    }
+
+    private void MoveJobFile(string from, string to, int jobId)
+    {
+        var source = LogFiles.JobFile(from, jobId);
+        var target = LogFiles.JobFile(to, jobId);
+        if (File.Exists(target))
+        {
+            // Both folders hold part of this log, because one was unavailable for a while.
+            if (ReadHeader(source) is { } old && ReadHeader(target) is { } current && old == current)
+                WriteMerged(source, target);
+            LogFiles.TryDelete(source);
+        }
+        else MoveFile(source, target);
+        _jobs.Remove(jobId);
+    }
+
+    private static void WriteMerged(string older, string newer)
+    {
+        var merged = File.ReadLines(older).Concat(File.ReadLines(newer))
+            .Select(line => JobLogFormat.TryParse(line, out var entry) ? entry : null).OfType<JobLogEntry>()
+            .OrderBy(entry => entry.Time);
+        var part = newer + ".part";
+        File.WriteAllLines(part, merged.Select(JobLogFormat.Serialize).Prepend(File.ReadLines(newer).First()));
+        File.Move(part, newer, overwrite: true);
+    }
+
+    private static void MoveFile(string source, string target)
+    {
+        var part = target + ".part";
+        File.Copy(source, part, overwrite: true);
+        if (new FileInfo(part).Length != new FileInfo(source).Length || !SameBytes(source, part))
+        {
+            File.Delete(part);
+            throw new IOException("The copy did not match the original log.");
+        }
+        File.SetLastWriteTimeUtc(part, File.GetLastWriteTimeUtc(source));
+        File.Move(part, target, overwrite: false);
+        LogFiles.TryDelete(source);
+    }
+
+    private static bool SameBytes(string first, string second) =>
+        File.ReadAllBytes(first).AsSpan().SequenceEqual(File.ReadAllBytes(second));
+
+    private static long Length(FileInfo file)
+    {
+        try { return file.Length; }
+        catch (Exception ex) when (LogFiles.IsFileError(ex)) { return 0; }
+    }
+
+    /// <summary>Keeps the file being written open while a batch has more lines for it.</summary>
+    private sealed class OpenLog : IDisposable
+    {
+        private string? _path;
+        private FileStream? _stream;
+
+        public FileStream Open(string path)
+        {
+            if (_path == path && _stream is not null) return _stream;
+            Close();
+            if (LogFiles.IsLink(new FileInfo(path)) || LogFiles.IsLink(new FileInfo(path).Directory!))
+                throw new IOException("The log file is a link, so it is not written to.");
+            _stream = new FileStream(path, FileMode.Append, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete);
+            _path = path;
+            return _stream;
+        }
+
+        public void Close()
+        {
+            var stream = _stream;
+            _stream = null;
+            _path = null;
+            stream?.Dispose();
+        }
+
+        public void Dispose() => Close();
+    }
+}

@@ -58,13 +58,14 @@ public static class JobLogFormat
         return header is not null;
     }
 
-    public static string ToText(IEnumerable<JobLogEntry> entries)
+    /// <param name="attemptHeadings">Off for the server's own log, which has no attempts.</param>
+    public static string ToText(IEnumerable<JobLogEntry> entries, bool attemptHeadings = true)
     {
         var text = new StringBuilder();
         int? attempt = null;
         foreach (var entry in entries)
         {
-            if (entry.Attempt != attempt)
+            if (attemptHeadings && entry.Attempt != attempt)
             {
                 if (attempt is not null) text.Append('\n');
                 attempt = entry.Attempt;

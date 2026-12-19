@@ -22,6 +22,8 @@ using Optimisarr.Core.Queue;
 using Optimisarr.Core.Rules;
 using Optimisarr.Core.Settings;
 using Optimisarr.Core.SuperResolution;
+using Optimisarr.Api.Logging;
+using Optimisarr.Core.Logging;
 using Optimisarr.Core.Tools;
 using Optimisarr.Core.Verification;
 using Optimisarr.Core.Workers;
@@ -114,6 +116,12 @@ builder.Services.AddSingleton(_ =>
         Path.Combine(Path.GetTempPath(), "optimisarr-soundtrack-quality"));
     return new SoundtrackQualityObservationService(null, service is null ? null : service.MeasureTracksAsync);
 });
+builder.Services.AddSingleton(LoggingEnvironment.Read(Environment.GetEnvironmentVariable));
+builder.Services.AddSingleton<LoggingSettings>();
+builder.Services.AddSingleton(services => new LogSecrets(services.GetRequiredService<IServiceScopeFactory>(), adminToken));
+builder.Services.AddSingleton<JobLogStore>();
+builder.Services.AddSingleton<LogHousekeeping>();
+builder.Services.AddHostedService<LogHousekeepingWorker>();
 builder.Services.AddSingleton(RemoteWorkersFeature.FromEnvironment());
 builder.Services.AddScoped<SettingsStore>();
 builder.Services.AddScoped<DiagnosticCaptureStore>();
@@ -209,6 +217,7 @@ builder.Services.AddHostedService<MediaProbeBatchWorker>();
 
 var configDirectory = ResolveConfigDirectory(builder.Environment);
 Directory.CreateDirectory(configDirectory);
+builder.Services.AddSingleton(LogPaths.Resolve(configDirectory, builder.Environment));
 
 var databasePath = Path.Combine(configDirectory, "optimisarr.db");
 var databaseExistedBeforeStartup = File.Exists(databasePath);
@@ -254,6 +263,8 @@ using (var scope = app.Services.CreateScope())
     // One-time: re-probe files left as Unknown by databases predating media-kind classification.
     await MediaKindBackfill.ResetUnknownProbedFilesAsync(db, CancellationToken.None);
     await JobSourceSizeBackfill.FillFromReportsAsync(db, CancellationToken.None);
+
+    await app.Services.GetRequiredService<LogHousekeeping>().StartAsync(CancellationToken.None);
 
     // Replacement and rollback intent is recorded before the first filesystem move. Reconcile any
     // interrupted operation before queue workers start so no job can race its own recovery.
