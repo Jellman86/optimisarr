@@ -69,7 +69,7 @@
     {#if holds[0]?.artworkUrl}
       <Thumbnail src={holds[0].artworkUrl} size="sm" shape={holds[0].kind === 'Track' ? 'square' : 'portrait'} />
     {:else if current?.severity === 'live'}
-      <span class="h-2 w-2 flex-none animate-pulse rounded-full bg-accent" aria-hidden="true"></span>
+      <span class="h-2 w-2 flex-none live-marker animate-pulse rounded-full bg-accent" aria-hidden="true"></span>
     {:else if current?.severity === 'attention'}
       <span class="h-2 w-2 flex-none rounded-full bg-bad" aria-hidden="true"></span>
     {:else}

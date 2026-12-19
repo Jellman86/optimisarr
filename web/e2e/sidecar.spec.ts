@@ -59,11 +59,11 @@ test('a running job keeps the page from reading as idle', async ({ page }) => {
 })
 
 for (const style of ['stellar', 'pulse', 'frame-stack']) {
-  test(`the worker page uses the server's ${style} icon and favicon`, async ({ page }) => {
+  test(`the worker page shows Pulse regardless of the server's ${style} icon and favicon`, async ({ page }) => {
     await serve(page, { ...status, brandStyle: style })
     await page.goto('/sidecar.html')
-    await expect(page.locator('header canvas')).toHaveAttribute('data-brand-style', style)
-    await expect(page.locator('link[rel~="icon"]').first()).toHaveAttribute('href', new RegExp('/brand/' + style + '/favicon-'))
+    await expect(page.locator('header canvas')).toHaveAttribute('data-brand-style', 'pulse')
+    await expect(page.locator('link[rel~="icon"]').first()).toHaveAttribute('href', new RegExp('/brand/pulse/favicon-'))
   })
 }
 
@@ -202,4 +202,14 @@ test('the sidecar shares the app strip, panel headers, stages and ok marks', asy
     await expect(recent.locator('li').filter({ hasText: 'Stopped clip' }).locator('[data-ok-mark]')).toHaveCount(0)
     await noHorizontalScroll(page)
   }
+})
+
+test('the worker has its own persistent colour-blind setting', async ({ page }) => {
+  await serve(page, status)
+  await page.goto('/sidecar.html')
+  const control = page.getByRole('checkbox', { name: 'Colour-blind mode' })
+  await control.check()
+  await page.reload()
+  await expect(control).toBeChecked()
+  await expect(page.locator('html')).toHaveClass(/enhanced/)
 })

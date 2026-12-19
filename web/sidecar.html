@@ -18,6 +18,11 @@
         try { prefersDark = window.matchMedia('(prefers-color-scheme: dark)').matches } catch { /* Use light without a system preference. */ }
         var mode = stored === 'light' || stored === 'dark' ? stored : 'system'
         document.documentElement.classList.toggle('dark', mode === 'dark' || (mode === 'system' && prefersDark))
+        var contrast = null
+        var more = false
+        try { contrast = localStorage.getItem('optimisarr.contrast') } catch { /* No saved preference. */ }
+        try { more = window.matchMedia('(prefers-contrast: more)').matches } catch { /* Keep standard contrast. */ }
+        document.documentElement.classList.toggle('enhanced', contrast === 'on' || (contrast !== 'off' && more))
       })()
     </script>
     <title>Optimisarr · Linux sidecar</title>

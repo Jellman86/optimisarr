@@ -73,11 +73,11 @@ struct PackagedArtworkTests {
         }
     }
 
-    @Test func activeSliceFrameRendersDifferentlyFromTheClosedCube() {
+    @Test func activeWaveFramesHaveDistinctPoses() {
         let idle = MenuBarIcon.darkFrames[0]
-        let twisted = MenuBarIcon.darkFrames[32]
+        let wave = MenuBarIcon.darkFrames[32]
         #expect(idle.size == NSSize(width: 18, height: 18))
-        #expect(twisted.size == idle.size)
-        #expect(twisted.tiffRepresentation != idle.tiffRepresentation)
+        #expect(wave.size == idle.size)
+        #expect(wave.tiffRepresentation != idle.tiffRepresentation)
     }
 }

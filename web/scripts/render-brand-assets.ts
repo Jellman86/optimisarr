@@ -1,30 +1,85 @@
+// Run npm run brand:assets from web. The documentation GIFs also need FFmpeg.
 import { createCanvas, type Canvas } from '@napi-rs/canvas'
-import { writeFile, mkdir } from 'node:fs/promises'
-import { createStellarRenderer } from '../src/lib/stellar-renderer.ts'
-import { createActivityMotion } from '../src/lib/activity-motion.ts'
-import { createMediaIconRenderer } from '../src/lib/media-icons.ts'
+import { execFileSync } from 'node:child_process'
+import { writeFile } from 'node:fs/promises'
+import { fileURLToPath } from 'node:url'
+import { createMediaIconRenderer, pulseCycle } from '../src/lib/media-icons.ts'
 
-// Generate from the same drawing code as live playback, including reduced-motion sessions.
-for (const style of ['stellar', 'pulse', 'frame-stack'] as const) {
-  const destination = new URL(`../public/brand/${style}/`, import.meta.url)
-  await mkdir(destination, { recursive: true })
-  const makeCanvas = () => createCanvas(1, 1) as unknown as HTMLCanvasElement
-  const renderer = style === 'stellar' ? createStellarRenderer(makeCanvas) : createMediaIconRenderer(style, makeCanvas)
-  for (const dark of [true, false])
-    for (const working of [false, true]) {
-      const motion = createActivityMotion()
-      // Capture distinct work poses, including the fully compressed stack.
-      const seconds = style === 'stellar' ? 3.436 : 3.18
-      if (working) for (let i = 0; i < Math.round(seconds * 120); i++) motion.step(1 / 120, true)
-      const suffix = `${dark ? 'dark' : 'light'}-${working ? 'excited' : 'steady'}`
-      const still = renderer.render(motion, dark, 288) as unknown as Canvas
-      await writeFile(new URL(`${suffix}.webp`, destination), still.toBuffer('image/webp', 88))
-      // The tab shows the sidebar's drawing, shrunk, as Precession's favicons do.
-      const favicon = createCanvas(64, 64)
-      const context = favicon.getContext('2d')
-      context.imageSmoothingQuality = 'high'
-      context.drawImage(still, 0, 0, 64, 64)
-      await writeFile(new URL(`favicon-${suffix}.png`, destination), favicon.toBuffer('image/png'))
-    }
-  renderer.destroy()
+const assets = new URL('../public/', import.meta.url)
+const mac = new URL('../../sidecars/macos/', import.meta.url)
+const windows = new URL('../../sidecars/windows/src/Optimisarr.Sidecar.Tray/Resources/', import.meta.url)
+const native = [new URL('Sources/OptimisarrSidecar/Resources/', mac), windows]
+const renderer = createMediaIconRenderer(() => createCanvas(1, 1) as unknown as HTMLCanvasElement)
+
+function mark(size: number, dark: boolean, phase = 0, compact = false): Canvas {
+  return renderer.render({ activity: 1, flow: phase * pulseCycle }, dark, size, compact) as unknown as Canvas
 }
+
+function idle(size: number, dark: boolean, compact = false): Canvas {
+  return renderer.render({ activity: 0, flow: 0 }, dark, size, compact) as unknown as Canvas
+}
+
+function appIcon(size: number) {
+  const tile = createCanvas(size, size)
+  const ctx = tile.getContext('2d')
+  ctx.fillStyle = '#19191e'
+  ctx.beginPath()
+  ctx.roundRect(0, 0, size, size, size * .225)
+  ctx.fill()
+  const inset = size * .06
+  ctx.drawImage(idle(size * 2, true, size <= 48), inset, inset, size - 2 * inset, size - 2 * inset)
+  return tile.toBuffer('image/png')
+}
+
+for (const dark of [true, false]) {
+  const scheme = dark ? 'dark' : 'light'
+  for (const working of [false, true]) {
+    const name = scheme + (working ? '-excited' : '-steady')
+    const still = working ? mark(288, dark, .5) : idle(288, dark)
+    await writeFile(new URL('brand/pulse/' + name + '.webp', assets), still.toBuffer('image/webp', 88))
+    const tab = working ? mark(64, dark, .5, true) : idle(64, dark, true)
+    await writeFile(new URL('brand/pulse/favicon-' + name + '.png', assets), tab.toBuffer('image/png'))
+  }
+
+  // The two native players share an 11 x 8 atlas, with separate resting artwork.
+  const sheet = createCanvas(11 * 48, 8 * 48)
+  const context = sheet.getContext('2d')
+  for (let i = 0; i < 88; i++) {
+    const frame = mark(192, dark, i / 44, true)
+    context.drawImage(frame, i % 11 * 48, Math.floor(i / 11) * 48, 48, 48)
+  }
+  const suffix = dark ? '.png' : 'Light.png'
+  for (const root of native) {
+    await writeFile(new URL('BrandMark' + suffix, root), idle(1024, dark, true).toBuffer('image/png'))
+    await writeFile(new URL('BrandMotion' + suffix, root), sheet.toBuffer('image/png'))
+  }
+
+  const gif = new URL('../../docs/images/optimisarr-pulse-working-' + scheme + '.gif', import.meta.url)
+  const images = Array.from({ length: 96 }, (_, i) => mark(192, dark, i / 96).toBuffer('image/png'))
+  execFileSync('ffmpeg', ['-loglevel', 'error', '-y', '-framerate', '20', '-f', 'image2pipe', '-i', '-',
+    '-filter_complex', 'split[a][b];[a]palettegen[p];[b][p]paletteuse=dither=bayer', '-loop', '0', fileURLToPath(gif)],
+    { input: Buffer.concat(images) })
+}
+await writeFile(new URL('favicon.png', assets), idle(32, true, true).toBuffer('image/png'))
+await writeFile(new URL('favicon-192.png', assets), appIcon(192))
+await writeFile(new URL('apple-touch-icon.png', assets), appIcon(180))
+await writeFile(new URL('Resources/AppIcon.png', mac), appIcon(1024))
+const sizes = [16, 20, 24, 32, 40, 48, 64, 128, 256]
+const frames = sizes.map(appIcon)
+renderer.destroy()
+
+// A single ICO directory with a PNG payload for each resolution.
+const header = Buffer.alloc(6 + 16 * frames.length)
+header.writeUInt16LE(1, 2)
+header.writeUInt16LE(frames.length, 4)
+let offset = header.length
+frames.forEach((frame, index) => {
+  const at = 6 + index * 16
+  header[at] = header[at + 1] = sizes[index] === 256 ? 0 : sizes[index]
+  header.writeUInt16LE(1, at + 4)
+  header.writeUInt16LE(32, at + 6)
+  header.writeUInt32LE(frame.length, at + 8)
+  header.writeUInt32LE(offset, at + 12)
+  offset += frame.length
+})
+await writeFile(new URL('AppIcon.ico', windows), Buffer.concat([header, ...frames]))

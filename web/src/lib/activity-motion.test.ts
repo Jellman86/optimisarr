@@ -6,24 +6,22 @@ const advance = (motion: ReturnType<typeof createActivityMotion>, seconds: numbe
   for (let i = 0; i < seconds * 60; i++) motion.step(1 / 60, working)
 }
 const snapshot = (motion: ReturnType<typeof createActivityMotion>) =>
-  [motion.time, motion.activity, motion.flow, motion.drift]
+  [motion.activity, motion.flow]
 
-test('idle keeps every star at home while the sky slowly drifts', () => {
+test('idle holds the resting shape', () => {
   const motion = createActivityMotion()
   advance(motion, 12, false)
   assert.equal(motion.mode, 'rest')
   assert.equal(motion.activity, 0)
   assert.equal(motion.flow, 0)
-  assert.ok(motion.drift > .4, 'the nebula keeps a slow drift at rest')
-  assert.ok(motion.time > 11)
 })
 
-test('work streams the stars into the front corner and settles back to rest', () => {
+test('work animates Pulse and settles back to rest', () => {
   const motion = createActivityMotion()
   advance(motion, 5, true)
   assert.equal(motion.mode, 'cycle')
   assert.ok(motion.activity > .95)
-  assert.ok(motion.flow > 1, 'stars complete at least one pass while working')
+  assert.ok(motion.flow > 1, 'the wave advances while working')
   advance(motion, .1, false)
   assert.equal(motion.mode, 'settle')
   advance(motion, 6, false)
@@ -31,7 +29,7 @@ test('work streams the stars into the front corner and settles back to rest', ()
   assert.equal(motion.activity, 0, 'rest is exact, so the icon returns to its home frame')
 })
 
-test('a state notification alone never moves the stars', () => {
+test('a state notification alone never moves the wave', () => {
   const motion = createActivityMotion()
   advance(motion, 3, true)
   const before = snapshot(motion)

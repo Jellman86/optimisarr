@@ -42,7 +42,7 @@ for name in ['ffmpeg', 'ffprobe', 'optimisarr-audio-quality', 'optimisarr-image-
 for name in ['BrandMark.png', 'BrandMarkLight.png', 'BrandMotion.png', 'BrandMotionLight.png']:
     matches = list(resources.glob(f'OptimisarrSidecar_OptimisarrSidecar.bundle/**/{name}'))
     if len(matches) != 1 or not matches[0].resolve().is_relative_to(app.resolve()):
-        raise SystemExit(f'Precession artwork must be embedded in the app: {name}')
+        raise SystemExit(f'Pulse artwork must be embedded in the app: {name}')
 
 environment = os.environ.copy()
 for key in ['PACKAGE_RESOURCE_BUNDLE_PATH', 'PACKAGE_RESOURCE_BUNDLE_URL', 'OPTIMISARR_RENDER_FRAME']:

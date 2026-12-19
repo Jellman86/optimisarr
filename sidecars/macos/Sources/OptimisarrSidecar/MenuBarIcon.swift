@@ -1,7 +1,7 @@
 import AppKit
 import SidecarCore
 
-/// The same Precession artwork used by the application, Finder and the Windows tray.
+/// The same Pulse artwork used by the application, Finder and the Windows tray.
 @MainActor
 enum MenuBarIcon {
     static let artwork = loadArtwork(named: "BrandMark")
@@ -18,7 +18,7 @@ enum MenuBarIcon {
             Bundle.module.url(forResource: name, withExtension: "png")
         }
         guard let url, let image = NSImage(contentsOf: url) else {
-            preconditionFailure("Missing packaged Precession artwork: \(name)")
+            preconditionFailure("Missing packaged Pulse artwork: \(name)")
         }
         return image
     }
@@ -43,7 +43,7 @@ enum MenuBarIcon {
     static func image(for status: SidecarStatus, spin: Double = 0, reduceMotion: Bool? = nil) -> NSImage {
         let dark = NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
         if let frame = frameIndex(for: status, spin: spin,
-                                  reduceMotion: reduceMotion ?? NSWorkspace.shared.accessibilityDisplayShouldReduceMotion), frame > 0 {
+                                  reduceMotion: reduceMotion ?? NSWorkspace.shared.accessibilityDisplayShouldReduceMotion) {
             return (dark ? darkFrames : lightFrames)[frame]
         }
         let image = NSImage(size: NSSize(width: 18, height: 18))

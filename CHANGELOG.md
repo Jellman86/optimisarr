@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Choose **Pulse** or **Frame Stack** in **Settings → System → Appearance** and preview the animation beside the selector. Both include matching tab icons and reduced-motion artwork for the web app and Linux sidecar dashboard. Precession remains the default and existing choices are preserved. No migration.
+- Pulse is now the application icon across the web app, sidecars and installation artwork. Violet highlights actions such as **Save**. The colour band shows encoding progress, blue marks verification and successful results, gold indicates pauses and warnings, and raspberry flags errors. **Settings → System → Appearance → Colour-blind mode** adds striped encoding bars, heavier outlines and distinct stage markers in this browser. Older saved icon choices are accepted automatically. Already installed sidecars keep their bundled artwork until updated. No migration.
 
 - Update the bundled Windows and macOS sidecar ExifTool pin from 13.55 to 13.69 (updating its SourceForge Windows archive SHA-256, GitHub source commit SHA, macOS metadata tarball SHA-256, and installer smoke test) after SourceForge removed the archived 13.55 Windows zip. No migration.
 

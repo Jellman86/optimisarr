@@ -8,7 +8,7 @@
   import { layout } from '../stores/ui.svelte'
   import { i18n, t } from '../i18n/i18n.svelte'
   import { formatDuration } from '../format'
-  import { jobPercent } from '../job-presentation'
+  import { jobPercent, isChecking } from '../job-presentation'
   import { leadActivity, type LeadPhase } from '../lead-job'
   import Icon from './Icon.svelte'
   import Chip from './Chip.svelte'
@@ -35,6 +35,7 @@
   // back the card kept calling it an encode on that worker while this server checked the result.
   let lead = $derived(job ? leadActivity(job) : null)
   const HEADING: Record<LeadPhase, () => string> = {
+    measuring: () => i18n.m.workers.stage_measuring,
     encoding: () => i18n.m.app.now_encoding,
     sending: () => i18n.m.app.lead_sending,
     returning: () => i18n.m.app.lead_returning,
@@ -44,7 +45,11 @@
     waiting: () => i18n.m.app.lead_waiting,
     finalizing: () => i18n.m.app.lead_finalizing,
   }
-  let heading = $derived(lead ? HEADING[lead.phase]() : i18n.m.app.now_encoding)
+  let checking = $derived(job !== null && isChecking(job))
+  let fill = $derived(activity.leadPaused ? 'progress-fill-paused'
+    : checking ? 'progress-fill-verifying'
+    : lead?.phase === 'encoding' ? 'progress-fill-encoding' : '')
+  let heading = $derived(activity.leadPaused ? i18n.m.queue.now_paused : lead ? HEADING[lead.phase]() : i18n.m.app.now_encoding)
   let where = $derived(
     !lead ? ''
     : lead.place === 'worker' ? t(i18n.m.app.encoding_on, { name: lead.from ?? '?' })
@@ -68,8 +73,8 @@
     >
       <Thumbnail mediaFileId={job.mediaFileId} size="sm" />
       <span class="progress-track block h-1 w-full flex-none" role="progressbar" aria-label={`${heading}: ${title}, ${where}`} aria-valuetext={percent === null ? heading : undefined} aria-valuenow={percent ?? undefined} aria-valuemin="0" aria-valuemax="100">
-        {#if percent !== null}<span class="progress-fill block" style="width: {percent}%"></span>
-        {:else}<span class="progress-indeterminate block"></span>{/if}
+        {#if percent !== null}<span class="progress-fill block {fill}" style="width: {percent}%"></span>
+        {:else if !activity.leadPaused}<span class="progress-indeterminate block" class:progress-checking={checking}></span>{/if}
       </span>
     </a>
   {:else}
@@ -80,11 +85,11 @@
       onclick={() => layout.closeMobile()}
     >
       <span class="flex items-center gap-2">
-        <span class="h-1.5 w-1.5 flex-none animate-pulse rounded-full bg-accent shadow-[0_0_8px_var(--accent)]" aria-hidden="true"></span>
+        <span class="h-1.5 w-1.5 flex-none rounded-full {activity.leadPaused ? 'bg-warn' : 'live-marker animate-pulse bg-accent'}" aria-hidden="true"></span>
         <span class="label mb-0">{heading}</span>
-        {#if finishing}
+        {#if !activity.leadPaused && finishing}
           <span class="ml-auto text-micro tabular-nums text-ink-3">{i18n.m.app.finishing}</span>
-        {:else if eta != null}
+        {:else if !activity.leadPaused && eta != null}
           <span class="ml-auto text-micro tabular-nums text-ink-3">{t(i18n.m.app.time_left, { time: formatDuration(eta) })}</span>
         {/if}
       </span>
@@ -107,15 +112,15 @@
 
       <span class="progress-track block h-1 w-full flex-none" role="progressbar" aria-label={`${heading}: ${title}, ${where}`} aria-valuetext={percent === null ? heading : undefined} aria-valuenow={percent ?? undefined} aria-valuemin="0" aria-valuemax="100">
         {#if percent !== null}
-          <span class="progress-fill block" style="width: {percent}%"></span>
-        {:else}
-          <span class="progress-indeterminate block"></span>
+          <span class="progress-fill block {fill}" style="width: {percent}%"></span>
+        {:else if !activity.leadPaused}
+          <span class="progress-indeterminate block" class:progress-checking={checking}></span>
         {/if}
       </span>
 
       <span class="flex items-center gap-3 text-micro tabular-nums text-ink-3">
         {#if percent !== null}<span class="font-semibold text-ink">{percent}%</span>{/if}
-        {#if speed != null}<span>{speed.toFixed(1)}×</span>{/if}
+        {#if !activity.leadPaused && speed != null}<span>{speed.toFixed(1)}×</span>{/if}
         {#if queued > 0}<span class="ml-auto">{t(i18n.m.app.queued_count, { count: queued.toLocaleString() })}</span>{/if}
       </span>
     </a>

@@ -46,7 +46,6 @@ public sealed class WorkerDashboard(string name, string? serverAddress, string s
     private long _previewRevision;
     private string _state = "Starting";
     private string? _serverAddress = serverAddress;
-    private string _brandStyle = "precession";
     private UpdateNotice? _update;
     private SidecarCapabilities? _capabilities;
 
@@ -101,11 +100,10 @@ public sealed class WorkerDashboard(string name, string? serverAddress, string s
     public void Paired(string serverAddress) { lock (_gate) _serverAddress = serverAddress; }
 
     /// <summary>What the server said on its latest check-in that this page shows.</summary>
-    public void Server(string? brandStyle, SidecarUpdate? update)
+    public void ServerUpdate(SidecarUpdate? update)
     {
         lock (_gate)
         {
-            if (BrandStyles.TryParse(brandStyle, out var style)) _brandStyle = BrandStyles.WireName(style);
             _update = update is null ? null : new(update.Version, update.ReleasePage.AbsoluteUri);
         }
     }
@@ -142,7 +140,7 @@ public sealed class WorkerDashboard(string name, string? serverAddress, string s
             var state = pairing.Required ? "Unpaired" : _state == "Connected" && _jobs.Count > 0 ? "Working" : _state;
             return new(name, state, MonitorProtocol.PublicServerAddress(_serverAddress), scratchPath,
                 storage, concurrency, _capabilities, [.. _jobs.Values.Select(JobSnapshot)], [.. _recent],
-                SidecarBuild.Version, metrics?.Invoke(), _brandStyle, pairing, _update);
+                SidecarBuild.Version, metrics?.Invoke(), BrandStyles.Current, pairing, _update);
         }
     }
 

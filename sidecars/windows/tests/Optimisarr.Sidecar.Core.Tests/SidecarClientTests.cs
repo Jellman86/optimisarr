@@ -163,10 +163,10 @@ public sealed class SidecarClientTests
     }
 
     [Theory]
-    [InlineData(",\"brandStyle\":\"stellar\"", "stellar")]
+    [InlineData(",\"brandStyle\":\"stellar\"", "pulse")]
     [InlineData(",\"brandStyle\":\"pulse\"", "pulse")]
-    [InlineData(",\"brandStyle\":\"frame-stack\"", "frame-stack")]
-    [InlineData(",\"brandStyle\":\"Precession\"", "precession")]
+    [InlineData(",\"brandStyle\":\"frame-stack\"", "pulse")]
+    [InlineData(",\"brandStyle\":\"Precession\"", "pulse")]
     [InlineData(",\"brandStyle\":\"<img src=x>\"", null)]
     [InlineData("", null)]
     public async Task A_check_in_carries_the_servers_brand_only_when_it_is_one_we_know(string field, string? expected)

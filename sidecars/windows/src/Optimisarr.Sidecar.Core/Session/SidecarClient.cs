@@ -260,8 +260,8 @@ public sealed class SidecarClient(HttpClient http, DiagnosticJournal? diagnostic
                     TimeSpan.FromSeconds(Math.Max(5, payload.HeartbeatIntervalSeconds)),
                     payload.Draining,
                     SidecarUpdate.TryCreate(payload.UpdateVersion, payload.UpdateUrl),
-                    // Only names the local page already has assets for; it is used to build a path.
-                    BrandStyles.TryParse(payload.BrandStyle, out var style) ? BrandStyles.WireName(style) : null);
+                    // An older server can still send a retired icon name.
+                    BrandStyles.IsKnown(payload.BrandStyle) ? BrandStyles.Current : null);
 
             case HttpStatusCode.Unauthorized:
                 // Covers absent, malformed, unknown and revoked credentials alike. Only pairing

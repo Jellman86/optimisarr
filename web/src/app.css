@@ -86,23 +86,24 @@
   /* The check knocked out of a filled ok mark. */
   --ok-on: #ffffff;
 
-  --warn: #946b00;
+  --warn: #815d00;
   --warn-strong: #5c4200;
   --warn-soft: rgba(214, 160, 0, 0.17);
   --warn-line: rgba(196, 146, 0, 0.45);
 
-  --bad: #d0216e;
-  --bad-strong: #8e0f48;
-  --bad-soft: rgba(208, 33, 110, 0.1);
-  --bad-line: rgba(208, 33, 110, 0.32);
+  --bad: #c41663;
+  --bad-strong: #971348;
+  --bad-soft: rgba(196, 22, 99, 0.08);
+  --bad-line: rgba(196, 22, 99, 0.32);
 
-  --accent: #0062cc;
-  --accent-strong: #004593;
-  --accent-soft: rgba(0, 98, 204, 0.11);
-  --accent-line: rgba(0, 98, 204, 0.32);
+  --pulse-spectrum: linear-gradient(90deg, #7135c9, #ad259d 34%, #cc275a 64%, #c34b24 84%, #a66b00);
+  --accent: #6d32bf;
+  --accent-strong: #522494;
+  --accent-soft: rgba(113, 53, 201, 0.10);
+  --accent-line: rgba(113, 53, 201, 0.33);
   /* The fill behind white text on a primary control, and its pressed step. */
-  --accent-fill: #0066d6;
-  --accent-fill-hi: #0058b8;
+  --accent-fill: #7135c9;
+  --accent-fill-hi: #5923ab;
   --accent-on: #ffffff;
 
   /* Information is not a verdict, so it is graphite rather than a hue. */
@@ -115,7 +116,7 @@
      on the ground and on a panel alike. The tip surface is also the dark slab a busy toolbar
      sits on, so it carries its own inks: one that reads on it, and one red that still reads
      as a warning on it. */
-  --focus: #0066d6;
+  --focus: #7135c9;
   --tip: #2c2c2e;
   --tip-ink: #f5f5f7;
   --tip-bad: #ff8fae;
@@ -169,22 +170,23 @@ html.dark,
   --ok-line: rgba(78, 161, 255, 0.35);
   --ok-on: #161618;
 
-  --warn: #f5cc4f;
+  --warn: #ffc760;
   --warn-strong: #fde7a2;
-  --warn-soft: rgba(245, 204, 79, 0.14);
-  --warn-line: rgba(245, 204, 79, 0.32);
+  --warn-soft: rgba(255, 199, 96, 0.14);
+  --warn-line: rgba(255, 199, 96, 0.32);
 
-  --bad: #ff6b9a;
-  --bad-strong: #ffc6d8;
-  --bad-soft: rgba(255, 107, 154, 0.14);
-  --bad-line: rgba(255, 107, 154, 0.34);
+  --bad: #ff7192;
+  --bad-strong: #ffcad6;
+  --bad-soft: rgba(255, 113, 146, 0.11);
+  --bad-line: rgba(255, 113, 146, 0.33);
 
-  --accent: #6cb1ff;
-  --accent-strong: #bcdaff;
-  --accent-soft: rgba(78, 161, 255, 0.17);
-  --accent-line: rgba(78, 161, 255, 0.36);
-  --accent-fill: #0a6fe0;
-  --accent-fill-hi: #0860c4;
+  --pulse-spectrum: linear-gradient(90deg, #a779ff, #e16cde 34%, #ff7192 64%, #ff9162 84%, #ffcc57);
+  --accent: #c3a6ff;
+  --accent-strong: #e2d2ff;
+  --accent-soft: rgba(185, 153, 255, 0.15);
+  --accent-line: rgba(189, 158, 255, 0.34);
+  --accent-fill: #8c58e7;
+  --accent-fill-hi: #804cde;
   --accent-on: #ffffff;
 
   --info: #b4b4bb;
@@ -192,7 +194,7 @@ html.dark,
   --info-soft: rgba(142, 142, 150, 0.18);
   --info-line: rgba(142, 142, 150, 0.36);
 
-  --focus: #4ea1ff;
+  --focus: #bf9dff;
   --tip: #3a3a3e;
   --tip-ink: #f5f5f7;
   --tip-bad: #ff8fae;
@@ -675,7 +677,7 @@ p {
   .btn-primary:hover {
     background: var(--accent-fill-hi);
   }
-  /* A primary action that cannot run goes grey, as on macOS, rather than a washed-out blue
+  /* A primary action that cannot run goes grey, as on macOS, rather than a washed-out violet
      that still looks pressable. */
   .btn-primary:disabled {
     @apply opacity-100;
@@ -1294,12 +1296,22 @@ p {
   .progress-track {
     @apply relative h-1.5 flex-1 overflow-hidden rounded-full;
     background: var(--lit);
+    container-type: inline-size;
   }
   .progress-fill {
     @apply h-full rounded-full transition-[width] duration-(--motion-slow) ease-(--motion-ease-standard);
-    background: var(--accent-fill);
+    background: var(--accent);
+  }
+  /* Measure the spectrum against the whole track. A short encode starts violet. */
+  .progress-fill-encoding {
+    background-image: var(--pulse-spectrum);
+    background-size: 100cqw 100%;
+  }
+  .progress-fill-paused {
+    background: var(--warn);
   }
   /* Verifying is checking work that is already done, so it fills in the "ok" colour. */
+  .progress-indeterminate.progress-checking,
   .progress-fill-verifying {
     background: var(--ok);
   }
@@ -1308,6 +1320,44 @@ p {
     background: var(--accent);
     opacity: 0.7;
     animation: progress-sweep 1.2s ease-in-out infinite;
+  }
+
+  /* Shape and weight carry the extra information. No additional motion. */
+  .enhanced .progress-track {
+    min-height: .5rem;
+  }
+  .enhanced .progress-fill-encoding {
+    /* Violet and blue can converge for some readers. Keep the pattern and stage text. */
+    background: repeating-linear-gradient(120deg, transparent 0 5px, var(--panel) 5px 7px) var(--accent);
+  }
+  .enhanced .live-marker,
+  .enhanced .stage-live {
+    border-radius: 2px;
+    rotate: 45deg;
+    animation: none;
+  }
+  .enhanced .callout:is(.tone-bad, .tone-warn) {
+    border-inline-start: 4px solid var(--tone-ink);
+  }
+  .enhanced .switch-track {
+    outline: 1px solid var(--ink-2);
+    outline-offset: 1px;
+  }
+  .enhanced a.text-accent {
+    text-decoration: underline;
+    text-underline-offset: .2em;
+  }
+  @media (forced-colors: active) {
+    .progress-track, .switch-track {
+      outline: 1px solid CanvasText;
+    }
+    .enhanced .progress-fill, .progress-fill, .progress-indeterminate, .progress-indeterminate.progress-checking, .switch-knob, .stage-live {
+      forced-color-adjust: none;
+      background: Highlight;
+    }
+    .peer:checked ~ .switch-track {
+      background: Canvas;
+    }
   }
 
   /* The room a page takes while its code arrives: tall enough that the page landing in it does
