@@ -104,8 +104,8 @@
       <div class="text-micro font-medium text-ink-3">
         <div class="mb-1 flex items-center gap-2">
           <span class="w-7">CPU</span>
-          <LoadMeter resource="cpu" percent={localCpu ?? 0} />
-          <span class="w-8 text-right tabular-nums">{#if localCpu != null}{localCpu}%{:else}<span aria-hidden="true">—</span><span class="sr-only">{i18n.m.common.unknown}</span>{/if}</span>
+          {#if localCpu != null}<LoadMeter resource="cpu" percent={localCpu} />{/if}
+          <span class="ml-auto w-8 text-right tabular-nums">{#if localCpu != null}{localCpu}%{:else}<span aria-hidden="true">—</span><span class="sr-only">{i18n.m.common.unknown}</span>{/if}</span>
         </div>
         {#if localGpu != null}
           <div class="flex items-center gap-2">

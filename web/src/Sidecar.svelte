@@ -338,7 +338,7 @@
               <figure class="frame" class:audio-spectrum={job.kind === 'Audio'} class:frame-empty={job.previewRevision === 0 && job.kind !== 'Audio'}>
                 {#if job.previewRevision > 0}
                   <img src={`/api/sidecar/jobs/${job.jobId}/preview?v=${job.previewRevision}`} alt={job.kind === 'Audio' ? `Source audio spectrogram of ${job.title}` : `Latest frame of ${job.title}`} />
-                  <figcaption><span class="h-1.5 w-1.5 live-marker animate-pulse rounded-full bg-accent" aria-hidden="true"></span>{job.kind === 'Audio' ? 'Source spectrum' : 'Live frame'}</figcaption>
+                  <figcaption class="scheme-dark"><span class="h-1.5 w-1.5 live-marker rounded-full bg-accent" aria-hidden="true"></span>{job.kind === 'Audio' ? 'Source spectrum' : 'Live frame'}</figcaption>
                 {:else}
                   <span class="text-xs text-ink-3">{job.kind === 'Audio' ? 'Spectrum appears once encoding starts' : job.stage === 'FetchingSource' ? 'Frames appear once encoding starts' : 'Waiting for a frame'}</span>
                 {/if}
@@ -379,7 +379,7 @@
         <section class="card p-5" aria-labelledby="storage-title">
           <p class="label">Working storage</p>
           <h2 id="storage-title" class="text-base font-semibold text-ink">{status.storage.kind === 'RAM' ? 'In memory' : 'On disk'}</h2>
-          <p class="mt-3 text-2xl font-semibold tabular-nums tracking-tight text-accent" data-storage-free>{formatSize(status.storage.freeBytes)} <span class="text-sm font-normal text-ink-3">free</span></p>
+          <p class="mt-3 text-2xl font-semibold tabular-nums tracking-tight text-ink" data-storage-free>{formatSize(status.storage.freeBytes)} <span class="text-sm font-normal text-ink-3">free</span></p>
           <div class="progress-track mt-3" role="meter" aria-label="Working storage used" aria-valuemin="0" aria-valuemax="100" aria-valuenow={storagePercent}><div class="progress-fill" style:width={`${storagePercent}%`}></div></div>
           <p class="mt-2 text-xs tabular-nums text-ink-3" data-storage-used>{formatSize(usedStorage)} used of {formatSize(status.storage.totalBytes)} · <span class="break-all font-mono">{status.scratchPath}</span></p>
           <p class="mt-3 text-xs leading-relaxed text-ink-3">{status.storage.kind === 'RAM' ? 'Source copies and candidates live in RAM while a job runs, and vanish with it.' : 'Source copies and candidates are written here while a job runs, then removed.'}</p>
@@ -445,7 +445,7 @@
   .spectrum-caption { grid-column: 2 / -1; }
   .audio-spectrum { aspect-ratio: 10 / 3; }
   .frame img { width: 100%; height: 100%; object-fit: contain; background: #000; }
-  .frame figcaption { position: absolute; left: .5rem; top: .5rem; display: flex; align-items: center; gap: .35rem; padding: .15rem .45rem; border-radius: 999px; background: rgba(0, 0, 0, .6); color: #fff; font: 600 .625rem/1 var(--font-sans); letter-spacing: .08em; text-transform: uppercase; }
+  .frame figcaption { position: absolute; left: .5rem; top: .5rem; display: flex; align-items: center; gap: .35rem; padding: .15rem .45rem; border-radius: 999px; background: rgba(0, 0, 0, .72); color: #fff; font: 600 .625rem/1 var(--font-sans); letter-spacing: .08em; text-transform: uppercase; }
   .flow { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: .5rem; padding: 1rem; }
   .flow li { display: flex; flex-direction: column; gap: .45rem; padding: .7rem .75rem; border-radius: .6rem; font-size: .75rem; line-height: 1.35; color: var(--ink-3); background: var(--sunken); box-shadow: var(--inset-1); }
   .flow li strong { display: block; font-size: .8125rem; color: var(--ink-2); }

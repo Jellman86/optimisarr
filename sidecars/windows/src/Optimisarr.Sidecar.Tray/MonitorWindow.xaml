@@ -115,7 +115,7 @@
     <Grid><Grid.ColumnDefinitions><ColumnDefinition Width="42"/><ColumnDefinition/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
      <Image x:Name="BrandImage" Source="Resources/BrandMark.png" Width="30" Height="30" HorizontalAlignment="Left" RenderOptions.BitmapScalingMode="HighQuality"/>
      <StackPanel Grid.Column="1" VerticalAlignment="Center"><TextBlock Text="Optimisarr" FontSize="17" FontWeight="SemiBold"/><TextBlock Text="{Binding Machine}" Style="{StaticResource Caption}" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap"/></StackPanel>
-     <Border Grid.Column="2" Style="{StaticResource StatusChip}" Margin="8,0" ToolTip="{Binding ConnectionHint}" AutomationProperties.Name="{Binding State}"><StackPanel Orientation="Horizontal"><Ellipse Style="{StaticResource StatusDot}"/><TextBlock Text="{Binding State}" FontSize="11" FontWeight="SemiBold" TextWrapping="NoWrap"/></StackPanel></Border>
+     <Border Grid.Column="2" Style="{StaticResource StatusChip}" Margin="8,0" ToolTip="{Binding ConnectionHint}" AutomationProperties.Name="{Binding State}"><StackPanel Orientation="Horizontal"><Ellipse Style="{StaticResource StatusDot}"/><TextBlock Text="{Binding State}" AutomationProperties.HelpText="{Binding ConnectionHint}" FontSize="11" FontWeight="SemiBold" TextWrapping="NoWrap"/></StackPanel></Border>
      <Button Grid.Column="3" Style="{StaticResource Subtle}" Padding="8" ToolTip="Preferences" AutomationProperties.Name="Preferences" Click="Preferences_Click">
      <TextBlock Text="&#xE713;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="14"/>
     </Button>

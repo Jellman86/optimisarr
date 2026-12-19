@@ -349,7 +349,7 @@
             <!-- How busy the machine says it is. Only shown when it has actually said: a worker
                  that reports nothing shows nothing, rather than a 0% that would read as an idle
                  Mac and invite someone to send it more work. -->
-            {#if worker.cpuBusyFraction != null || worker.gpuBusyFraction != null}
+            {#if worker.online && (worker.cpuBusyFraction != null || worker.gpuBusyFraction != null)}
               <div class="flex flex-wrap items-center gap-3 text-xs text-ink-2" data-testid="worker-load">
                 {#if worker.cpuBusyFraction != null}
                   <span class="flex items-center gap-1.5">

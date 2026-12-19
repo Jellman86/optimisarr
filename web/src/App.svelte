@@ -10,6 +10,7 @@
   import BrandMark from './lib/components/BrandMark.svelte'
   import Icon from './lib/components/Icon.svelte'
   import DiagnosticCaptureBanner from './lib/components/DiagnosticCaptureBanner.svelte'
+  import PagePending from './lib/components/PagePending.svelte'
   import StatusStrip from './lib/components/StatusStrip.svelte'
   import ShortcutsDialog from './lib/components/ShortcutsDialog.svelte'
   import QuickJumpDialog from './lib/components/QuickJumpDialog.svelte'
@@ -403,9 +404,7 @@
               <button type="button" class="btn btn-primary" onclick={() => location.reload()}>{i18n.m.common.reload_page}</button>
             </div>
           {:else}
-            <div class="page-pending" role="status">
-              <span class="page-pending-label text-body text-ink-3">{i18n.m.common.loading_short}</span>
-            </div>
+            <PagePending />
           {/if}
         {/key}
       </div>

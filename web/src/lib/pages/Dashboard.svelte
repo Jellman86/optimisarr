@@ -16,6 +16,7 @@
   import { activity } from '../stores/activity.svelte'
   import Banner from '../components/Banner.svelte'
   import PageHeader from '../components/PageHeader.svelte'
+  import PagePending from '../components/PagePending.svelte'
   import FleetPanel from '../components/FleetPanel.svelte'
   import InFlightPanel from '../components/InFlightPanel.svelte'
   import NeedsYouPanel from '../components/NeedsYouPanel.svelte'
@@ -34,6 +35,9 @@
   let results = $state<OptimisationResult[] | null>(null)
   let dailySavings = $state<DailySaving[] | null>(null)
   let error = $state<string | null>(null)
+  // The panels are drawn together once there is something to put in them. Drawn empty first, each
+  // answer would resize or reorder them under the reader, and health would read as a fault.
+  let ready = $state(false)
   let loadRequest = 0
   let refreshing = false
   let refreshPending = false
@@ -68,6 +72,9 @@
 
   async function load() {
     const request = ++loadRequest
+    // Asked for alongside the figures below, so the page waits for the slowest answer and not for
+    // each in turn.
+    const details = loadDetails(request)
     try {
       // These five answer the page. A failure in any of them is a real error worth a banner,
       // because the status bar would otherwise sit there stating a stale state confidently.
@@ -86,22 +93,29 @@
       jobs = jobsResult
       error = null
 
-      // These only enrich: a missing failure breakdown costs a subtitle, an unreachable worker
-      // list costs the sidecar rows, and the history panels keep their last answer. None is
-      // worth losing the page over.
-      const [failuresResult, resultsResult, dailyResult] = await Promise.allSettled([
-        api.jobFailures(),
-        api.results(12),
-        api.dailySavings(30),
-      ])
-      if (request !== loadRequest) return
-      failures = failuresResult.status === 'fulfilled' ? failuresResult.value : []
-      if (resultsResult.status === 'fulfilled') results = resultsResult.value
-      if (dailyResult.status === 'fulfilled') dailySavings = dailyResult.value
-      await loadFleet(request)
+      // The history is worth a moment's wait on the first visit, never a blank page.
+      if (!ready) await Promise.race([details, new Promise(resolve => setTimeout(resolve, 1000))])
     } catch (err) {
       if (request === loadRequest) error = err instanceof Error ? err.message : i18n.m.dashboard.error_load
     }
+    if (request === loadRequest) ready = true
+    await details
+  }
+
+  // These only enrich: a missing failure breakdown costs a subtitle, an unreachable worker
+  // list costs the sidecar rows, and the history panels keep their last answer. None is
+  // worth losing the page over.
+  async function loadDetails(request: number) {
+    const [failuresResult, resultsResult, dailyResult] = await Promise.allSettled([
+      api.jobFailures(),
+      api.results(12),
+      api.dailySavings(30),
+      loadFleet(request),
+    ])
+    if (request !== loadRequest) return
+    failures = failuresResult.status === 'fulfilled' ? failuresResult.value : []
+    if (resultsResult.status === 'fulfilled') results = resultsResult.value
+    if (dailyResult.status === 'fulfilled') dailySavings = dailyResult.value
   }
 
   // Saved choices and explicit deployment overrides can disable workers. Ask settings before
@@ -175,6 +189,9 @@
   <div class="area-needs"><NeedsYouPanel {stats} {failures} /></div>
 {/snippet}
 
+{#if !ready}
+  <PagePending />
+{:else}
 <div class="@container">
   <div class="dashboard-grid grid grid-cols-1 gap-4 *:min-w-0" class:needs-first={needsAttention}>
     {#if needsAttention}{@render needsYou()}{/if}
@@ -188,6 +205,7 @@
     <div class="area-recent"><RecentResultsPanel {results} /></div>
   </div>
 </div>
+{/if}
 
 <style>
   /* A phone stacks the panels in markup order; each wider layout reads row by row in that order. */

@@ -1,37 +1,7 @@
 import { expect, test, type Page, type TestInfo } from '@playwright/test'
 import { writeFile } from 'node:fs/promises'
-import { mockApp } from './helpers/audit-app'
+import { mockApp, routes } from './helpers/audit-app'
 import { measure, type Layout } from './helpers/layout-measure'
-
-// A route inventory, rather than a handful of screenshots. These fixtures are fabricated;
-// the audit never needs a running Optimisarr server or a user's library.
-const routes = [
-  ['dashboard', '/'],
-  ['libraries', '/libraries'],
-  ['library overview', '/libraries/1/configure'],
-  ['library files', '/libraries/1/configure/files'],
-  ['library video', '/libraries/1/configure/video'],
-  ['library audio', '/libraries/1/configure/audio'],
-  ['library checks', '/libraries/1/configure/checks'],
-  ['library schedule', '/libraries/1/configure/schedule'],
-  ['photo images', '/libraries/4/configure/images'],
-  ['photo checks', '/libraries/4/configure/checks'],
-  ['inventory', '/inventory'],
-  ['optimise file', '/inventory/optimise/1'],
-  ['queue', '/queue'],
-  ['quarantine', '/quarantine'],
-  ['quarantine review', '/quarantine/1'],
-  ['schedule', '/schedule'],
-  ['settings overview', '/settings'],
-  ['settings encoding', '/settings/encoding'],
-  ['settings files', '/settings/files'],
-  ['settings media servers', '/settings/media-servers'],
-  ['settings download managers', '/settings/download-managers'],
-  ['settings notifications', '/settings/notifications'],
-  ['settings workers', '/settings/workers'],
-  ['settings system', '/settings/system'],
-  ['personal quality check', '/libraries/1/quality-check'],
-] as const
 
 const viewports = [
   { name: 'colour-blind desktop light', width: 1440, height: 900, theme: 'light', enhanced: true },
@@ -88,7 +58,7 @@ for (const viewport of [
       }
     }
 
-    for (const [name, route] of [...routes.filter(([, route]) => route.startsWith('/libraries') && !route.endsWith('/quality-check')), ['new library', '/libraries/new']]) {
+    for (const [name, route] of routes.filter(([, route]) => route.startsWith('/libraries') && !/(quality-check|duplicates)$/.test(route))) {
       await page.goto(`/#${route}`)
       await expect(page.locator('main h1')).toBeVisible()
       if (route !== '/libraries') await expect(page.locator('[data-library-workflow]')).toBeVisible()
@@ -277,6 +247,8 @@ test('colour-blind mode marks the current page, filters and choices without rely
   await expect(current).toHaveCSS('text-decoration-line', 'underline')
   const filter = page.locator('.filter-pill-on').first()
   await expect(filter).toHaveCSS('text-decoration-line', 'underline')
+  await page.goto('/#/schedule')
+  await expect(page.locator('.schedule-configure').first()).toHaveCSS('text-decoration-line', 'underline')
   await page.goto('/#/libraries/1/configure')
   await expect(page.locator('.segment-on, .segment[aria-selected=true], .segment[aria-pressed=true]').first()).toHaveCSS('text-decoration-line', 'underline')
 })

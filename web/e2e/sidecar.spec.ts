@@ -151,6 +151,8 @@ test('audio work shows a source spectrogram with an honest verification label', 
   const card = page.getByRole('article', { name: 'Audio fixture' })
   await expect(card.getByRole('img', { name: 'Source audio spectrogram of Audio fixture' })).toBeVisible()
   await expect(card.getByText('Source spectrum', { exact: true })).toBeVisible()
+  await expect(card.locator('figcaption .live-marker')).toHaveCSS('background-color', 'rgb(195, 166, 255)')
+  await expect(card.locator('figcaption .live-marker')).toHaveCSS('animation-name', 'none')
   await expect(card.getByText(/verification runs separately/)).toBeVisible()
   await page.setViewportSize({ width: 375, height: 812 })
   await noHorizontalScroll(page)

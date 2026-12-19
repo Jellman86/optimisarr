@@ -25,6 +25,16 @@ public sealed class TrayMarkupTests
     }
 
     [Fact]
+    public void State_text_exposes_the_connection_hint_to_screen_readers()
+    {
+        XNamespace wpf = "http://schemas.microsoft.com/winfx/2006/xaml/presentation";
+        var state = Assert.Single(MonitorMarkup().Descendants(wpf + "TextBlock"),
+            text => text.Attribute("Text")?.Value == "{Binding State}");
+
+        Assert.Equal("{Binding ConnectionHint}", state.Attribute("AutomationProperties.HelpText")?.Value);
+    }
+
+    [Fact]
     public void Every_status_colour_the_panel_names_is_supplied_by_the_theme()
     {
         // WPF silently ignores a missing dynamic resource, so a typo would only show as a lost colour.

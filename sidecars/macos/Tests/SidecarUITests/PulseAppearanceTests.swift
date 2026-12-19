@@ -72,7 +72,8 @@ struct PulseAppearanceTests {
     }
 
     @Test func loadMeterStaysInsideItsTrack() {
-        #expect(LoadMeter.fill(nil) == 0)
+        #expect(LoadMeter(resource: .cpu, load: nil) == nil)
+        #expect(LoadMeter(resource: .gpu, load: 0) != nil)
         #expect(LoadMeter.fill(-0.2) == 0)
         #expect(LoadMeter.fill(0.31) == 0.31)
         #expect(LoadMeter.fill(1.7) == 1)

@@ -101,7 +101,14 @@ struct LoadMeter: View {
     enum Resource { case cpu, gpu }
 
     let resource: Resource
-    let load: Double?
+    let load: Double
+
+    init?(resource: Resource, load: Double?) {
+        guard let load else { return nil }
+        self.resource = resource
+        self.load = load
+    }
+
     @Environment(\.accessibilityDifferentiateWithoutColor) private var differentiate
 
     var body: some View {
@@ -114,7 +121,7 @@ struct LoadMeter: View {
         .accessibilityHidden(true)
     }
 
-    static func fill(_ load: Double?) -> Double { min(max(load ?? 0, 0), 1) }
+    static func fill(_ load: Double) -> Double { min(max(load, 0), 1) }
 }
 
 /// The recessed capsule both bars sit in, edged when the Mac asks for more contrast.

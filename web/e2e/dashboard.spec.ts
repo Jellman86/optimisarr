@@ -338,6 +338,7 @@ test('the fleet lists this server alone when remote workers are switched off', a
 
   await expect(page.getByText('This server').first()).toBeVisible()
   await expect(page.getByText('No workers paired.')).toBeHidden()
+  await expect(page.getByRole('region', { name: 'Fleet' }).locator('.load-meter')).toHaveCount(0)
 })
 
 test('a paired worker appears beside this server, and its last objection is shown', async ({ page }) => {
@@ -505,6 +506,10 @@ test('encoding uses the track spectrum or static stripes, and keeps its percenta
   await page.evaluate(() => localStorage.setItem('optimisarr.contrast', 'on'))
   await page.reload()
   await expect(fill).toHaveCSS('background-image', /^repeating-linear-gradient/)
+  const live = page.locator('.live-marker').first()
+  await expect(live).toHaveCSS('border-radius', '2px')
+  await expect(live).toHaveCSS('rotate', '45deg')
+  await expect(live).toHaveCSS('animation-name', 'none')
   await page.emulateMedia({ forcedColors: 'active' })
   await expect(fill).toHaveCSS('background-image', 'none')
   await expect(fill.locator('..')).toHaveAttribute('aria-valuenow', '68')
@@ -523,6 +528,8 @@ test('remote work animates Pulse and reduced motion holds an active still', asyn
   const before = await mark.evaluate((el: HTMLCanvasElement) => el.toDataURL())
   await expect.poll(() => mark.evaluate((el: HTMLCanvasElement) => el.toDataURL())).not.toBe(before)
   await page.emulateMedia({ reducedMotion: 'reduce' })
+  // The animation stops at once, but the still replaces its last frame only once it has loaded.
+  await expect(mark).toHaveAttribute('data-brand-mode', 'rest')
   await expect(mark).toHaveAttribute('data-light-motion', 'still')
   const held = await mark.evaluate((el: HTMLCanvasElement) => el.toDataURL())
   await page.waitForTimeout(400)
@@ -831,6 +838,17 @@ test('an idle in-flight panel shows the last finished title instead of an empty 
   await expect(last.locator('.poster-glow')).toHaveCount(0)
 })
 
+async function systemHighlight(page: Page) {
+  return page.evaluate(() => {
+    const sample = document.createElement('span')
+    sample.style.cssText = 'forced-color-adjust: none; background: Highlight'
+    document.body.append(sample)
+    const colour = getComputedStyle(sample).backgroundColor
+    sample.remove()
+    return colour
+  })
+}
+
 test('the idle in-flight panel reads a grown file the same way the results table does', async ({ page }) => {
   await mockDashboard(page, {
     results: [{
@@ -845,7 +863,10 @@ test('the idle in-flight panel reads a grown file the same way the results table
   const last = page.getByRole('region', { name: 'Last finished' })
   await expect(last).toContainText('954 MB → 1.1 GB +20%')
   await expect(last.locator('.size-meter-saved')).toHaveCount(0)
-  await expect(last.locator('.size-meter .bg-warn')).toBeVisible()
+  const growth = last.locator('.size-meter .bg-warn')
+  await expect(growth).toBeVisible()
+  await page.emulateMedia({ forcedColors: 'active' })
+  await expect(growth).toHaveCSS('background-color', await systemHighlight(page))
   await expect(page.getByRole('region', { name: 'Recent results' }).getByText('+20%')).toBeVisible()
 })
 
@@ -1437,5 +1458,9 @@ test.describe('phone dashboard interactions', () => {
     await expect(offline.locator('.fleet-online, .load-meter')).toHaveCount(0)
     await expect(fleet.locator('.fleet-online').first()).toHaveCSS('background-color',
       await page.locator('.load-meter .bg-accent').first().evaluate(node => getComputedStyle(node).backgroundColor))
+    await page.emulateMedia({ forcedColors: 'active' })
+    const highlight = await systemHighlight(page)
+    await expect(fleet.locator('.load-meter .bg-accent').first()).toHaveCSS('background-color', highlight)
+    await expect(fleet.locator('.load-gpu').first()).toHaveCSS('background-color', highlight)
   })
 })

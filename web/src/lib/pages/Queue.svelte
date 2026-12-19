@@ -25,6 +25,7 @@
   import SizeChange from '../components/SizeChange.svelte'
   import Banner from '../components/Banner.svelte'
   import PageHeader from '../components/PageHeader.svelte'
+  import TableSkeleton from '../components/TableSkeleton.svelte'
   import UsageGraph from '../components/UsageGraph.svelte'
   import VerificationChecks from '../components/VerificationChecks.svelte'
   import JobResult from '../components/JobResult.svelte'
@@ -748,6 +749,7 @@
         return 'tone-ok'
       case 'Failed':
         return 'tone-bad'
+      case 'Queued':
       case 'Cancelled':
         return 'bg-raised text-ink-3'
       default:
@@ -900,6 +902,9 @@
   {/if}
   {#if activeTab === 'failures'}
     <FailuresPanel />
+  {:else if loading}
+    <!-- Alerts and working jobs sit above the list, so drawing the list first would push it down. -->
+    <TableSkeleton density="compact" />
   {:else}
     {#if counts.review > 0}
       <button class="queue-review-alert card tone-warn focus-ring" onclick={showSizeReviews} aria-controls="queue-list">
@@ -969,7 +974,7 @@
     {/if}
 
 
-    {#if !loading && leadJob}
+    {#if leadJob}
       <section class="grid gap-2" aria-label={i18n.m.queue.working_now}>
         <div class="flex items-baseline gap-2 text-caption"><h2 class="font-semibold text-ink-2">{i18n.m.queue.working_now}</h2><span class="text-ink-3">{processingJobs.length}</span></div>
         <WorkingJob job={leadJob} queue={queueStatus} telemetry={live[leadJob.id]} selected={selectedJobId === leadJob.id} onopen={(event) => selectRow(leadJob!.id, event)} />
@@ -977,7 +982,7 @@
           <WorkingJob {job} queue={queueStatus} telemetry={live[job.id]} compact selected={selectedJobId === job.id} onopen={(event) => selectRow(job.id, event)} />
         {/each}
       </section>
-    {:else if !loading && jobs.length > 0}
+    {:else if jobs.length > 0}
       <p class="queue-idle"><Icon name="pause" />{i18n.m.queue.nothing_processing}{#if queuedCount > 0}{plural(queuedCount, i18n.m.queue.queued_waiting_one, i18n.m.queue.queued_waiting_other, queuedCount.toLocaleString())}{/if}</p>
     {/if}
 
@@ -1345,7 +1350,7 @@
           ondismiss={() => (batchOutcome = null)}
         />
       {/if}
-      <DataTable data-keyboard-list density="compact" rowCount={pagedJobs.length} {loading} error={loadError} labelledby="queue-list-title" footer={visibleJobs.length > 0 ? queuePagination : undefined}>
+      <DataTable data-keyboard-list density="compact" rowCount={pagedJobs.length} error={loadError} labelledby="queue-list-title" footer={visibleJobs.length > 0 ? queuePagination : undefined}>
         {#snippet head()}
           <tr><th scope="col" class="selection-column"><SelectionCheckbox checked={selection.isEverySelected(filteredJobIds)} indeterminate={selection.isSomeSelected(filteredJobIds) && !selection.isEverySelected(filteredJobIds)} label={i18n.m.queue.batch_select_all} onchange={toggleSelectAllJobs} /></th><th scope="col" class="data-table-primary">{i18n.m.queue.col_file}</th><th scope="col" class="w-[37%] sm:w-1/4">{i18n.m.queue.col_status}</th><th scope="col" class="verification-column hidden w-[17%] sm:table-cell">{i18n.m.queue.col_verification}</th><th scope="col" class="action-column hidden w-[15%] sm:table-cell"><span class="sr-only">{i18n.m.queue.view_job}</span></th></tr>
         {/snippet}

@@ -910,6 +910,10 @@ p {
     @apply flex flex-wrap items-center gap-x-6 gap-y-1;
     padding: 0.55rem 1rem;
   }
+  /* The pause button arrives with the first answer: its height is held so the page below stays put. */
+  .status-strip-collapsible {
+    min-height: calc(var(--control-sm) + 1.1rem);
+  }
   .status-strip:has(.status-strip-action) {
     padding-right: 0.6rem;
   }
@@ -1375,12 +1379,6 @@ p {
     /* Violet and blue can converge for some readers. Keep the pattern and stage text. */
     background: repeating-linear-gradient(120deg, transparent 0 5px, var(--panel) 5px 7px) var(--accent);
   }
-  .enhanced .live-marker,
-  .enhanced .stage-live {
-    border-radius: 2px;
-    rotate: 45deg;
-    animation: none;
-  }
   .enhanced .callout:is(.tone-bad, .tone-warn) {
     border-inline-start: 4px solid var(--tone-ink);
   }
@@ -1410,32 +1408,6 @@ p {
     text-decoration: underline;
     text-underline-offset: .2em;
   }
-  @media (forced-colors: active) {
-    :is(.choice-selected, .nav-button-active, .filter-pill-on, .segment-on, .data-table tr.selected-row) {
-      outline: 2px solid Highlight;
-      outline-offset: -3px;
-    }
-    .fleet-dot {
-      outline: 1px solid CanvasText;
-    }
-    .fleet-online {
-      forced-color-adjust: none;
-      background: CanvasText;
-      box-shadow: none;
-    }
-    .load-meter, .size-meter, .progress-track, .switch-track {
-      outline: 1px solid CanvasText;
-    }
-    .load-meter > span, .enhanced .load-gpu, .size-meter > .flex-1, .enhanced .size-meter-saved,
-    .enhanced .progress-fill, .progress-fill, .progress-indeterminate, .progress-indeterminate.progress-checking, .switch-knob, .stage-live {
-      forced-color-adjust: none;
-      background: Highlight;
-    }
-    .peer:checked ~ .switch-track {
-      background: Canvas;
-    }
-  }
-
   /* The room a page takes while its code arrives: tall enough that the page landing in it does
      not drag the scroll position or the strip above it about, and silent until the wait is long
      enough to notice, so a quick navigation never flashes a word. */
@@ -1461,6 +1433,40 @@ p {
     .btn-sm.btn-icon {
       min-width: var(--control-lg);
     }
+  }
+}
+
+/* Accessibility overrides must outrank utility classes for shape, motion and colour. */
+.enhanced .live-marker,
+.enhanced .stage-live {
+  border-radius: 2px;
+  rotate: 45deg;
+  animation: none;
+}
+
+@media (forced-colors: active) {
+  :is(.choice-selected, .nav-button-active, .filter-pill-on, .segment-on, .data-table tr.selected-row) {
+    outline: 2px solid Highlight;
+    outline-offset: -3px;
+  }
+  .fleet-dot {
+    outline: 1px solid CanvasText;
+  }
+  .fleet-online {
+    forced-color-adjust: none;
+    background: CanvasText;
+    box-shadow: none;
+  }
+  .load-meter, .size-meter, .progress-track, .switch-track {
+    outline: 1px solid CanvasText;
+  }
+  .load-meter > span, .enhanced .load-gpu, .size-meter > .flex-1, .enhanced .size-meter-saved,
+  .enhanced .progress-fill, .progress-fill, .progress-indeterminate, .progress-indeterminate.progress-checking, .switch-knob, .live-marker, .stage-live {
+    forced-color-adjust: none;
+    background: Highlight;
+  }
+  .peer:checked ~ .switch-track {
+    background: Canvas;
   }
 }
 

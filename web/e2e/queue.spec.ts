@@ -320,6 +320,7 @@ test('a remote job says where it is, and a job kept for a worker says it is wait
   const rows = page.locator('tbody tr')
   await expect(rows.filter({ hasText: 'Chicago Fire' })).toHaveCount(0)
   await expect(rows.filter({ hasText: 'Severance' })).toContainText('waiting for a worker')
+  await expect(rows.filter({ hasText: 'Severance' }).locator('.badge').filter({ hasText: 'Queued' })).not.toHaveClass(/tone-warn/)
 })
 
 test('a job a worker failed on QSV says so, shows what FFmpeg said and is retried without QSV', async ({ page }) => {
