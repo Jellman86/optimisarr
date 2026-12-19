@@ -337,7 +337,7 @@ public sealed class DedupeDisposableCleanupTests(AdminTokenAuthEndpointTests.Tok
         Assert.Equal(action == "cancel" ? JobStatus.Cancelled : JobStatus.Failed, jobAfter.Status);
         Assert.Equal(reserved ? output : null, jobAfter.WorkOutputPath);
         Assert.Equal("retained report", jobAfter.VerificationReportJson);
-        Assert.Equal(action == "cancel" ? "retained log" : "actual encoder log", jobAfter.ProcessLog);
+        Assert.Equal("retained log", jobAfter.ProcessLog);
         Assert.Equal(action == "cancel" ? "diagnostic evidence" : "actual encoder failure", jobAfter.ErrorMessage);
         Assert.NotNull(jobAfter.FinishedAt);
         Assert.Equal(action == "cancel" ? 0 : 1,

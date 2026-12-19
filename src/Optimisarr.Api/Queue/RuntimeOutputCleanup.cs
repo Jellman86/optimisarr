@@ -29,7 +29,8 @@ internal static class RuntimeOutputCleanup
             // A reservation or sharing conflict is not a media failure. Preserve the measured
             // verdict/log and retry budget, and do not run failure tracking or auto-exclusion.
             job.Status = JobStatus.Failed;
-            if (rejectedProcessLog is not null) job.ProcessLog = rejectedProcessLog;
+            // New jobs record process output in their job log file rather than the legacy ProcessLog column.
+            _ = rejectedProcessLog;
             if (rejectedError is not null) job.ErrorMessage = rejectedError;
             var reason = "Automatic retry deferred: the previous output is reserved, shared, or unavailable. "
                 + "Files and diagnostics were retained; resolve the conflict and retry the job.";

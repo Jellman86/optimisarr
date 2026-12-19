@@ -8,7 +8,6 @@ using Optimisarr.Api.Logging;
 using Optimisarr.Api.Library;
 using Optimisarr.Api.Deduplication;
 using Optimisarr.Api.Diagnostics;
-using Optimisarr.Core.Diagnostics;
 using Optimisarr.Api.Realtime;
 using Optimisarr.Api.Replacement;
 using Optimisarr.Api.Workers;
@@ -53,7 +52,6 @@ public sealed partial class QueueDispatcher(
 {
     private readonly LocalCapacityBackoff _nativeCapacityHolds = new(TimeProvider.System);
     internal bool IsLocallyHeldForCapacity(int jobId, int attempt) => _nativeCapacityHolds.IsHeld(jobId, attempt);
-    private readonly DiagnosticSchedulingCapture _diagnosticScheduling = new();
     private static readonly TimeSpan PollInterval = TimeSpan.FromSeconds(3);
     private const int MaxAttempts = 3;
 
@@ -441,8 +439,6 @@ public sealed partial class QueueDispatcher(
         var policy = EvaluateDispatchPolicy(settings, activity, hasActivityBypass);
         if (!policy.CanStart)
         {
-            await CaptureSchedulingAsync(DiagnosticSchedulingSnapshot.Create(false, pauseManager.IsPaused,
-                activity.Active && !hasActivityBypass, queued.Count, null, null, null, remoteWorkersOn, aWorkerCouldTakeWork), stoppingToken);
             logger.LogDebug("Queue dispatch paused: {Reason}", policy.BlockedReason);
             return;
         }
@@ -503,9 +499,6 @@ public sealed partial class QueueDispatcher(
         var toStart = JobScheduler.SelectJobsByWorkload(runnable, running, limits,
             mediaServicesActive: activity.Active, lastStartedLibraryId: _lastStartedLibraryId,
             lastStartedVideoClass: _lastStartedVideoClass);
-
-        await CaptureSchedulingAsync(DiagnosticSchedulingSnapshot.Create(true, false, false, queued.Count,
-            withinWindow.Count, runnable.Count, toStart.Count, remoteWorkersOn, aWorkerCouldTakeWork), stoppingToken);
 
         // Say why nothing started, when something plainly could have.
         //
@@ -591,7 +584,7 @@ public sealed partial class QueueDispatcher(
         {
             await using var scope = scopeFactory.CreateAsyncScope();
             var db = scope.ServiceProvider.GetRequiredService<OptimisarrDbContext>();
-            await using var write = await db.BeginDiagnosticWriteAsync(cancellationToken);
+            await using var write = await db.BeginWriteAsync(cancellationToken);
             var job = await db.Jobs.FirstOrDefaultAsync(j => j.Id == jobId, cancellationToken);
             if (job is null || job.Status != JobStatus.Queued)
             {
@@ -665,7 +658,7 @@ public sealed partial class QueueDispatcher(
         {
             await using var scope = scopeFactory.CreateAsyncScope();
             var db = scope.ServiceProvider.GetRequiredService<OptimisarrDbContext>();
-            await using var write = await db.BeginDiagnosticWriteAsync(cancellationToken);
+            await using var write = await db.BeginWriteAsync(cancellationToken);
             var job = await db.Jobs.FirstOrDefaultAsync(j => j.Id == jobId, cancellationToken);
             if (job is null || job.Status != JobStatus.AwaitingVerification)
             {
@@ -1869,7 +1862,7 @@ public sealed partial class QueueDispatcher(
     {
         await using var scope = scopeFactory.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<OptimisarrDbContext>();
-        await using (var write = await db.BeginDiagnosticWriteAsync(cancellationToken))
+        await using (var write = await db.BeginWriteAsync(cancellationToken))
         {
             var job = await db.Jobs.FirstOrDefaultAsync(job => job.Id == jobId && job.Status == JobStatus.Queued, cancellationToken);
             if (job is null) return;
@@ -3783,7 +3776,7 @@ public sealed partial class QueueDispatcher(
         {
             await using var scope = scopeFactory.CreateAsyncScope();
             var db = scope.ServiceProvider.GetRequiredService<OptimisarrDbContext>();
-            await using var write = await db.BeginDiagnosticWriteAsync();
+            await using var write = await db.BeginWriteAsync();
             var job = await db.Jobs.FirstOrDefaultAsync(j => j.Id == jobId, CancellationToken.None);
             if (job is null || executionAttempt is { } expected && (job.ExecutionAttempt != expected
                     || job.Status is not (JobStatus.Probing or JobStatus.Transcoding or JobStatus.Verifying or JobStatus.Cancelled))
@@ -3805,10 +3798,9 @@ public sealed partial class QueueDispatcher(
             {
                 job.ErrorMessage = error;
             }
-            if (processLog is not null)
-            {
-                job.ProcessLog = processLog;
-            }
+            // New jobs write their full record to the job log file; keep the legacy ProcessLog
+            // column untouched so older jobs remain readable without growing the database.
+            _ = processLog;
             // Classify and store the reason once, the moment it fails, so the diagnostics summary can
             // group in the database and the class is stable even if the message is later edited.
             if (status == JobStatus.Failed)
@@ -4399,7 +4391,7 @@ public sealed partial class QueueDispatcher(
         {
             await using var scope = scopeFactory.CreateAsyncScope();
             var db = scope.ServiceProvider.GetRequiredService<OptimisarrDbContext>();
-            await using var write = await db.BeginDiagnosticWriteAsync(token);
+            await using var write = await db.BeginWriteAsync(token);
             result = await RuntimeOutputCleanup.TryRetryAsync(db, claims, jobId, executionAttempt,
                 outputPath, _workRoot, IsWorkDirectoryReserved, prepareRetry, token, rejectedProcessLog, rejectedError,
                 _running.ContainsKey);
@@ -4696,12 +4688,6 @@ public sealed partial class QueueDispatcher(
         await using var scope = scopeFactory.CreateAsyncScope();
         var settings = scope.ServiceProvider.GetRequiredService<SettingsStore>();
         return await settings.GetQueueSettingsAsync(cancellationToken);
-    }
-
-    private async Task CaptureSchedulingAsync(DiagnosticSchedulingSnapshot snapshot, CancellationToken token)
-    {
-        await using var scope = scopeFactory.CreateAsyncScope();
-        await _diagnosticScheduling.RecordAsync(scope.ServiceProvider.GetRequiredService<OptimisarrDbContext>(), snapshot, DateTimeOffset.UtcNow, token);
     }
 
     private DispatchDecision EvaluateDispatchPolicy(

@@ -129,8 +129,6 @@ builder.Logging.AddFilter<LogFileLoggerProvider>("Optimisarr", LogLevel.Debug);
 builder.Services.AddHostedService<LogHousekeepingWorker>();
 builder.Services.AddSingleton(RemoteWorkersFeature.FromEnvironment());
 builder.Services.AddScoped<SettingsStore>();
-builder.Services.AddScoped<DiagnosticCaptureStore>();
-builder.Services.AddScoped<SidecarDiagnosticStore>();
 builder.Services.AddScoped<ConfigPortabilityService>();
 builder.Services.AddSingleton<LibraryInventoryLocks>();
 builder.Services.AddScoped<LibraryInventoryService>();
@@ -260,7 +258,6 @@ using (var scope = app.Services.CreateScope())
     // is a no-op, so this is safe to run on every startup.
     var db = scope.ServiceProvider.GetRequiredService<OptimisarrDbContext>();
     await db.Database.MigrateAsync();
-    await scope.ServiceProvider.GetRequiredService<DiagnosticCaptureStore>().StopOnRestartAsync(DateTimeOffset.UtcNow, CancellationToken.None);
 
     var settings = scope.ServiceProvider.GetRequiredService<SettingsStore>();
     await settings.InitialiseSetupStateAsync(databaseExistedBeforeStartup, CancellationToken.None);
@@ -340,7 +337,6 @@ app.Use(async (context, next) =>
         context.RequestAborted);
 });
 
-app.UseDiagnosticTransferCapture();
 app.Use(async (context, next) =>
 {
     try { await next(); }
@@ -356,8 +352,6 @@ app.Use(async (context, next) =>
 app.MapHealthEndpoints(adminToken, configDirectory);
 
 app.MapSystemEndpoints();
-
-app.MapDiagnosticCaptureEndpoints();
 
 app.MapLibraryEndpoints();
 

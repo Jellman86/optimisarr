@@ -301,7 +301,7 @@ public sealed class OwnedScratchWorkspaceTests : IAsyncLifetime
         var sample = await SampleAsync(workspace);
         using var scope = _services.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<OptimisarrDbContext>();
-        await using var write = await db.BeginDiagnosticWriteAsync();
+        await using var write = await db.BeginWriteAsync();
         AddReservation(db);
         await db.SaveChangesAsync();
         var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);

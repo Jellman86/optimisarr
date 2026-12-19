@@ -41,7 +41,7 @@ public sealed class JobEnqueueService(OptimisarrDbContext db, CandidateService c
         // Fetch network activity before reserving SQLite's writer. The inventory/reservation
         // decision and the enqueue commit must share the subsequent transaction.
         var activeImports = await arrActivity.GetActiveImportsAsync(cancellationToken);
-        await using var write = await db.BeginDiagnosticWriteAsync(cancellationToken);
+        await using var write = await db.BeginWriteAsync(cancellationToken);
         var evaluated = await candidates.EvaluateAsync(library.Id, cancellationToken);
         var eligible = evaluated.Where(candidate => candidate.Eligible).ToList();
         var ineligible = evaluated.Count - eligible.Count;
@@ -123,7 +123,7 @@ public sealed class JobEnqueueService(OptimisarrDbContext db, CandidateService c
         Dictionary<int, FileEnqueueResult> results,
         CancellationToken cancellationToken)
     {
-        await using var write = await db.BeginDiagnosticWriteAsync(cancellationToken);
+        await using var write = await db.BeginWriteAsync(cancellationToken);
         var candidatesById = (await candidates.EvaluateAsync(library.Id, cancellationToken))
             .Where(candidate => mediaFileIds.Contains(candidate.MediaFileId))
             .ToDictionary(candidate => candidate.MediaFileId);
@@ -199,7 +199,7 @@ public sealed class JobEnqueueService(OptimisarrDbContext db, CandidateService c
     public async Task<FileEnqueueResult> EnqueueFileAsync(int mediaFileId, CancellationToken cancellationToken)
     {
         var activeImports = await arrActivity.GetActiveImportsAsync(cancellationToken);
-        await using var write = await db.BeginDiagnosticWriteAsync(cancellationToken);
+        await using var write = await db.BeginWriteAsync(cancellationToken);
         var file = await db.MediaFiles.AsNoTracking().Include(f => f.Library)
             .SingleOrDefaultAsync(f => f.Id == mediaFileId, cancellationToken);
         if (file is null) return new(FileEnqueueOutcome.NotFound, null, null);

@@ -20,7 +20,7 @@ public sealed partial class QueueDispatcher
         {
             await using var scope = scopeFactory.CreateAsyncScope();
             var db = scope.ServiceProvider.GetRequiredService<OptimisarrDbContext>();
-            await using var write = await db.BeginDiagnosticWriteAsync(CancellationToken.None);
+            await using var write = await db.BeginWriteAsync(CancellationToken.None);
             var job = await db.Jobs.SingleOrDefaultAsync(j => j.Id == jobId, CancellationToken.None);
             if (job is null || !OwnedPreparationFailure.TryApply(job, attempt, reason, DateTimeOffset.UtcNow)) return;
             // Do not run media failure tracking for an ownership/reservation refusal.
@@ -372,7 +372,7 @@ public sealed partial class QueueDispatcher
         {
             await using var scope = scopeFactory.CreateAsyncScope();
             var db = scope.ServiceProvider.GetRequiredService<OptimisarrDbContext>();
-            await using var write = await db.BeginDiagnosticWriteAsync(token);
+            await using var write = await db.BeginWriteAsync(token);
             var job = await db.Jobs.SingleOrDefaultAsync(j => j.Id == jobId, token);
             if (job is null || job.ExecutionAttempt != attempt || job.Status is not (JobStatus.Probing or JobStatus.Transcoding)
                 || !string.Equals(job.SourceSha256, sourceHash, StringComparison.OrdinalIgnoreCase))

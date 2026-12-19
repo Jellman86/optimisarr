@@ -1002,6 +1002,7 @@ internal static class WorkerLeaseEndpoints
             HttpRequest http,
             SettingsStore settings,
             OptimisarrDbContext db,
+            JobLogStore logStore,
             CancellationToken cancellationToken) =>
         {
             if (await WorkerGate.RefusedAsync(settings, cancellationToken) is { } refused)
@@ -1083,22 +1084,16 @@ internal static class WorkerLeaseEndpoints
                     pooled.Error ?? "The returned logs produced no usable score.");
             }
 
-            // Keep bounded per-window summaries, not the potentially huge per-frame JSON logs.
-            // These are diagnostic facts only; verification still consumes validated lease evidence.
-            lease.Job!.ProcessLog = JsonSerializer.Serialize(new
-            {
-                kind = "WorkerQuality", worker = worker.Name, leaseId = lease.Id,
-                sourceSha256 = request.SourceSha256, candidateSha256 = request.CandidateSha256,
-                model = contract.Model, sampling = contract.Sampling,
-                windows = windows.Select(window => window.Scores),
-                timestampCommands = contract.Commands,
-                framePairedCommands = contract.FramePairedCommands,
-                pairing = "Selected by worker; legacy reports do not identify the selected mode."
-            }, EvidenceJson);
             lease.QualityScoresJson = JsonSerializer.Serialize(pooled.Scores, EvidenceJson);
             lease.QualitySourceSha256 = request.SourceSha256;
             lease.QualityCandidateSha256 = request.CandidateSha256;
             await db.SaveChangesAsync(cancellationToken);
+
+            logStore.Append(lease.JobId, new(
+                DateTimeOffset.UtcNow, lease.ExecutionAttempt, worker.Name,
+                Optimisarr.Core.Logging.JobLogLevel.Info, Optimisarr.Core.Logging.JobLogKind.Result,
+                "worker.quality",
+                $"{worker.Name} measured VMAF harmonic {pooled.Scores.VmafHarmonicMean:0.0}, min {pooled.Scores.VmafMin:0.0} across {pooled.Scores.FrameCount} frames"));
 
             return Results.Ok(new QualityEvidenceAcceptedDto(
                 lease.Id,
@@ -1129,12 +1124,6 @@ internal static class WorkerLeaseEndpoints
                 {
                     var now = DateTimeOffset.UtcNow;
                     stored.SizeBudgetExceededAtBytes = request.ObservedBytes;
-                    job.ProcessLog = JsonSerializer.Serialize(new
-                    {
-                        kind = "SizeBudgetExceeded", leaseId = stored.Id,
-                        maximumBytes = stored.MaxCandidateBytes, observedBytes = request.ObservedBytes,
-                        arguments = job.FfmpegArguments
-                    }, EvidenceJson);
                     job.Status = JobStatus.Failed;
                     job.ErrorMessage = $"Size saving: candidate grew to {request.ObservedBytes:n0} bytes, exceeding this attempt's byte budget.";
                     job.FailureCategory = FailureCategory.SizeSaving;

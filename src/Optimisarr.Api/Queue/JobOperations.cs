@@ -130,7 +130,7 @@ public static class JobOperations
         OptimisarrDbContext db, QueueDispatcher dispatcher, int id, bool higherQuality, CancellationToken token)
     {
         // The writer reservation makes the check below and the status change one step.
-        await using var transaction = await db.BeginDiagnosticWriteAsync(token);
+        await using var transaction = await db.BeginWriteAsync(token);
         var job = await db.Jobs.FirstOrDefaultAsync(j => j.Id == id && j.Type == JobType.Normal, token);
         if (job is null)
         {

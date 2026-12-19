@@ -38,7 +38,7 @@ public sealed class QueueOutputCleanupTests : IAsyncLifetime
     public async Task Cleanup_waits_for_an_independent_writer_and_keeps_its_committed_reservation()
     {
         await using var writer = new OptimisarrDbContext(_options);
-        await using var transaction = await writer.BeginDiagnosticWriteAsync();
+        await using var transaction = await writer.BeginWriteAsync();
         Reserve(writer);
         await writer.SaveChangesAsync();
         var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -61,7 +61,7 @@ public sealed class QueueOutputCleanupTests : IAsyncLifetime
         {
             await using var db = new OptimisarrDbContext(_options);
             started.SetResult();
-            await using var write = await db.BeginDiagnosticWriteAsync();
+            await using var write = await db.BeginWriteAsync();
             Reserve(db);
             await db.SaveChangesAsync();
             await write.CommitAsync();
@@ -202,7 +202,7 @@ public sealed class QueueOutputCleanupTests : IAsyncLifetime
         }
 
         await using (var db = new OptimisarrDbContext(_options))
-        await using (var write = await db.BeginDiagnosticWriteAsync())
+        await using (var write = await db.BeginWriteAsync())
         {
             var job = await db.Jobs.SingleAsync(j => j.Id == 1);
             Assert.False(await QueueOutputCleanup.TryDiscardAsync(
@@ -252,7 +252,7 @@ public sealed class QueueOutputCleanupTests : IAsyncLifetime
         }
 
         await using var verifyDb = new OptimisarrDbContext(_options);
-        await using var write = await verifyDb.BeginDiagnosticWriteAsync();
+        await using var write = await verifyDb.BeginWriteAsync();
         var job = await verifyDb.Jobs.SingleAsync(j => j.Id == 1);
         Assert.False(await QueueOutputCleanup.TryDiscardAsync(verifyDb, _claims, job, WorkRoot, _ => true, default));
     }
@@ -405,7 +405,7 @@ public sealed class QueueOutputCleanupTests : IAsyncLifetime
     public async Task A_running_encode_directory_prevents_output_deletion()
     {
         await using var db = new OptimisarrDbContext(_options);
-        await using var write = await db.BeginDiagnosticWriteAsync();
+        await using var write = await db.BeginWriteAsync();
         var job = await db.Jobs.SingleAsync();
         Assert.False(await QueueOutputCleanup.TryDiscardAsync(db, _claims, job, WorkRoot, _ => true, default));
         await AssertRetainedAsync();
@@ -445,7 +445,7 @@ public sealed class QueueOutputCleanupTests : IAsyncLifetime
     {
         await PrepareRuntimeAsync();
         await using var writer = new OptimisarrDbContext(_options);
-        await using var write = await writer.BeginDiagnosticWriteAsync();
+        await using var write = await writer.BeginWriteAsync();
         Reserve(writer);
         await writer.SaveChangesAsync();
         var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -476,7 +476,7 @@ public sealed class QueueOutputCleanupTests : IAsyncLifetime
         {
             await using var db = new OptimisarrDbContext(_options);
             started.SetResult();
-            await using var write = await db.BeginDiagnosticWriteAsync();
+            await using var write = await db.BeginWriteAsync();
             Reserve(db);
             await db.SaveChangesAsync();
             await write.CommitAsync();
@@ -533,7 +533,7 @@ public sealed class QueueOutputCleanupTests : IAsyncLifetime
         await using var db = new OptimisarrDbContext(_options);
         Reserve(db);
         await db.SaveChangesAsync();
-        await using var write = await db.BeginDiagnosticWriteAsync();
+        await using var write = await db.BeginWriteAsync();
         var called = false;
         var result = await RuntimeOutputCleanup.TryRetryAsync(db, _claims, 1, 2, Output, WorkRoot, _ => false,
             job =>
@@ -546,7 +546,7 @@ public sealed class QueueOutputCleanupTests : IAsyncLifetime
         Assert.Equal(RuntimeCleanupResult.Deferred, result);
         Assert.False(called);
         var job = await db.Jobs.AsNoTracking().SingleAsync();
-        Assert.Equal("hardware setup log", job.ProcessLog);
+        Assert.Null(job.ProcessLog);
         Assert.Contains("hardware setup failure", job.ErrorMessage);
         Assert.Equal("diagnostic report", job.VerificationReportJson);
         Assert.Null(job.AttemptHistoryJson);
@@ -569,7 +569,7 @@ public sealed class QueueOutputCleanupTests : IAsyncLifetime
         before.VerifiedAt = DateTimeOffset.UtcNow;
         await db.SaveChangesAsync();
         db.ChangeTracker.Clear();
-        await using var write = await db.BeginDiagnosticWriteAsync();
+        await using var write = await db.BeginWriteAsync();
         var result = await RuntimeOutputCleanup.TryRetryAsync(db, _claims, 1, 2, Output, WorkRoot, _ => false,
             job =>
             {
@@ -608,7 +608,7 @@ public sealed class QueueOutputCleanupTests : IAsyncLifetime
     {
         var options = new DbContextOptionsBuilder<OptimisarrDbContext>(_options).AddInterceptors(_pause).Options;
         await using var db = new OptimisarrDbContext(options);
-        await using var write = await db.BeginDiagnosticWriteAsync(token);
+        await using var write = await db.BeginWriteAsync(token);
         var result = await RuntimeOutputCleanup.TryRetryAsync(db, _claims, 1, 2, Output, WorkRoot,
             _ => directoryReserved, job => { job.Status = JobStatus.Queued; job.QualityRetryCount++; }, token);
         await write.CommitAsync(token);
@@ -619,7 +619,7 @@ public sealed class QueueOutputCleanupTests : IAsyncLifetime
     {
         var options = new DbContextOptionsBuilder<OptimisarrDbContext>(_options).AddInterceptors(_pause).Options;
         await using var db = new OptimisarrDbContext(options);
-        await using var write = await db.BeginDiagnosticWriteAsync(token);
+        await using var write = await db.BeginWriteAsync(token);
         var job = await db.Jobs.SingleAsync(j => j.Id == 1, token);
         if (!await QueueOutputCleanup.TryDiscardAsync(db, _claims, job, WorkRoot, _ => false, token)) return false;
         job.WorkOutputPath = null;

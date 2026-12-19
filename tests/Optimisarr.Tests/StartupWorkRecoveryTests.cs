@@ -340,7 +340,7 @@ public sealed class StartupWorkRecoveryTests : IAsyncLifetime
         var reservation = Task.Run(async () =>
         {
             attempted.SetResult();
-            await InDb(async db => { await using var write = await db.BeginDiagnosticWriteAsync(); await ReserveIn(db); await write.CommitAsync(); });
+            await InDb(async db => { await using var write = await db.BeginWriteAsync(); await ReserveIn(db); await write.CommitAsync(); });
         });
         try
         {
@@ -362,7 +362,7 @@ public sealed class StartupWorkRecoveryTests : IAsyncLifetime
         var job = await AddJob("preview"); await WriteOutput(job.WorkOutputPath!);
         using var scope = _services.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<OptimisarrDbContext>();
-        await using var write = await db.BeginDiagnosticWriteAsync();
+        await using var write = await db.BeginWriteAsync();
         await ReserveIn(db);
         var attempted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var cleanup = Task.Run(async () => { attempted.SetResult(); return await _recovery.RunAsync(default); });

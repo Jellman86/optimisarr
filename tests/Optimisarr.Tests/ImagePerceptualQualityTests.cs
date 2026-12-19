@@ -1,6 +1,5 @@
 using System.Text.Json;
 using Optimisarr.Core.Domain;
-using Optimisarr.Core.Diagnostics;
 using Optimisarr.Core.Tools;
 using Optimisarr.Core.Verification;
 
@@ -83,20 +82,6 @@ public sealed class ImagePerceptualQualityTests
         result = await service.MeasureAsync("/source.png", "/candidate.webp", CancellationToken.None);
         Assert.Equal(85, result.Measurement!.Score);
         Assert.Equal(new string('a', 64), result.MetricSha256);
-    }
-
-    [Fact]
-    public void Diagnostics_retain_numeric_image_evidence_without_raw_errors_or_paths()
-    {
-        var policy = VerificationPolicy.Default with { ImagePerceptualGateEnabled = true, MinimumImagePerceptualScore = 80 };
-        var report = ImagePerceptualQualityGate.Apply(Report(85), MediaKind.Image, policy);
-        var snapshot = DiagnosticVerificationSnapshot.Read(JsonSerializer.Serialize(report));
-        Assert.NotNull(snapshot);
-        Assert.Equal(85, snapshot.ImagePerceptualScore);
-        Assert.Equal(80, snapshot.MinimumImagePerceptualScore);
-        Assert.Equal(0, snapshot.MaximumImageAlphaError);
-        Assert.Contains(snapshot.Checks, check => check.Name == ImagePerceptualQualityGate.CheckName);
-        Assert.Null(DiagnosticVerificationSnapshot.Sanitize(snapshot with { ImagePerceptualScore = double.NaN }).ImagePerceptualScore);
     }
 
     [Fact]

@@ -78,49 +78,18 @@ public sealed class OptimisarrDbContext(DbContextOptions<OptimisarrDbContext> op
             var job = ChangeTracker.Entries<Job>().FirstOrDefault(j => j.Entity.Id == entry.Entity.JobId)?.Entity;
             if (job is not null) entry.Entity.ExecutionAttempt = job.ExecutionAttempt;
         }
-        var transitions = ChangeTracker.Entries<Job>()
-            .Where(entry => entry.State == EntityState.Modified
-                && entry.Property(job => job.Status).IsModified)
-            .Select(entry => (entry.Entity, Previous: entry.Property(job => job.Status).OriginalValue))
-            .Where(entry => entry.Entity.Status != entry.Previous)
-            .ToArray();
-        var archives = ChangeTracker.Entries<Job>()
-            .Where(entry => entry.State == EntityState.Modified && entry.Property(j => j.AttemptHistoryJson).IsModified)
-            .Select(entry => (entry.Entity, Previous: entry.Property(j => j.AttemptHistoryJson).OriginalValue)).ToArray();
-        var leases = ChangeTracker.Entries<JobLease>()
-            .Where(entry => entry.State == EntityState.Added || entry.State == EntityState.Modified
-                && (entry.Property(lease => lease.State).IsModified || entry.Property(lease => lease.Stage).IsModified
-                    || entry.Property(lease => lease.DeliveredSha256).IsModified || entry.Property(lease => lease.VerificationEvidenceJson).IsModified))
-            .Select(entry => entry.Entity).ToArray();
-        var replacements = ChangeTracker.Entries<Replacement>()
-            .Where(entry => entry.State == EntityState.Added || entry.State == EntityState.Modified && entry.Property(r => r.Status).IsModified)
-            .Select(entry => entry.Entity).ToArray();
-        if (!checkAdmission && transitions.Length == 0 && archives.Length == 0 && leases.Length == 0 && replacements.Length == 0)
-        {
-            return await SaveAndRecordAsync(acceptAllChangesOnSuccess, cancellationToken);
-        }
+        if (!checkAdmission) return await SaveAndRecordAsync(acceptAllChangesOnSuccess, cancellationToken);
 
-        // Reserve SQLite's write transaction before reading capture counters. Reuse an outer
-        // operational transaction so its events and cap reservations commit together.
-        await using var write = await BeginDiagnosticWriteAsync(cancellationToken);
-        // The same SQLite write reservation serializes job/lease admission with dedupe preparation.
-        // Keep this at the persistence boundary so retries and disposable jobs cannot bypass it.
-        if (checkAdmission) await DedupeJobReservations.ValidateAsync(this, admissionJobs, cancellationToken);
-        var nowUtc = DateTimeOffset.UtcNow;
-        foreach (var (job, previous) in archives)
-            await DiagnosticEventCapture.AppendArchivedAttemptsAsync(this, job, previous, nowUtc, cancellationToken);
-        foreach (var (job, previous) in transitions)
-            await DiagnosticEventCapture.AppendJobTransitionAsync(this, job, previous, nowUtc, cancellationToken);
-        foreach (var lease in leases)
-            await DiagnosticEventCapture.AppendLeaseAsync(this, lease, nowUtc, cancellationToken);
-        foreach (var replacement in replacements)
-            await DiagnosticEventCapture.AppendReplacementAsync(this, replacement, nowUtc, cancellationToken);
+        // The SQLite write reservation serializes job/lease admission with dedupe preparation. Keep
+        // this at the persistence boundary so retries and disposable jobs cannot bypass it.
+        await using var write = await BeginWriteAsync(cancellationToken);
+        await DedupeJobReservations.ValidateAsync(this, admissionJobs, cancellationToken);
         var saved = await SaveAndRecordAsync(acceptAllChangesOnSuccess, cancellationToken);
         await write.CommitAsync(cancellationToken);
         return saved;
     }
 
-    public async Task<DiagnosticWriteScope> BeginDiagnosticWriteAsync(CancellationToken token = default) =>
+    public async Task<WriteScope> BeginWriteAsync(CancellationToken token = default) =>
         new(Database.CurrentTransaction is null ? await Database.BeginTransactionAsync(token) : null);
 
     public DbSet<AppSetting> AppSettings => Set<AppSetting>();

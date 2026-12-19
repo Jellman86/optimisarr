@@ -33,7 +33,7 @@ internal sealed class StartupWorkRecovery(
         if (_pending is { Count: 0 } && _orphans is { Count: 0 } && _workspaces.Count == 0) return new(true, false);
         await using var scope = scopeFactory.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<OptimisarrDbContext>();
-        await using var write = await db.BeginDiagnosticWriteAsync(token);
+        await using var write = await db.BeginWriteAsync(token);
         var jobs = await db.Jobs.AsNoTracking().ToListAsync(token);
         var sources = await db.MediaFiles.AsNoTracking().ToDictionaryAsync(f => f.Id, f => f.Path, token);
         var leased = (await db.JobLeases.AsNoTracking().Where(l => l.State != LeaseState.Released

@@ -323,7 +323,7 @@ public sealed class TimedCleanupService
         foreach (var replacement in expired)
         {
             var path = replacement.QuarantinePath;
-            await using var write = await _db.BeginDiagnosticWriteAsync(cancellationToken);
+            await using var write = await _db.BeginWriteAsync(cancellationToken);
             await _db.Entry(replacement).ReloadAsync(cancellationToken);
             if (_db.Entry(replacement).State == EntityState.Detached || replacement.Status != ReplacementStatus.Replaced
                 || replacement.ReplacedAt > cutoff
@@ -372,7 +372,7 @@ public sealed class TimedCleanupService
             // Retry is an operator action and may race a slow sweep. Refresh this tracked row just
             // before touching disk, and also refuse a file written inside the retention window.
             // Together those checks protect both the database transition and a newly recreated path.
-            await using var write = await _db.BeginDiagnosticWriteAsync(cancellationToken);
+            await using var write = await _db.BeginWriteAsync(cancellationToken);
             await _db.Entry(job).ReloadAsync(cancellationToken);
             if (_db.Entry(job).State == EntityState.Detached || job.Status != JobStatus.Failed
                 || !string.Equals(job.WorkOutputPath, path, PathComparison)
@@ -436,7 +436,7 @@ public sealed class TimedCleanupService
                 "Dry-run mode is enabled, so Optimisarr will keep quarantined originals and preserve rollback.");
         }
 
-        await using var write = await _db.BeginDiagnosticWriteAsync(cancellationToken);
+        await using var write = await _db.BeginWriteAsync(cancellationToken);
         var replacement = await _db.Replacements
             .FirstOrDefaultAsync(r => r.Id == replacementId, cancellationToken);
 
