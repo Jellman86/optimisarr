@@ -4,15 +4,18 @@ namespace Optimisarr.Tests.Logging;
 
 public sealed class LogFolderRulesTests
 {
+    private static string Rooted(string unixPath) =>
+        OperatingSystem.IsWindows() ? @"C:\" + unixPath.TrimStart('/').Replace('/', '\\') : unixPath;
+
     private static LogFolderProblem? Check(string? path) =>
-        LogFolderRules.Check(path, ["/media/films", "/media/tv"], "/scratch/work", "/scratch/trash");
+        LogFolderRules.Check(path, [Rooted("/media/films"), Rooted("/media/tv")], Rooted("/scratch/work"), Rooted("/scratch/trash"));
 
     [Theory]
     [InlineData("/config/logs")]
     [InlineData("/mnt/logs/optimisarr/")]
     [InlineData("/media/films-logs")]
     [InlineData("/scratch/logs")]
-    public void A_separate_folder_is_accepted(string path) => Assert.Null(Check(path));
+    public void A_separate_folder_is_accepted(string path) => Assert.Null(Check(Rooted(path)));
 
     [Theory]
     [InlineData(null)]
@@ -21,7 +24,8 @@ public sealed class LogFolderRulesTests
     [InlineData("logs")]
     [InlineData("./logs")]
     [InlineData("/media/../media/logs")]
-    public void It_must_be_a_plain_absolute_path(string? path) => Assert.Equal(LogFolderProblem.NotAbsolute, Check(path));
+    public void It_must_be_a_plain_absolute_path(string? path) =>
+        Assert.Equal(LogFolderProblem.NotAbsolute, Check(path is not null && path.StartsWith('/') ? Rooted(path) : path));
 
     [Theory]
     [InlineData("/media/films")]
@@ -29,14 +33,14 @@ public sealed class LogFolderRulesTests
     [InlineData("/media/films/logs")]
     [InlineData("/media")]
     [InlineData("/")]
-    public void It_cannot_overlap_a_library(string path) => Assert.Equal(LogFolderProblem.OverlapsLibrary, Check(path));
+    public void It_cannot_overlap_a_library(string path) => Assert.Equal(LogFolderProblem.OverlapsLibrary, Check(Rooted(path)));
 
     [Theory]
     [InlineData("/scratch/work/logs")]
     [InlineData("/scratch/trash")]
     [InlineData("/scratch")]
     public void It_cannot_overlap_the_work_or_quarantine_folder(string path) =>
-        Assert.Equal(LogFolderProblem.OverlapsWorkOrQuarantine, Check(path));
+        Assert.Equal(LogFolderProblem.OverlapsWorkOrQuarantine, Check(Rooted(path)));
 
     [Fact]
     public void A_symlink_pointing_into_a_library_is_rejected()
@@ -47,7 +51,14 @@ public sealed class LogFolderRulesTests
             var library = Path.Combine(root, "films");
             Directory.CreateDirectory(Path.Combine(library, "nested"));
             var link = Path.Combine(root, "logs-link");
-            File.CreateSymbolicLink(link, library);
+            try
+            {
+                Directory.CreateSymbolicLink(link, library);
+            }
+            catch (Exception ex) when (OperatingSystem.IsWindows() && ex is IOException or UnauthorizedAccessException)
+            {
+                return;
+            }
 
             Assert.Equal(LogFolderProblem.OverlapsLibrary,
                 LogFolderRules.Check(link, [library], Path.Combine(root, "work"), Path.Combine(root, "trash")));
@@ -56,9 +67,9 @@ public sealed class LogFolderRulesTests
 
             // Chained symlinks where the link target traverses another symlink.
             var alias = Path.Combine(root, "alias");
-            File.CreateSymbolicLink(alias, root);
+            Directory.CreateSymbolicLink(alias, root);
             var chained = Path.Combine(root, "chained-link");
-            File.CreateSymbolicLink(chained, Path.Combine(alias, "films", "nested"));
+            Directory.CreateSymbolicLink(chained, Path.Combine(alias, "films", "nested"));
             Assert.Equal(LogFolderProblem.OverlapsLibrary,
                 LogFolderRules.Check(chained, [library], Path.Combine(root, "work"), Path.Combine(root, "trash")));
         }
