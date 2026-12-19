@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Success ticks and the bars shown while a file is measured or verified now use the Pulse violet in the web app and all three sidecars. They were still blue, which clashed with the violet stage name beside them. Every tick keeps its check mark and words, so nothing relies on colour alone. Installed sidecars change when you update them. No migration.
+
 - Deleting a library now stops its unfinished jobs and discards their files in `/work`. They were previously left behind, and only a server restart at least a week later could clear them. A library that has replaced files can now be deleted once none of its originals can still be restored; before, the request always failed with a server error. While originals are still in Quarantine, the library is kept and the message says how many to approve or restore first. No migration.
 
 - The replacement confirmation now says how long the original is kept, or that replacing cannot be undone. It previously promised a rollback at any time, even when Quarantine was set to delete originals after a number of days. One slow or failed answer no longer holds up the rest of the dashboard: a failed first load offers **Try again**, and history that cannot be read says so. The phone menu keeps keyboard focus while it is open and is skipped while closed, more phone controls are 44px tall, errors are announced once, and the selected **Quick jump** option is visible in high contrast. The Linux worker page no longer flashes **Cannot reach this sidecar** during a refresh. No migration.
@@ -12,7 +14,7 @@
 
 - The dashboard now highlights reclaimed space consistently across the lifetime total, last finished file and recent results. The daily chart uses Pulse colours and keeps the average label clear of the bars. Colour-blind mode uses a solid chart and striped savings. Tap a day to inspect it, or tap **Last problem** to read a worker’s full message. Offline machines no longer show old load readings on the dashboard or in Settings. No migration.
 
-- Pulse is now the application icon across the web app, sidecars and installation artwork. Violet highlights actions such as **Save**. The colour band shows encoding progress, blue marks verification and successful results, gold indicates pauses and warnings, and raspberry flags errors. **Settings → System → Appearance → Colour-blind mode** adds striped encoding bars, heavier outlines and distinct stage markers in this browser. Older saved icon choices are accepted automatically. Already installed sidecars keep their bundled artwork until updated. No migration.
+- Pulse is now the application icon across the web app, sidecars and installation artwork. Violet highlights actions such as **Save**. The colour band shows encoding progress, violet also marks verification and successful results, gold indicates pauses and warnings, and raspberry flags errors. **Settings → System → Appearance → Colour-blind mode** adds striped encoding bars, heavier outlines and distinct stage markers in this browser. Older saved icon choices are accepted automatically. Already installed sidecars keep their bundled artwork until updated. No migration.
 
 - Update the bundled Windows and macOS sidecar ExifTool pin from 13.55 to 13.69 (updating its SourceForge Windows archive SHA-256, GitHub source commit SHA, macOS metadata tarball SHA-256, and installer smoke test) after SourceForge removed the archived 13.55 Windows zip. No migration.
 

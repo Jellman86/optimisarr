@@ -98,8 +98,8 @@ internal sealed class MonitorViewModel : INotifyPropertyChanged
     public string ProgressText => Jobs.FirstOrDefault() is not { } job ? ""
         : job.EncodedSeconds is { } seconds ? Encoded(seconds)
         : job.Stage == RemoteStage.Measuring ? "Measuring quality" : "";
-    /// <summary>What the activity bar is drawn in: the encoding spectrum, verification blue, or a
-    /// plain accent while media moves.</summary>
+    /// <summary>What the activity bar is drawn in: the encoding spectrum, or violet
+    /// while quality is measured or media moves.</summary>
     public string ProgressTone => Jobs.FirstOrDefault()?.Stage switch
     {
         RemoteStage.Encoding => "encoding",

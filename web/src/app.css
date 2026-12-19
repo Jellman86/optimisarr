@@ -79,10 +79,10 @@
   /* Tones. The bare tone is an ink that clears AA on a panel, and a fill for a
      dot or a bar; -soft is a tinted fill that works on any surface; -strong is
      text on that fill; -line is a hairline of the tone. */
-  --ok: #0062cc;
-  --ok-strong: #004593;
-  --ok-soft: rgba(0, 98, 204, 0.1);
-  --ok-line: rgba(0, 98, 204, 0.3);
+  --ok: #6d32bf;
+  --ok-strong: #522494;
+  --ok-soft: rgba(113, 53, 201, 0.10);
+  --ok-line: rgba(113, 53, 201, 0.33);
   /* The check knocked out of a filled ok mark. */
   --ok-on: #ffffff;
 
@@ -165,10 +165,10 @@ html.dark,
   --ink-4: #98989f;
   --ink-5: #48484e;
 
-  --ok: #4ea1ff;
-  --ok-strong: #bcdaff;
-  --ok-soft: rgba(78, 161, 255, 0.15);
-  --ok-line: rgba(78, 161, 255, 0.35);
+  --ok: #c3a6ff;
+  --ok-strong: #e2d2ff;
+  --ok-soft: rgba(185, 153, 255, 0.15);
+  --ok-line: rgba(189, 158, 255, 0.34);
   --ok-on: #161618;
 
   --warn: #ffc760;
@@ -851,7 +851,7 @@ p {
     outline-offset: 2px;
   }
 
-  /* Passed, verified, healthy, saved: ink text beside this filled mark. Blue text alone means
+  /* Passed, verified, healthy, saved: ink text beside this filled mark. Violet text alone means
      "you can press this", so a verdict is never told by the colour of its words. */
   .ok-mark {
     @apply inline-block h-3.5 w-3.5 flex-none;
@@ -1359,11 +1359,6 @@ p {
   .progress-fill-paused {
     background: var(--warn);
   }
-  /* Verifying is checking work that is already done, so it fills in the "ok" colour. */
-  .progress-indeterminate.progress-checking,
-  .progress-fill-verifying {
-    background: var(--ok);
-  }
   .progress-indeterminate {
     @apply absolute inset-y-0 w-2/5 rounded-full;
     background: var(--accent);
@@ -1376,7 +1371,7 @@ p {
     min-height: .5rem;
   }
   .enhanced .progress-fill-encoding {
-    /* Violet and blue can converge for some readers. Keep the pattern and stage text. */
+    /* Other bars are plain violet too. The pattern marks encoding without relying on hue. */
     background: repeating-linear-gradient(120deg, transparent 0 5px, var(--panel) 5px 7px) var(--accent);
   }
   .enhanced .callout:is(.tone-bad, .tone-warn) {
@@ -1485,7 +1480,7 @@ p {
     outline: 1px solid CanvasText;
   }
   .load-meter > span, .enhanced .load-gpu, .size-meter > .flex-1, .enhanced .size-meter-saved,
-  .enhanced .progress-fill, .progress-fill, .progress-indeterminate, .progress-indeterminate.progress-checking, .switch-knob, .live-marker, .stage-live {
+  .enhanced .progress-fill, .progress-fill, .progress-indeterminate, .switch-knob, .live-marker, .stage-live {
     forced-color-adjust: none;
     background: Highlight;
   }

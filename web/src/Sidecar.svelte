@@ -9,7 +9,6 @@
   import { brandAsset } from './lib/brand-style'
   import LoadMeter from './lib/components/LoadMeter.svelte'
   import BrandCanvas from './lib/components/BrandCanvas.svelte'
-  import { isChecking } from './lib/job-presentation'
   import Toggle from './lib/components/Toggle.svelte'
   import Chip from './lib/components/Chip.svelte'
   import Icon from './lib/components/Icon.svelte'
@@ -308,7 +307,7 @@
                 </div>
                 <h2 class="job-title">{job.title}</h2>
                 <div class="progress-track" role="progressbar" aria-label={`Progress for ${job.title}`} aria-valuemin="0" aria-valuemax="100" aria-valuenow={progress != null ? Math.floor(progress) : undefined} aria-valuetext={progress == null ? STAGES[step].doing : undefined}>
-                  {#if progress != null}<div class="progress-fill progress-fill-encoding" style:width={`${progress}%`}></div>{:else}<div class="progress-indeterminate" class:progress-checking={isChecking({ status: 'Leased', remoteStage: job.stage })}></div>{/if}
+                  {#if progress != null}<div class="progress-fill progress-fill-encoding" style:width={`${progress}%`}></div>{:else}<div class="progress-indeterminate"></div>{/if}
                 </div>
                 <div class="readout">
                   {#if progress != null}

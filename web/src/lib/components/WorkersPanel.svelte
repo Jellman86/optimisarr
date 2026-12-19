@@ -388,7 +388,7 @@
                             {#if job.stage === 'Encoding'}
                               <div class="progress-fill progress-fill-encoding" style="width: {Math.round(job.progress * 100)}%"></div>
                             {:else if isChecking({ status: 'Leased', remoteStage: job.stage })}
-                              <div class="progress-indeterminate progress-checking"></div>
+                              <div class="progress-indeterminate"></div>
                             {/if}
                           </div>
                           <span class="flex-shrink-0 whitespace-nowrap text-xs tabular-nums text-ink-3">

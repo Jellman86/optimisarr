@@ -16,8 +16,8 @@ hevc_nvenc"), the line under the progress bar ("0:12:31 encoded") and the status
 
 A filled violet dot indicates a connection. A hollow ring indicates no connection.
 The status chip names the state. CPU uses violet, GPU uses orchid, and percentages
-stay visible. Encoding uses the Pulse band, transfers use violet and verification
-uses blue. The sweep indicates activity when the total duration is unknown.
+stay visible. Encoding uses the Pulse band, transfers and
+verification use violet. The sweep indicates activity when the total duration is unknown.
 High contrast adds meter outlines. On the Mac, Differentiate Without Colour
 adds notches for encoding and GPU activity. Both clients write those values exactly as `web/src/app.css` does, and
 `scripts/tests/test_sidecar_theme.py` fails if either drifts.
