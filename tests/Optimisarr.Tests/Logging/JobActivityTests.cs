@@ -59,7 +59,7 @@ public sealed class JobActivityTests
         var leaseId = Guid.NewGuid();
         await host.InDb(async db =>
         {
-            var worker = db.Workers.Add(new Worker { Name = "Studio Mac" }).Entity;
+            var worker = db.Workers.Add(new Worker { Name = "Studio Mac", ProtocolVersion = WorkerProtocol.JobLogVersion }).Entity;
             await db.SaveChangesAsync();
             db.JobLeases.Add(new JobLease
             {
@@ -73,6 +73,27 @@ public sealed class JobActivityTests
 
         Assert.Equal(["Queued", "Studio Mac took the job", "Studio Mac: encoding",
             "Studio Mac stopped responding, so its claim ended. The original is untouched"], await TextsAsync(host, id));
+    }
+
+    [Fact]
+    public async Task A_worker_too_old_to_send_its_own_lines_is_pointed_out_when_it_takes_the_job()
+    {
+        await using var host = await LogTestHost.CreateAsync();
+        host.RecordActivity();
+        var id = await host.AddJobAsync(JobStatus.Queued);
+        await host.InDb(async db =>
+        {
+            var worker = db.Workers.Add(new Worker { Name = "Studio Mac", ProtocolVersion = WorkerProtocol.JobLogVersion - 1 }).Entity;
+            await db.SaveChangesAsync();
+            db.JobLeases.Add(new JobLease
+            {
+                Id = Guid.NewGuid(), JobId = id, WorkerId = worker.Id,
+                ExecutionAttempt = 1, State = LeaseState.Held, AcquiredAt = DateTimeOffset.UtcNow, ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(1)
+            });
+            await db.SaveChangesAsync();
+        });
+
+        Assert.EndsWith("update it to see them here", (await TextsAsync(host, id))[^1]);
     }
 
     [Fact]

@@ -1,3 +1,4 @@
+using Optimisarr.Api.Logging;
 using Optimisarr.Api.Diagnostics;
 using Optimisarr.Core.Diagnostics;
 using System.Text.Json;
@@ -157,6 +158,8 @@ internal sealed record HeartbeatResponse(
     string? UpdateUrl = null,
     /// <summary>The application mark for compatible sidecar pages.</summary>
     string? BrandStyle = null,
+    /// <summary>Normal or Verbose: how much to send for a job's log. A worker told neither sends nothing.</summary>
+    string? LogLevel = null,
     SidecarDiagnosticConsent? DiagnosticCapture = null);
 
 internal static class WorkerEndpoints
@@ -291,6 +294,7 @@ internal static class WorkerEndpoints
             HeartbeatRequest request,
             HttpRequest http,
             DiagnosticCaptureStore diagnostics,
+            LoggingSettings logging,
             SettingsStore settings,
             OptimisarrDbContext db,
             CancellationToken cancellationToken) =>
@@ -373,6 +377,7 @@ internal static class WorkerEndpoints
                 update.ReleaseUrl is null ? null : update.LatestVersion,
                 update.ReleaseUrl,
                 BrandStyles.Current,
+                logging.Current.Level.Value.ToString(),
                 capture is null || worker.ProtocolVersion < 10 ? null : new SidecarDiagnosticConsent(capture.Id, DateTimeOffset.UtcNow, capture.ExpiresAt, capture.ScopedJobId,
                     !capture.EventLimitReached && DiagnosticCapturePolicy.IsRunning(capture.StartedAt, capture.ExpiresAt, capture.StoppedAt, DateTimeOffset.UtcNow))));
         })

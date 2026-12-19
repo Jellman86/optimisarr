@@ -377,6 +377,7 @@ app.MapReplacementEndpoints();
 app.MapWorkerEndpoints();
 
 app.MapWorkerLeaseEndpoints();
+app.MapWorkerLogEndpoints();
 
 app.MapWorkerPerceptualSearchEndpoints();
 

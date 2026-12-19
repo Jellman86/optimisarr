@@ -66,6 +66,60 @@ public sealed class JobLogStoreTests
         Assert.Null(host.Store.FindJobFile(7, old));
     }
 
+    private static JobLogEntry FromWorker(long sequence, string text, string lease = "a", int attempt = 1, JobLogKind kind = JobLogKind.Step) =>
+        new(DateTimeOffset.UtcNow, attempt, "Studio Mac", JobLogLevel.Info, kind, "worker.note", text, Lease: lease, Sequence: sequence);
+
+    [Fact]
+    public async Task Worker_lines_sent_again_are_written_once_even_after_a_restart()
+    {
+        await using var host = await LogTestHost.CreateAsync();
+        var queued = DateTimeOffset.UtcNow;
+        var wait = TimeSpan.FromSeconds(10);
+        Assert.True(await host.Store.AppendFromWorkerAsync(7, queued, [FromWorker(1, "one"), FromWorker(2, "two")], wait));
+        Assert.True(await host.Store.AppendFromWorkerAsync(7, queued, [FromWorker(1, "one"), FromWorker(2, "two"), FromWorker(3, "three")], wait));
+        await host.RestartAsync();
+        Assert.True(await host.Store.AppendFromWorkerAsync(7, queued, [FromWorker(3, "three"), FromWorker(4, "four")], wait));
+        Assert.True(await host.Store.AppendFromWorkerAsync(7, queued, [FromWorker(1, "another claim", "b")], wait));
+
+        Assert.Equal(["one", "two", "three", "four", "another claim"], (await host.ReadAsync(7)).Select(entry => entry.Text));
+        Assert.NotNull(host.Store.FindJobFile(7, queued));
+    }
+
+    [Fact]
+    public async Task A_worker_catching_up_does_not_take_the_job_back_to_an_earlier_attempt()
+    {
+        await using var host = await LogTestHost.CreateAsync();
+        host.Say(7, "second attempt", attempt: 2);
+        await host.Store.AppendFromWorkerAsync(7, DateTimeOffset.UtcNow, [FromWorker(1, "late", attempt: 1)], TimeSpan.FromSeconds(10));
+        host.Say(7, "still second");
+        await host.ReadAsync(7);
+        await host.RestartAsync();
+        host.Say(7, "second after a restart");
+
+        Assert.Equal([2, 1, 2, 2], (await host.ReadAsync(7)).Select(entry => entry.Attempt));
+    }
+
+    [Fact]
+    public async Task Worker_output_that_no_longer_fits_is_accepted_and_left_out()
+    {
+        await using var host = await LogTestHost.CreateAsync(jobBytes: 20_000, reserved: 8_000);
+        var lines = Enumerable.Range(1, 60).Select(i => FromWorker(i, new string('x', 400), kind: JobLogKind.Output)).ToList();
+
+        Assert.True(await host.Store.AppendFromWorkerAsync(7, DateTimeOffset.UtcNow, lines, TimeSpan.FromSeconds(10)));
+        Assert.Single(await host.ReadAsync(7), entry => entry.Code == "log.detailStopped");
+    }
+
+    [Fact]
+    public async Task Worker_lines_are_not_accepted_when_they_cannot_be_stored()
+    {
+        await using var host = await LogTestHost.CreateAsync(start: false);
+        Directory.CreateDirectory(Path.GetDirectoryName(host.DefaultFolder)!);
+        await File.WriteAllTextAsync(host.DefaultFolder, "a file where the folder should be");
+        await host.Housekeeping.StartAsync(default);
+
+        Assert.False(await host.Store.AppendFromWorkerAsync(7, DateTimeOffset.UtcNow, [FromWorker(1, "one")], TimeSpan.FromSeconds(10)));
+    }
+
     [Fact]
     public async Task Output_stops_before_the_limit_and_steps_carry_on()
     {

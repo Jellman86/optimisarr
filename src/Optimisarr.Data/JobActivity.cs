@@ -21,7 +21,7 @@ public sealed record JobRemoved(int JobId, int Attempt) : JobActivity(JobId, Att
 
 public sealed record LeaseChanged(
     int JobId, int Attempt, string Worker, LeaseState? Before, LeaseState After, RemoteStage? StageBefore, RemoteStage? Stage,
-    LeaseEndReason? EndReason, string? Failure, string? HardwareDecoder) : JobActivity(JobId, Attempt);
+    LeaseEndReason? EndReason, string? Failure, string? HardwareDecoder, bool WorkerSendsLog) : JobActivity(JobId, Attempt);
 
 public sealed record ReplacementChanged(
     int JobId, int Attempt, ReplacementStatus? Before, ReplacementStatus After, long OriginalBytes, long NewBytes,
@@ -39,11 +39,13 @@ public interface IJobActivitySink
     void CredentialsChanged();
 }
 
+internal sealed record LeaseWorker(string Name, int ProtocolVersion);
+
 /// <summary>Reads what is about to change from the change tracker, and describes it after the save.</summary>
 internal static class JobActivityReader
 {
     /// <summary>Must run before saving, while original values are still known. The results are read after, when new rows have ids.</summary>
-    public static List<Func<JobActivity>> Pending(OptimisarrDbContext db, IReadOnlyDictionary<int, string> workerNames)
+    public static List<Func<JobActivity>> Pending(OptimisarrDbContext db, IReadOnlyDictionary<int, LeaseWorker> workers)
     {
         var pending = new List<Func<JobActivity>>();
         foreach (var entry in db.ChangeTracker.Entries<Job>())
@@ -67,8 +69,9 @@ internal static class JobActivityReader
             if (!added && !entry.Property(l => l.State).IsModified && !entry.Property(l => l.Stage).IsModified) continue;
             LeaseState? before = added ? null : entry.Property(l => l.State).OriginalValue;
             var stageBefore = added ? null : entry.Property(l => l.Stage).OriginalValue;
-            pending.Add(() => new LeaseChanged(lease.JobId, lease.ExecutionAttempt, workerNames.GetValueOrDefault(lease.WorkerId, "A worker"),
-                before, lease.State, stageBefore, lease.Stage, lease.EndReason, lease.HandbackFailure, lease.HardwareDecoder));
+            var worker = workers.GetValueOrDefault(lease.WorkerId) ?? new("A worker", WorkerProtocol.Current);
+            pending.Add(() => new LeaseChanged(lease.JobId, lease.ExecutionAttempt, worker.Name, before, lease.State, stageBefore, lease.Stage,
+                lease.EndReason, lease.HandbackFailure, lease.HardwareDecoder, worker.ProtocolVersion >= WorkerProtocol.JobLogVersion));
         }
         foreach (var entry in db.ChangeTracker.Entries<Replacement>())
         {

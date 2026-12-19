@@ -43,10 +43,10 @@ public sealed class OptimisarrDbContext(DbContextOptions<OptimisarrDbContext> op
 
         var workerIds = ChangeTracker.Entries<JobLease>().Where(entry => entry.State is EntityState.Added or EntityState.Modified)
             .Select(entry => entry.Entity.WorkerId).Distinct().ToArray();
-        var names = workerIds.Length == 0 ? []
+        var workers = workerIds.Length == 0 ? []
             : await Workers.AsNoTracking().Where(worker => workerIds.Contains(worker.Id))
-                .ToDictionaryAsync(worker => worker.Id, worker => worker.Name, cancellationToken);
-        var pending = JobActivityReader.Pending(this, names);
+                .ToDictionaryAsync(worker => worker.Id, worker => new LeaseWorker(worker.Name, worker.ProtocolVersion), cancellationToken);
+        var pending = JobActivityReader.Pending(this, workers);
         var credentialsChanged = JobActivityReader.ChangesCredentials(this);
 
         var saved = await base.SaveChangesAsync(acceptAllChangesOnSuccess, cancellationToken);

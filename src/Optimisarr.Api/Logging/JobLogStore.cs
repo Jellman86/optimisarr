@@ -38,6 +38,7 @@ public sealed class JobLogStore(LoggingSettings settings, LogPaths paths, LogSec
     private sealed record Identify(int JobId, DateTimeOffset EnqueuedAt, bool IsNew) : Item;
     private sealed record Remove(int JobId) : Item;
     private sealed record Flush(TaskCompletionSource Done) : Item;
+    private sealed record WorkerLines(int JobId, DateTimeOffset EnqueuedAt, IReadOnlyList<JobLogEntry> Entries, TaskCompletionSource<bool> Stored) : Item;
 
     private sealed class JobState
     {
@@ -50,6 +51,8 @@ public sealed class JobLogStore(LoggingSettings settings, LogPaths paths, LogSec
         public string? LastStep;
         /// <summary>The folder this job's file is in. A running job finishes where it began.</summary>
         public string? Folder;
+        /// <summary>The newest line kept from each worker claim, so a batch sent twice is written once.</summary>
+        public readonly Dictionary<string, long> Received = [];
     }
 
     private readonly Channel<Item> _queue = Channel.CreateBounded<Item>(new BoundedChannelOptions(QueueCapacity) { SingleReader = true });
@@ -92,6 +95,22 @@ public sealed class JobLogStore(LoggingSettings settings, LogPaths paths, LogSec
     {
         if (entry.IsDetail && _queue.Reader.Count > DetailRefusedAbove || !_queue.Writer.TryWrite(new Line(jobId, Bounded(entry))))
             _dropped.AddOrUpdate(jobId, 1, (_, count) => count + 1);
+    }
+
+    /// <summary>
+    /// Writes lines a worker sent, leaving out any it has sent before. True only once they are in the
+    /// file: the worker deletes its own copy on the strength of that.
+    /// </summary>
+    public async Task<bool> AppendFromWorkerAsync(int jobId, DateTimeOffset enqueuedAt, IReadOnlyList<JobLogEntry> entries, TimeSpan timeout)
+    {
+        var item = new WorkerLines(jobId, enqueuedAt, entries.Select(Bounded).ToList(), new(TaskCreationOptions.RunContinuationsAsynchronously));
+        using var deadline = new CancellationTokenSource(timeout);
+        try
+        {
+            await _queue.Writer.WriteAsync(item, deadline.Token);
+            return await item.Stored.Task.WaitAsync(deadline.Token);
+        }
+        catch (Exception ex) when (ex is OperationCanceledException or ChannelClosedException) { return false; }
     }
 
     /// <summary>A server line lost to a full queue is still in the container log.</summary>
@@ -229,6 +248,7 @@ public sealed class JobLogStore(LoggingSettings settings, LogPaths paths, LogSec
         while (await _queue.Reader.WaitToReadAsync())
         {
             var flushed = new List<TaskCompletionSource>();
+            var received = new List<(WorkerLines Batch, bool Stored)>();
             await _files.WaitAsync();
             try
             {
@@ -240,16 +260,19 @@ public sealed class JobLogStore(LoggingSettings settings, LogPaths paths, LogSec
                     {
                         if (item is Flush flush) flushed.Add(flush.Done);
                         else Write(item, output);
+                        if (item is WorkerLines batch) received.Add((batch, !_unavailable));
                     }
                     catch (Exception ex)
                     {
                         output.Close();
+                        if (item is WorkerLines batch) received.Add((batch, false));
                         logger.LogWarning("A log line could not be written: {Reason}", ex.Message);
                     }
                 }
             }
             finally { _files.Release(); }
             foreach (var done in flushed) done.TrySetResult();
+            foreach (var (batch, stored) in received) batch.Stored.TrySetResult(stored);
         }
     }
 
@@ -283,10 +306,10 @@ public sealed class JobLogStore(LoggingSettings settings, LogPaths paths, LogSec
         catch (Exception ex) when (LogFiles.IsFileError(ex))
         {
             output.Close();
-            if (item is Line line && State(line.JobId) is { Folder: { } started } state && started != Folder)
+            if (JobOf(item) is { } jobId && State(jobId) is { Folder: { } started } state && started != Folder)
             {
                 // The folder this job began in has gone. The rest of its log goes to the current one.
-                _jobs[line.JobId] = new JobState { Attempt = state.Attempt, EnqueuedAt = state.EnqueuedAt, Folder = Folder };
+                _jobs[jobId] = new JobState { Attempt = state.Attempt, EnqueuedAt = state.EnqueuedAt, Folder = Folder };
                 WriteToFolder(item, output);
                 return;
             }
@@ -319,7 +342,14 @@ public sealed class JobLogStore(LoggingSettings settings, LogPaths paths, LogSec
     {
         if (item is ServerLine server) WriteServerLine(server.Entry, output);
         else if (item is Line line) WriteJobLine(line.JobId, line.Entry, output);
+        else if (item is WorkerLines batch)
+        {
+            State(batch.JobId).EnqueuedAt ??= batch.EnqueuedAt;
+            foreach (var entry in batch.Entries) WriteJobLine(batch.JobId, entry, output);
+        }
     }
+
+    private static int? JobOf(Item item) => item switch { Line line => line.JobId, WorkerLines batch => batch.JobId, _ => null };
 
     private void WriteJobLine(int jobId, JobLogEntry entry, OpenLog output)
     {
@@ -330,13 +360,27 @@ public sealed class JobLogStore(LoggingSettings settings, LogPaths paths, LogSec
 
         var attempt = entry.Attempt == CurrentAttempt ? state.Attempt : entry.Attempt;
         entry = Clean(entry) with { Attempt = attempt };
+        if (entry is { Lease: { } lease, Sequence: { } sequence })
+        {
+            // A worker may still be catching up on an attempt the job has moved on from, so its
+            // lines say nothing about which attempt is current.
+            if (sequence <= state.Received.GetValueOrDefault(lease)) return;
+            WriteWithinLimits(jobId, attempt, entry, state, path, output);
+            // Counted even when there was no room for it, or the worker would offer it forever.
+            state.Received[lease] = sequence;
+            return;
+        }
         if (!entry.IsDetail)
         {
             if (entry.Text == state.LastStep && attempt == state.Attempt) return;
             state.LastStep = entry.Text;
         }
         state.Attempt = attempt;
+        WriteWithinLimits(jobId, attempt, entry, state, path, output);
+    }
 
+    private void WriteWithinLimits(int jobId, int attempt, JobLogEntry entry, JobState state, string path, OpenLog output)
+    {
         var stream = output.Open(path);
         if (stream.Length == 0) Put(stream, JobLogFormat.Header(jobId, state.EnqueuedAt));
         if (_dropped.TryRemove(jobId, out var dropped))
@@ -377,6 +421,11 @@ public sealed class JobLogStore(LoggingSettings settings, LogPaths paths, LogSec
         foreach (var line in File.ReadLines(path))
         {
             if (!JobLogFormat.TryParse(line, out var entry)) continue;
+            if (entry is { Lease: { } lease, Sequence: { } sequence })
+            {
+                state.Received[lease] = Math.Max(sequence, state.Received.GetValueOrDefault(lease));
+                continue;
+            }
             state.Attempt = entry!.Attempt;
             state.DetailStopped |= entry.Code == "log.detailStopped";
             state.Full |= entry.Code == "log.full";

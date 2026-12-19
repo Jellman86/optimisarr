@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Globalization;
+using Optimisarr.Core.Tools;
 
 namespace Optimisarr.Sidecar.Core.Session;
 
@@ -68,9 +69,10 @@ public sealed class ProcessTranscoder : ITranscoder
         // Dispose the reporter after the child: an in-flight advisory callback cannot escape
         // the operation, even after a pipe inherited by another process has been closed.
         using var reporter = new DirectProgressObserver(encodedSeconds);
+        using var trace = ToolTrace.Start(startInfo);
         await using var process = new OwnedChildProcess(_createProcess(startInfo), _drainGrace);
         if (!process.Start(cancellationToken)) return new(-1, $"Could not start {ffmpeg}.");
-        var errorTail = process.Track(ReadErrorTailAsync(process.Error, process.ReadingToken));
+        var errorTail = process.Track(ReadErrorTailAsync(process.Error, trace, process.ReadingToken));
         var progress = ReadProgressAsync(process.Output, reporter, process.ReadingToken);
         process.Track(progress);
 
@@ -83,22 +85,27 @@ public sealed class ProcessTranscoder : ITranscoder
             process.RequestStop();
             await exited;
             await process.DrainAsync();
+            trace.Completed(-1);
             return new(-1, "Size saving budget exceeded.", bytes);
         }
         await exited;
         await process.DrainAsync();
+        trace.Completed(process.ExitCode);
         return new(process.ExitCode, CompletedText(errorTail).Trim());
     }
 
     public async Task<ProbeResult> ProbeAsync(
         string ffprobe, IReadOnlyList<string> arguments, CancellationToken cancellationToken)
     {
-        await using var process = new OwnedChildProcess(_createProcess(StartInfo(ffprobe, arguments)), _drainGrace);
+        var startInfo = StartInfo(ffprobe, arguments);
+        using var trace = ToolTrace.Start(startInfo);
+        await using var process = new OwnedChildProcess(_createProcess(startInfo), _drainGrace);
         if (!process.Start(cancellationToken)) return new(-1, string.Empty);
         var output = process.Track(ChildText.ReadBoundedAsync(process.Output, process.ReadingToken));
         var error = process.Track(ChildText.ReadBoundedAsync(process.Error, process.ReadingToken));
         await process.WaitForExitAsync(cancellationToken);
         if (!await process.DrainAsync()) return new(-1, string.Empty);
+        trace.Completed(process.ExitCode, CompletedText(error), CompletedText(output));
         return new(process.ExitCode, CompletedText(output));
     }
 
@@ -128,13 +135,14 @@ public sealed class ProcessTranscoder : ITranscoder
         }
     }
 
-    private static async Task<string> ReadErrorTailAsync(TextReader error, CancellationToken cancellationToken)
+    private static async Task<string> ReadErrorTailAsync(TextReader error, ToolRun trace, CancellationToken cancellationToken)
     {
         var tail = new Queue<string>();
         var seen = new HashSet<string>(StringComparer.Ordinal);
         await foreach (var line in ChildText.ReadLinesAsync(error, cancellationToken))
         {
             var text = line.Truncated ? line.Text + " [truncated]" : line.Text;
+            trace.Line(text);
             if (!seen.Add(text)) continue;
             tail.Enqueue(text);
             while (tail.Count > 12) seen.Remove(tail.Dequeue());

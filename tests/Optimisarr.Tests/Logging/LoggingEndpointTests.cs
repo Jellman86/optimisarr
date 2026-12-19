@@ -15,9 +15,20 @@ using Optimisarr.Data;
 namespace Optimisarr.Tests.Logging;
 
 [Collection(TokenedApiCollection.Name)]
-public sealed class LoggingEndpointTests(AdminTokenAuthEndpointTests.TokenedApi api)
+public sealed class LoggingEndpointTests(AdminTokenAuthEndpointTests.TokenedApi api) : IAsyncLifetime
 {
     private const string Settings = "/api/settings/logging";
+
+    public Task InitializeAsync() => Task.CompletedTask;
+
+    /// <summary>The server is shared, and other tests in the collection count its libraries and jobs.</summary>
+    public async Task DisposeAsync()
+    {
+        await using var scope = api.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<OptimisarrDbContext>();
+        db.Libraries.RemoveRange(db.Libraries.Where(library => library.Name == "logtests"));
+        await db.SaveChangesAsync();
+    }
 
     [Fact]
     public async Task Settings_start_at_their_defaults_and_keep_what_is_saved()

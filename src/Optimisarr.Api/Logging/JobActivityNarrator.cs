@@ -89,7 +89,10 @@ public static class JobActivityNarrator
         JobLogEntry Line(string code, string text, JobLogLevel level = JobLogLevel.Info, params (string, string?)[] values) =>
             Entry(change, now, level, JobLogKind.Step, code, text, values);
 
-        if (change.Before is null)
+        if (change.Before is null && !change.WorkerSendsLog)
+            yield return Line("lease.claimed", $"{change.Worker} took the job. Its version cannot send its own log lines; update it to see them here",
+                values: [("machine", change.Worker), ("decoder", change.HardwareDecoder)]);
+        else if (change.Before is null)
             yield return Line("lease.claimed", $"{change.Worker} took the job", values: [("machine", change.Worker), ("decoder", change.HardwareDecoder)]);
         else if (change.After != change.Before)
         {
@@ -143,15 +146,8 @@ public static class JobActivityNarrator
     private static string SizeLine(long original, long output)
     {
         var change = original > 0 ? (output - original) * 100.0 / original : 0;
-        return string.Create(CultureInfo.InvariantCulture, $"Original {Size(original)}, new file {Size(output)} ({Math.Abs(change):0.#}% {(change <= 0 ? "smaller" : "larger")})");
+        return string.Create(CultureInfo.InvariantCulture, $"Original {LogText.Size(original)}, new file {LogText.Size(output)} ({Math.Abs(change):0.#}% {(change <= 0 ? "smaller" : "larger")})");
     }
-
-    private static string Size(long bytes) => bytes switch
-    {
-        >= 1L << 30 => string.Create(CultureInfo.InvariantCulture, $"{bytes / (double)(1L << 30):0.##} GB"),
-        >= 1L << 20 => string.Create(CultureInfo.InvariantCulture, $"{bytes / (double)(1L << 20):0.#} MB"),
-        _ => string.Create(CultureInfo.InvariantCulture, $"{bytes / 1024.0:0.#} KB")
-    };
 
     private static string? FirstLine(string? text) =>
         text?.Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries).FirstOrDefault();

@@ -77,7 +77,7 @@ internal static class WorkerAuth
         return worker;
     }
 
-    private static string? BearerCredential(HttpRequest request)
+    internal static string? BearerCredential(HttpRequest request)
     {
         var header = request.Headers.Authorization.ToString();
         const string prefix = "Bearer ";

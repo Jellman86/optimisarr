@@ -49,7 +49,7 @@ internal static class NativeHostExecutor
         var client = new SidecarClient(control);
         var runtime = PerceptualJobRuntime.Native(request.FfmpegPath, freeMemory: () => request.GrantedMemoryBytes);
         bool? workspaceCreated = null, resourcesRetired = null;
-        var runner = new JobRunner(client, new JobTransfer(transfers, client.Diagnostics), new ProcessTranscoder(),
+        var runner = new JobRunner(client, new JobTransfer(transfers), new ProcessTranscoder(),
             request.FfmpegPath, request.ScratchRoot, () => null,
             report: detail => report(new("status", assignment.JobId, Detail: detail)),
             observe: job => report(new("progress", job.JobId, job.Stage.ToString(), job.EncodedSeconds)), perceptual: runtime,

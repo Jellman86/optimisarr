@@ -3,6 +3,7 @@ using System.Text.Json;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.SignalR;
 using Microsoft.EntityFrameworkCore;
+using Optimisarr.Api.Logging;
 using Optimisarr.Api.Library;
 using Optimisarr.Api.Queue;
 using Optimisarr.Api.Realtime;
@@ -179,7 +180,7 @@ internal sealed record QualityEvidenceAcceptedDto(
     double? VmafMin,
     int? FrameCount);
 
-internal sealed record LeaseRenewedDto(Guid LeaseId, DateTimeOffset ExpiresUtc);
+internal sealed record LeaseRenewedDto(Guid LeaseId, DateTimeOffset ExpiresUtc, string? LogLevel = null);
 
 /// <summary>
 /// What a worker may say about a job when it renews. Both optional: an older sidecar renews with
@@ -709,6 +710,7 @@ internal static class WorkerLeaseEndpoints
             RenewRequest? request,
             HttpRequest http,
             SettingsStore settings,
+            LoggingSettings logging,
             OptimisarrDbContext db,
             IHubContext<JobsHub> hub,
             CancellationToken cancellationToken) =>
@@ -754,7 +756,7 @@ internal static class WorkerLeaseEndpoints
                         }
                     }
                 },
-                lease => Results.Ok(new LeaseRenewedDto(lease.Id, lease.ExpiresUtc)),
+                lease => Results.Ok(new LeaseRenewedDto(lease.Id, lease.ExpiresUtc, logging.Current.Level.Value.ToString())),
                 renewing => WorkerEndpoints.RecordLoad(
                     renewing, request?.CpuBusyFraction, request?.GpuBusyFraction));
 

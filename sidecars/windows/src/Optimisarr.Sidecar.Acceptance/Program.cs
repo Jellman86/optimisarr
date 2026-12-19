@@ -46,9 +46,9 @@ capabilities = NativeWorkerResources.Refresh(capabilities with
     MaxConcurrency = capabilities.MaxConcurrency > 0 || perceptual.ImageEncoders is { Count: > 0 } ? 1 : 0,
 }, scratch);
 using var http = new HttpClient { Timeout = TimeSpan.FromMinutes(5) };
-var client = new SidecarClient(http, new DiagnosticJournal(Path.Combine(scratch, "diagnostics"), ffmpeg, Environment.GetEnvironmentVariable("OPTIMISARR_FFPROBE")));
+var client = new SidecarClient(http, new JobLogSpool(Path.Combine(scratch, "job-logs")));
 var server = Required("OPTIMISARR_ACCEPTANCE_SERVER");
-var runner = new JobRunner(client, new JobTransfer(http, client.Diagnostics), new ProcessTranscoder(), ffmpeg, scratch,
+var runner = new JobRunner(client, new JobTransfer(http), new ProcessTranscoder(), ffmpeg, scratch,
     () => null, Console.WriteLine);
 // Use the service's recovery, heartbeat and claim lifecycle, including server restarts.
 var session = new SidecarSession(client, new InMemoryCredentialStore(),
