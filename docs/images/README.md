@@ -1,8 +1,7 @@
 # Documentation screenshots
 
 These captures use fabricated documentation data. Capture dates and source revisions are recorded in
-the screenshot manifests; older captures may differ from the current interface. The main web
-captures were regenerated on 2 November 2026 from `ee3c6514` (0.2.24 development UI). All media,
+the screenshot manifests; older captures may differ from the current interface. All media,
 artwork, filenames, connections, workers, measurements, and job histories are fabricated for
 documentation. No copyrighted media or production data is used. The small landscape video is
 created in Chromium from an original canvas drawing; no external sample media is downloaded.
@@ -59,8 +58,7 @@ run `python3 scripts/check_docs.py` and `git diff --check` from the repository r
 ## Sidecar captures
 
 The [user gallery](../usage/screenshots.md#sidecars) links native and Linux images from the builds
-recorded in their separate manifests. Native Mac and Windows captures were re-rendered from dev
-eec61bad on 2026-11-02; Linux sidecar captures were retained from their recorded build.
+recorded in their separate manifests.
 All job state, telemetry, machine names and addresses are fabricated. Spectrograms on Mac,
 Windows and Linux are measured from the committed original fixture
 [`sidecar-spectrum.jpg`](../../web/scripts/fixtures/sidecar-spectrum.jpg), generated from this
@@ -118,8 +116,8 @@ SHA-256 hashes and source provenance. Most names gain `optimisarr-sidecar-macos-
 becomes `idle`, and Mac `unpaired` becomes `pairing`. Light audio retains the older
 `audio-light` suffix. Copy only the listed states, retaining existing documentation filenames.
 
-The 2026-11-02 refresh renders the Mac release build of dev eec61bad offscreen on the Mac worker
-host, and the installed Windows build matching it with `--render-monitor` on the Windows worker host.
+The Mac captures use the local release build. Windows captures use the native
+`--render-monitor` output. The manifest identifies each build.
 Mac `OPTIMISARR_RENDER_FRAME` supplies an original generated landscape instead of the
 renderer's default colour ramp. Without a bundle the Mac executable reports an unknown
 build; its source revision and renderer hashes are recorded in the manifest. These capture

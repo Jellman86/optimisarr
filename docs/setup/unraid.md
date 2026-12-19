@@ -126,7 +126,7 @@ After installing or updating, check the following:
 - A small test job produces a verification report before you allow replacement. If using a
   sidecar, confirm its attribution and full verification evidence in the job details.
 
-The template and repository profile share the static transparent Precession cube application
+The template and repository profile share the static Pulse application
 icon. The Community Apps listing also links the setup guide, GPL license and fabricated
 Dashboard/Queue screenshots. Cached listing text or icons may lag the default-branch template;
 existing installations keep their own saved template and settings.

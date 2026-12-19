@@ -2,8 +2,7 @@
 
 See the main application and its Mac, Windows and Linux sidecars before setting them up.
 These captures use fabricated documentation data. Capture dates and source revisions are recorded in
-the screenshot manifests; older captures may differ from the current interface. Web captures were
-regenerated on 2 November 2026 from `ee3c6514` (0.2.24 development UI). Original artwork, invented
+the screenshot manifests; older captures may differ from the current interface. Original artwork, invented
 machine names and example server addresses keep private library data out of the images. Readings
 illustrate the interface; they are not performance benchmarks.
 
@@ -49,8 +48,7 @@ Mac and Windows use native desktop panels. Linux uses a browser dashboard hosted
 All three show work and available resource readings; missing telemetry stays unavailable.
 
 These captures use fabricated documentation data. Capture dates and source revisions are recorded in
-the screenshot manifests. Native Mac and Windows captures were re-rendered from the same dev build
-(eec61bad) on 2026-11-02; Linux sidecar captures were retained from their recorded build.
+the screenshot manifests.
 
 ### Mac menu bar
 

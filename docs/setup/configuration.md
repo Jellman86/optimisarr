@@ -12,17 +12,26 @@ Appearance follows the browser or system theme by default, including changes whi
 The theme button first pins the opposite scheme, then the other scheme, then returns to following
 the system. Existing saved light/dark choices are retained.
 
-Under **Settings → System → Appearance**, use **Application icon** to choose
-**Precession cube** (the default), **Stellar cube**, **Pulse** or **Frame Stack**.
-The selection saves immediately for the server. Other browsers pick it up when
-they load the app. Paired Linux sidecars running a version that supports the
-icon pick it up on their next check-in. Native desktop and tray icons are unchanged.
+Pulse moves while work is running and settles when it stops. With reduced motion
+enabled, the app uses still poses for idle and active work. Browser tabs always
+use still icons. Installed sidecars pick up the artwork when you update them.
 
-The preview beside the selector shows how the icon looks during work. In the
-sidebar, Pulse sends a wave through its coloured fins and Frame Stack compresses
-its layers while work runs. Both settle when work stops. With reduced motion
-enabled, the app shows still poses for idle and active work. Browser tabs
-always use still icons.
+Violet marks actions such as **Save** and the current selection. A band of colour
+advances as a file encodes. Verification uses blue, paused work uses gold and
+errors use raspberry. Look for the stage name and percentage beside the bar.
+
+Turn on **Settings → System → Appearance → Colour-blind mode** for thicker
+progress bars, static stripes during encoding, diamond stage markers and
+stronger outlines. This browser follows your system’s increased contrast
+preference until you choose a setting here. The change takes effect immediately
+and leaves other browsers alone. The Linux sidecar has its own switch at the
+bottom of its page.
+
+| Standard | Colour-blind mode |
+| --- | --- |
+| ![Encoding with a colour band](../images/optimisarr-progress-dark.png) | ![Encoding with static stripes and a diamond marker](../images/optimisarr-progress-colour-blind-dark.png) |
+
+![Colour-blind mode in Appearance](../images/optimisarr-settings-appearance-dark.png)
 
 ## First-run setup
 
