@@ -1,4 +1,5 @@
 <script lang="ts">
+  import LoadMeter from './LoadMeter.svelte'
   import type { Worker } from '../api'
   import { formatDateTime, formatSize } from '../format'
   import { i18n, plural, t } from '../i18n/i18n.svelte'
@@ -38,11 +39,6 @@
   const PROBLEM_FRESH_MS = 24 * 60 * 60 * 1000
   function problemIsFresh(worker: Worker): boolean {
     return worker.lastProblemAt != null && Date.now() - new Date(worker.lastProblemAt).getTime() < PROBLEM_FRESH_MS
-  }
-
-  function problemLine(worker: Worker): string {
-    const when = worker.lastProblemAt ? formatDateTime(worker.lastProblemAt, new Date(), i18n.locale) : null
-    return when ? `${when} · ${worker.lastProblem}` : worker.lastProblem ?? ''
   }
 
   // Built here rather than in the template: Svelte trims the leading space out of an inline
@@ -98,7 +94,7 @@
     <li class="grid gap-3 px-4 py-3 @md:grid-cols-[minmax(0,1fr)_150px_100px] @md:items-center">
       <div class="min-w-0">
         <div class="flex items-center gap-2 text-sm font-semibold text-ink">
-          <span class="h-1.5 w-1.5 flex-none rounded-full bg-ok" aria-hidden="true"></span>
+          <span class="fleet-dot fleet-online" aria-hidden="true"></span>
           {i18n.m.dashboard.this_server}
         </div>
         <div class="mt-1 text-xs text-ink-3">
@@ -108,13 +104,13 @@
       <div class="text-micro font-medium text-ink-3">
         <div class="mb-1 flex items-center gap-2">
           <span class="w-7">CPU</span>
-          <span class="h-[3px] flex-1 overflow-hidden rounded-full bg-sunken"><span class="block h-full rounded-full bg-ink-3" style="width: {localCpu ?? 0}%"></span></span>
+          <LoadMeter resource="cpu" percent={localCpu ?? 0} />
           <span class="w-8 text-right tabular-nums">{#if localCpu != null}{localCpu}%{:else}<span aria-hidden="true">—</span><span class="sr-only">{i18n.m.common.unknown}</span>{/if}</span>
         </div>
         {#if localGpu != null}
           <div class="flex items-center gap-2">
             <span class="w-7">GPU</span>
-            <span class="h-[3px] flex-1 overflow-hidden rounded-full bg-sunken"><span class="block h-full rounded-full bg-ink-3" style="width: {localGpu}%"></span></span>
+            <LoadMeter resource="gpu" percent={localGpu} />
             <span class="w-8 text-right tabular-nums">{localGpu}%</span>
           </div>
         {:else}
@@ -125,13 +121,13 @@
     </li>
 
     {#each active as worker (worker.id)}
-      {@const cpu = fraction(worker.cpuBusyFraction)}
-      {@const gpu = fraction(worker.gpuBusyFraction)}
+      {@const cpu = worker.online ? fraction(worker.cpuBusyFraction) : null}
+      {@const gpu = worker.online ? fraction(worker.gpuBusyFraction) : null}
       <li class="grid gap-3 px-4 py-3 @md:grid-cols-[minmax(0,1fr)_150px_100px] @md:items-center">
         <div class="min-w-0">
           <div class="flex items-center gap-2 text-sm font-semibold text-ink">
             <span
-              class="h-1.5 w-1.5 flex-none rounded-full {worker.online ? 'bg-ok' : 'bg-ink-4'}"
+              class="fleet-dot" class:fleet-online={worker.online}
               aria-hidden="true"
             ></span>
             <span class="truncate">{worker.name}</span>
@@ -142,21 +138,28 @@
           {#if worker.lastProblem}
             <!-- The server's most recent objection to this worker. Without it, a machine quietly
                  refusing every job is invisible until someone goes looking for it. -->
-            <div class="mt-1 line-clamp-2 text-xs {problemIsFresh(worker) ? 'text-warn' : 'text-ink-4'}" title={worker.lastProblem}>{problemLine(worker)}</div>
+            <details class="group mt-1 text-xs {problemIsFresh(worker) ? 'text-warn' : 'text-ink-3'}">
+              <summary class="cursor-pointer rounded py-1 wrap-anywhere focus-ring">
+                <span class="font-medium">{i18n.m.workers.last_problem}</span>
+                {#if worker.lastProblemAt} · <time datetime={worker.lastProblemAt}>{formatDateTime(worker.lastProblemAt, new Date(), i18n.locale)}</time>{/if}
+                <span aria-hidden="true" class="mt-0.5 line-clamp-2 group-open:hidden">{worker.lastProblem}</span>
+              </summary>
+              <p class="wrap-anywhere select-text">{worker.lastProblem}</p>
+            </details>
           {/if}
         </div>
         <div class="text-micro font-medium text-ink-3">
           {#if cpu != null}
             <div class="mb-1 flex items-center gap-2">
               <span class="w-7">CPU</span>
-              <span class="h-[3px] flex-1 overflow-hidden rounded-full bg-sunken"><span class="block h-full rounded-full bg-ink-3" style="width: {cpu}%"></span></span>
+              <LoadMeter resource="cpu" percent={cpu} />
               <span class="w-8 text-right tabular-nums">{cpu}%</span>
             </div>
           {/if}
           {#if gpu != null}
             <div class="flex items-center gap-2">
               <span class="w-7">GPU</span>
-              <span class="h-[3px] flex-1 overflow-hidden rounded-full bg-sunken"><span class="block h-full rounded-full bg-ink-3" style="width: {gpu}%"></span></span>
+              <LoadMeter resource="gpu" percent={gpu} />
               <span class="w-8 text-right tabular-nums">{gpu}%</span>
             </div>
           {:else if cpu == null}

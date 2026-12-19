@@ -185,7 +185,7 @@
     <section class="card p-4 sm:p-6" aria-labelledby="plan-verdict-heading" data-plan-verdict={plan.eligible ? 'yes' : 'no'}>
       <div class="flex flex-wrap items-center justify-between gap-2">
         <h2 id="plan-verdict-heading" class="text-base font-semibold text-ink">{i18n.m.onePlan.can_it}</h2>
-        <span class="badge {plan.eligible ? 'tone-ok' : 'tone-muted'}">{plan.eligible ? i18n.m.onePlan.yes : i18n.m.onePlan.no}</span>
+        <span class="badge {plan.eligible ? 'tone-accent' : 'tone-muted'}">{plan.eligible ? i18n.m.onePlan.yes : i18n.m.onePlan.no}</span>
       </div>
       <p class="mt-2 text-sm leading-relaxed text-ink-2">{plan.reason}</p>
       {#if !plan.eligible && library && plan.retryJobId == null}

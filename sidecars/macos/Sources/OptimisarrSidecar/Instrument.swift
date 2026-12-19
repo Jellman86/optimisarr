@@ -5,9 +5,9 @@ import SwiftUI
 /// the user's accent — so the menu looks like the Mac it runs on and follows its appearance,
 /// accent and contrast settings without being told.
 ///
-/// The one exception is what a state *means*. The web interface, this menu and the Windows tray
-/// say "working", "no server" and "revoked" in the same colours, chosen to stay apart under
-/// colour-blindness: success is blue rather than green, a hold-up gold, a fault raspberry. Those
+/// The one exception is what a state or a reading *means*. The web interface, this menu and the
+/// Windows tray share the Pulse colours, chosen to stay apart under colour-blindness: connected
+/// and CPU are violet, GPU orchid, verification blue, a hold-up gold, a fault raspberry. Those
 /// values are written exactly as `web/src/app.css` writes them, with the token named in each
 /// comment; `scripts/tests/test_sidecar_theme.py` fails if this file, the Windows tray's
 /// `SidecarTheme.cs` and the stylesheet drift apart.
@@ -21,6 +21,10 @@ enum Instrument {
     /// A recessed well for a picture that has not arrived yet.
     static let well = Color(nsColor: .quaternaryLabelColor).opacity(0.5)
 
+    static let pulse = dynamic(light: "#6d32bf", dark: "#c3a6ff")                                   // --accent
+    static let pulseStrong = dynamic(light: "#522494", dark: "#e2d2ff")                             // --accent-strong
+    static let pulseSoft = dynamic(light: "rgba(113, 53, 201, 0.10)", dark: "rgba(185, 153, 255, 0.15)") // --accent-soft
+    static let orchid = dynamic(light: "#922789", dark: "#eb9ce9")                                  // --pulse-orchid
     static let ok = dynamic(light: "#0062cc", dark: "#4ea1ff")                                      // --ok
     static let okStrong = dynamic(light: "#004593", dark: "#bcdaff")                                // --ok-strong
     static let okSoft = dynamic(light: "rgba(0, 98, 204, 0.1)", dark: "rgba(78, 161, 255, 0.15)")   // --ok-soft
@@ -54,10 +58,11 @@ enum Instrument {
 /// What a state means, as a tinted fill and an ink to read on it: the web interface's `tone-*`
 /// classes. One tone colours the status chip and any fault text the same way.
 enum Tone {
-    case ok, warn, bad, info
+    case live, ok, warn, bad, info
 
     var ink: Color {
         switch self {
+        case .live: Instrument.pulse
         case .ok: Instrument.ok
         case .warn: Instrument.warn
         case .bad: Instrument.bad
@@ -67,6 +72,7 @@ enum Tone {
 
     var strong: Color {
         switch self {
+        case .live: Instrument.pulseStrong
         case .ok: Instrument.okStrong
         case .warn: Instrument.warnStrong
         case .bad: Instrument.badStrong
@@ -76,6 +82,7 @@ enum Tone {
 
     var soft: Color {
         switch self {
+        case .live: Instrument.pulseSoft
         case .ok: Instrument.okSoft
         case .warn: Instrument.warnSoft
         case .bad: Instrument.badSoft
@@ -128,10 +135,11 @@ struct ReadoutRow: View {
 }
 
 /// A figure large enough to read without stopping, over a label small enough to ignore once you
-/// know what it is. Three of these share one card.
+/// know what it is. Three of these share one card; a load adds its meter underneath.
 struct ReadoutCell: View {
     let figure: String
     let unit: String
+    var meter: LoadMeter?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
@@ -141,6 +149,7 @@ struct ReadoutCell: View {
                 .foregroundStyle(Instrument.ink)
                 .lineLimit(1)
             Instrument.label(unit)
+            if let meter { meter.padding(.top, 4) }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }

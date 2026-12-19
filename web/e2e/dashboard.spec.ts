@@ -376,13 +376,20 @@ test('a paired worker appears beside this server, and its last objection is show
   await page.goto('/#/')
 
   await expect(page.getByText("Scott's MacBook Air")).toBeVisible()
-  await expect(page.getByText('worker does not advertise libopus')).toBeVisible()
+  const problem = page.locator('details').filter({ hasText: 'Last problem' })
+  await expect(problem.locator('summary')).toContainText('worker does not advertise libopus')
+  await problem.locator('summary').click()
+  await expect(problem.locator('p')).toHaveText('worker does not advertise libopus')
+  await expect(problem.locator('p')).toBeVisible()
   // One held lease is "1 job", not "1 jobs".
   await expect(page.getByText('1 job · 0.1.4')).toBeVisible()
   // A machine that reports no accelerator is drawn as reporting nothing, never as idle.
   await expect(page.getByText('GPU not reported').first()).toBeVisible()
   // This server counts itself in the tally above the list.
   await expect(page.getByText('2 of 2 reporting')).toBeVisible()
+  const load = page.getByRole('listitem').filter({ hasText: "Scott's MacBook Air" })
+  await expect(load.locator('.load-meter > span')).toHaveCount(1)
+  await expect(load.locator('.load-meter > span')).toHaveAttribute('style', /41%/)
 })
 
 test('resetting the lifetime total asks first, and the bindable confirm reaches the rail', async ({ page }) => {
@@ -738,7 +745,7 @@ test('the status strip reports the queue on every page and pauses it from there'
   const strip = page.getByRole('region', { name: 'State' })
   await expect(strip.getByText('Idle', { exact: true })).toBeVisible()
   await strip.getByRole('button', { name: 'Pause queue' }).click()
-  await expect(strip.getByText('Paused', { exact: true })).toBeVisible()
+  await expect(strip.getByText('Paused', { exact: true })).toHaveClass(/text-warn/)
   await expect(strip.getByRole('button', { name: 'Resume queue' })).toBeVisible()
 })
 
@@ -837,6 +844,8 @@ test('the idle in-flight panel reads a grown file the same way the results table
 
   const last = page.getByRole('region', { name: 'Last finished' })
   await expect(last).toContainText('954 MB → 1.1 GB +20%')
+  await expect(last.locator('.size-meter-saved')).toHaveCount(0)
+  await expect(last.locator('.size-meter .bg-warn')).toBeVisible()
   await expect(page.getByRole('region', { name: 'Recent results' }).getByText('+20%')).toBeVisible()
 })
 
@@ -864,7 +873,8 @@ test('all playback holds are reachable by keyboard on a phone', async ({ page })
 
 test('an overlapping later poll does not starve a completed status response', async ({ page }) => {
   await mockDashboard(page)
-  await page.goto('/#/')
+  // Libraries hosts the same strip without the dashboard's independent queue request.
+  await page.goto('/#/libraries')
   await expect(page.locator('.status-strip')).toBeVisible()
   // Finish startup polling before intercepting the two requests this test controls.
   await page.evaluate(async () => {
@@ -1337,4 +1347,95 @@ test(`pulse animates while working and honours reduced motion and theme changes`
   await expect(favicon).toHaveAttribute('href', `/brand/pulse/favicon-light-steady.png`)
   await expect(mark).toHaveAttribute('data-brand-mode', 'rest', { timeout: 15_000 })
   await expect(mark).toHaveAttribute('data-light-motion', 'still')
+})
+
+test('Pulse highlights the reclaimed share consistently and keeps the phone chart readable without colour', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.emulateMedia({ colorScheme: 'dark' })
+  const MB = 1024 ** 2
+  await mockDashboard(page, {
+    stats: { queued: 0, running: 0, inQuarantine: 3, failed: 61, quarantineReclaimableBytes: 5_600_000_000 },
+    results: [{
+      jobId: 41, mediaFileId: 7, libraryId: 1, libraryName: 'TV',
+      relativePath: 'Harborlight/Season 2/Harborlight - S02E07 - The Long Tide WEBDL-1080p.mkv',
+      sourceSizeBytes: 512 * MB, outputSizeBytes: 160 * MB, vmafHarmonicMean: 91.31,
+      videoEncoder: 'hevc_qsv', workerName: 'Quark Linux dev', finishedAt: new Date(Date.now() - 31 * 60_000).toISOString(),
+    }],
+    daily: Array.from({ length: 30 }, (_, index) => ({
+      date: new Date(Date.UTC(2026, 10, 21 + index)).toISOString().slice(0, 10),
+      bytesSaved: (index % 3 ? 0 : (index + 1) * 300 + 100) * MB, files: index % 3 ? 0 : 2,
+    })),
+  })
+  await page.goto('/#/')
+  const total = page.getByRole('region', { name: 'Total space saved' })
+  await expect(total.locator('[data-ok-mark]')).toHaveCSS('color',
+    await total.locator('.text-display').evaluate(node => getComputedStyle(node).color))
+  const savings = page.locator('.size-meter-saved')
+  await expect(savings).toHaveCount(3)
+  for (const fill of await savings.all()) await expect(fill).toHaveCSS('background-image', /linear-gradient/)
+  for (const region of ['Last finished', 'Recent results']) {
+    const fill = page.getByRole('region', { name: region }).locator('.size-meter-saved')
+    const share = await fill.evaluate(node => node.getBoundingClientRect().width / node.parentElement!.getBoundingClientRect().width)
+    expect(share).toBeCloseTo(352 / 512, 2)
+  }
+  const bars = page.locator('.saved-day-bar')
+  await expect(bars.first()).toHaveCSS('background-image', /linear-gradient/)
+  expect(await bars.first().evaluate(node => getComputedStyle(node).backgroundPosition))
+    .not.toEqual(await bars.last().evaluate(node => getComputedStyle(node).backgroundPosition))
+  await expect(page.getByRole('slider')).not.toContainText('a day on average')
+  await expect(page.locator('[data-saved-summary]')).toContainText('a day on average')
+  for (const width of [390, 320]) {
+    await page.setViewportSize({ width, height: 844 })
+    expect(await page.locator('main').evaluate(node => node.scrollWidth - node.clientWidth)).toBe(0)
+  }
+
+  await page.evaluate(() => localStorage.setItem('optimisarr.contrast', 'on'))
+  await page.reload()
+  await expect(bars.first()).toHaveCSS('background-image', 'none')
+  await expect(savings.first()).toHaveCSS('background-image', /repeating-linear-gradient/)
+  await expect(page.getByRole('region', { name: 'Last finished' })).toContainText('−69%')
+})
+
+test.describe('phone dashboard interactions', () => {
+  test.use({ hasTouch: true, viewport: { width: 390, height: 844 } })
+
+  test('tap to inspect daily savings, including empty days, and tap again to reset', async ({ page }) => {
+    await mockDashboard(page, {
+      daily: Array.from({ length: 30 }, (_, index) => ({
+        date: new Date(Date.UTC(2026, 8, 1 + index)).toISOString().slice(0, 10),
+        bytesSaved: index === 0 ? 512 * 1024 ** 2 : 0, files: index === 0 ? 1 : 0,
+      })),
+    })
+    await page.goto('/#/')
+    const plot = page.getByRole('slider')
+    const day = plot.locator('.saved-day')
+    const detail = page.locator('[data-saved-readout]')
+    await day.first().tap()
+    await expect(detail).toContainText('512 MB saved from 1 file')
+    await expect(plot).toHaveAttribute('aria-valuenow', '1')
+    await day.last().tap()
+    await expect(detail).toContainText('nothing finished')
+    await expect(plot).toHaveAttribute('aria-valuenow', '30')
+    await day.last().tap()
+    await expect(detail).toHaveText('Last 30 days: 512 MB saved')
+  })
+
+  test('online machines have filled violet dots and offline machines do not show stale load', async ({ page }) => {
+    await mockDashboard(page, {
+      workersAvailable: true,
+      workers: [
+        { id: 1, name: 'Studio', online: true, heldLeases: 0, cpuBusyFraction: 0.42, gpuBusyFraction: 0.25 },
+        { id: 2, name: 'Office', online: false, heldLeases: 0, cpuBusyFraction: 0.88, gpuBusyFraction: 0.61 },
+      ],
+    })
+    await page.goto('/#/')
+    const fleet = page.getByRole('region', { name: 'Fleet' })
+    await expect(fleet.getByText('2 of 3 reporting')).toBeVisible()
+    await expect(fleet.locator('.fleet-online')).toHaveCount(2)
+    const offline = fleet.getByRole('listitem').filter({ hasText: 'Office' })
+    await expect(offline).toContainText('Offline')
+    await expect(offline.locator('.fleet-online, .load-meter')).toHaveCount(0)
+    await expect(fleet.locator('.fleet-online').first()).toHaveCSS('background-color',
+      await page.locator('.load-meter .bg-accent').first().evaluate(node => getComputedStyle(node).backgroundColor))
+  })
 })

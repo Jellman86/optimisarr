@@ -1176,7 +1176,7 @@
           <div class="mt-6 mb-3 text-caption text-ink-3">{i18n.m.dashboard.this_server} · {i18n.m.queue.host_usage}</div>
           <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <UsageGraph label="CPU" data={activity.cpuHistory} current={activity.metrics?.cpuPercent ?? null} color="var(--accent)" />
-            {#if selectedJob.status === 'Transcoding'}<UsageGraph label="GPU" data={activity.gpuHistory} current={activity.metrics?.gpuPercent ?? null} color="var(--ink-3)" unavailable={gpuUnavailable} detail={activity.metrics?.gpuEngine} />{/if}
+            {#if selectedJob.status === 'Transcoding'}<UsageGraph label="GPU" data={activity.gpuHistory} current={activity.metrics?.gpuPercent ?? null} color="var(--pulse-orchid)" unavailable={gpuUnavailable} detail={activity.metrics?.gpuEngine} />{/if}
           </div>
         {/if}
 

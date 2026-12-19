@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Pulse highlights now carry through navigation, filters, file previews and the worker panels on Mac, Windows and Linux. Colour-blind mode underlines selected filters and tabs, outlines choices and distinguishes warnings from errors with dashed and solid outlines. Quality Lab marks recommendations with a star. The Queue’s **Remove** button is easier to read in dark mode. No migration.
+
+- The dashboard now highlights reclaimed space consistently across the lifetime total, last finished file and recent results. The daily chart uses Pulse colours and keeps the average label clear of the bars. Colour-blind mode uses a solid chart and striped savings. Tap a day to inspect it, or tap **Last problem** to read a worker’s full message. Offline machines no longer show old load readings on the dashboard. No migration.
+
 - Pulse is now the application icon across the web app, sidecars and installation artwork. Violet highlights actions such as **Save**. The colour band shows encoding progress, blue marks verification and successful results, gold indicates pauses and warnings, and raspberry flags errors. **Settings → System → Appearance → Colour-blind mode** adds striped encoding bars, heavier outlines and distinct stage markers in this browser. Older saved icon choices are accepted automatically. Already installed sidecars keep their bundled artwork until updated. No migration.
 
 - Update the bundled Windows and macOS sidecar ExifTool pin from 13.55 to 13.69 (updating its SourceForge Windows archive SHA-256, GitHub source commit SHA, macOS metadata tarball SHA-256, and installer smoke test) after SourceForge removed the archived 13.55 Windows zip. No migration.

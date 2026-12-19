@@ -97,6 +97,7 @@
   --bad-line: rgba(196, 22, 99, 0.32);
 
   --pulse-spectrum: linear-gradient(90deg, #7135c9, #ad259d 34%, #cc275a 64%, #c34b24 84%, #a66b00);
+  --pulse-orchid: #922789;
   --accent: #6d32bf;
   --accent-strong: #522494;
   --accent-soft: rgba(113, 53, 201, 0.10);
@@ -145,7 +146,7 @@ html.dark,
   --field-edge: rgba(255, 255, 255, 0.36);
   --field-edge-hover: rgba(255, 255, 255, 0.5);
   --switch-off: #78787f;
-  --control-on: #5b5b61;
+  --control-on: #46375c;
 
   --divide: rgba(255, 255, 255, 0.1);
   --divide-soft: rgba(255, 255, 255, 0.055);
@@ -181,6 +182,7 @@ html.dark,
   --bad-line: rgba(255, 113, 146, 0.33);
 
   --pulse-spectrum: linear-gradient(90deg, #a779ff, #e16cde 34%, #ff7192 64%, #ff9162 84%, #ffcc57);
+  --pulse-orchid: #eb9ce9;
   --accent: #c3a6ff;
   --accent-strong: #e2d2ff;
   --accent-soft: rgba(185, 153, 255, 0.15);
@@ -197,7 +199,7 @@ html.dark,
   --focus: #bf9dff;
   --tip: #3a3a3e;
   --tip-ink: #f5f5f7;
-  --tip-bad: #ff8fae;
+  --tip-bad: #ffbed2;
 }
 
 /* The tokens as Tailwind colours, so `text-ink-3`, `bg-panel`, `border-line`,
@@ -471,7 +473,7 @@ p {
   /* The row you are on is a tinted fill with its symbol lit in the accent, as in a macOS
      sidebar. Never a coloured rail down one edge. */
   .nav-button-active {
-    @apply font-semibold text-ink;
+    @apply font-semibold text-accent-strong;
     background: var(--accent-soft);
   }
   .nav-button-active > svg {
@@ -480,8 +482,7 @@ p {
   /* Carried only by the entries that can ask something of you. Tabular so a changing figure
      does not make the row twitch. */
   .nav-badge {
-    @apply ml-auto min-w-[1.5rem] rounded-full px-2 py-0.5 text-center text-micro font-semibold tabular-nums text-ink-2;
-    background: var(--lit);
+    @apply ml-auto min-w-[1.5rem] rounded-full px-2 py-0.5 text-center text-micro font-semibold tabular-nums;
   }
   .nav-button-inactive {
     @apply text-ink-2;
@@ -702,6 +703,14 @@ p {
     @apply text-ink;
     background: var(--lit);
   }
+  .btn-tinted {
+    background: var(--accent-soft);
+    color: var(--accent-strong);
+    box-shadow: none;
+  }
+  .btn-tinted:hover:not(:disabled) {
+    background: var(--accent-line);
+  }
   /* Sizes. Compact sits inside a table row or beside a line of text; large is the action a
      form or dialog exists for. An icon-only button is as wide as it is tall. */
   .btn-sm {
@@ -743,7 +752,7 @@ p {
   .segment-on,
   .segment[aria-pressed='true'],
   .segment[aria-selected='true'] {
-    @apply font-semibold text-ink;
+    @apply font-semibold text-accent-strong;
     background: var(--control-on);
     box-shadow: var(--lift-1);
   }
@@ -763,7 +772,7 @@ p {
   }
   .filter-pill-on,
   .filter-pill-on:hover {
-    @apply font-semibold text-ink;
+    @apply font-semibold text-accent-strong;
     background: var(--accent-soft);
   }
   /* An on/off filter that narrows whichever pill is chosen, such as "Interlaced". It is a raised
@@ -780,8 +789,8 @@ p {
   }
   .filter-toggle[aria-pressed='true'],
   .filter-toggle[aria-pressed='true']:hover {
-    @apply font-semibold text-ink;
-    background: var(--control-on);
+    @apply font-semibold text-accent-strong;
+    background: var(--panel);
     box-shadow: var(--lift-2);
   }
 
@@ -1139,9 +1148,11 @@ p {
   .data-table tbody tr:first-child td {
     border-top: 0;
   }
-  .data-table tbody tr:hover td,
-  .data-table tbody tr.selected-row td {
+  .data-table tbody tr:hover td {
     background: var(--lit);
+  }
+  .data-table tbody tr.selected-row td {
+    background: var(--accent-soft);
   }
   .data-table-compact th,
   .data-table-compact td {
@@ -1277,8 +1288,11 @@ p {
     .data-table tbody tr:is(:hover, .selected-row) td {
       background: none;
     }
-    .data-table tbody tr:is(:hover, .selected-row) {
+    .data-table tbody tr:hover {
       background: var(--lit);
+    }
+    .data-table tbody tr.selected-row {
+      background: var(--accent-soft);
     }
   }
 
@@ -1289,6 +1303,37 @@ p {
     background: var(--tip);
     color: var(--tip-ink);
     box-shadow: var(--lift-3);
+  }
+
+  /* Keep the check and signed figure together in tables and compact lists. */
+  [data-size-change='saved'] {
+    padding: 0.0625rem 0.375rem;
+    border-radius: 0.5rem;
+    background: var(--accent-soft);
+  }
+  [data-size-change='saved'] .ok-mark {
+    color: var(--accent);
+  }
+  .fleet-dot {
+    @apply size-2 flex-none rounded-full;
+    box-shadow: inset 0 0 0 1.5px var(--ink-4);
+  }
+  .fleet-online {
+    background: var(--accent);
+    box-shadow: 0 0 0 3px var(--accent-soft);
+  }
+  .load-gpu {
+    background: var(--pulse-orchid);
+  }
+  .enhanced .load-gpu {
+    background: repeating-linear-gradient(90deg, var(--pulse-orchid) 0 5px, var(--panel) 5px 6px);
+  }
+  .size-meter-saved {
+    background: var(--pulse-spectrum);
+    box-shadow: inset 2px 0 var(--panel);
+  }
+  .enhanced .size-meter-saved {
+    background: repeating-linear-gradient(60deg, transparent 0 4px, var(--panel) 4px 6px) var(--accent);
   }
 
   /* Progress bar: a determinate fill for transcoding, an indeterminate sweep for
@@ -1343,14 +1388,45 @@ p {
     outline: 1px solid var(--ink-2);
     outline-offset: 1px;
   }
+  /* Use a second cue for selections and urgency without changing target sizes.
+     Inset strokes leave the keyboard focus ring outside the control. */
+  .enhanced :is(.choice-selected, [role="option"][aria-selected="true"], .data-table tr.selected-row) {
+    box-shadow: inset 0 0 0 2px currentColor;
+  }
+  .enhanced :is(.badge, .chip, .nav-badge):is(.tone-warn, .tone-bad) {
+    outline: 1px solid currentColor;
+    outline-offset: -1px;
+  }
+  .enhanced :is(.badge, .chip, .nav-badge).tone-warn {
+    outline-style: dashed;
+  }
+  .enhanced .nav-button-active > .truncate,
+  .enhanced .nav-button-active,
+  .enhanced .filter-pill-on,
+  .enhanced .segment:is(.segment-on, [aria-pressed="true"], [aria-selected="true"]),
+  .enhanced .filter-toggle[aria-pressed="true"],
+  .enhanced button.text-accent,
   .enhanced a.text-accent {
     text-decoration: underline;
     text-underline-offset: .2em;
   }
   @media (forced-colors: active) {
-    .progress-track, .switch-track {
+    :is(.choice-selected, .nav-button-active, .filter-pill-on, .segment-on, .data-table tr.selected-row) {
+      outline: 2px solid Highlight;
+      outline-offset: -3px;
+    }
+    .fleet-dot {
       outline: 1px solid CanvasText;
     }
+    .fleet-online {
+      forced-color-adjust: none;
+      background: CanvasText;
+      box-shadow: none;
+    }
+    .load-meter, .size-meter, .progress-track, .switch-track {
+      outline: 1px solid CanvasText;
+    }
+    .load-meter > span, .enhanced .load-gpu, .size-meter > .flex-1, .enhanced .size-meter-saved,
     .enhanced .progress-fill, .progress-fill, .progress-indeterminate, .progress-indeterminate.progress-checking, .switch-knob, .stage-live {
       forced-color-adjust: none;
       background: Highlight;

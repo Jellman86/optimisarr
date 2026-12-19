@@ -96,13 +96,13 @@
     <div class="schedule-dispatch-head">
       <div>
         <p class="schedule-eyebrow">{i18n.m.schedule.dispatch_status}</p>
-        <h2 class="schedule-dispatch-title">
+        <h2 class="schedule-dispatch-title" class:text-accent={queueStatus.canStart} class:text-warn={!queueStatus.canStart}>
           {#if queueStatus.canStart}{i18n.m.schedule.queue_ready}
           {:else if queueStatus.manuallyPaused}{i18n.m.schedule.queue_paused}
           {:else}{i18n.m.schedule.queue_blocked}{/if}
         </h2>
       </div>
-      <button class="btn" onclick={() => router.go('/settings/encoding')}>{i18n.m.settings.room_encoding}</button>
+      <button class="btn btn-tinted" onclick={() => router.go('/settings/encoding')}>{i18n.m.settings.room_encoding}</button>
     </div>
     <p class="schedule-dispatch-reason" class:blocked={!queueStatus.canStart}>{dispatchExplanation}</p>
     {#if !queueStatus.canStart}<PlaybackHolds holds={queueStatus.playbackHolds ?? []} />{/if}
@@ -127,7 +127,7 @@
             <div class="schedule-library-head">
               <h3>{lib.name}</h3>
               {#if !lib.enabled}<span class="badge tone-muted">{i18n.m.libraries.badge_disabled}</span>
-              {:else if open}<span class="badge tone-ok">{i18n.m.schedule.in_window}</span>
+              {:else if open}<span class="badge tone-accent">{i18n.m.schedule.in_window}</span>
               {:else}<span class="badge tone-neutral">{i18n.m.schedule.outside_window}</span>{/if}
             </div>
             <div class="schedule-window">
@@ -159,7 +159,7 @@
 <style>
   .schedule-dispatch-head, .schedule-section-head, .schedule-library-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 1rem; }
   .schedule-eyebrow, .schedule-window > span, .schedule-metrics dt, .schedule-library-facts dt { color: var(--ink-3); font-size: .75rem; font-weight: 600; }
-  .schedule-dispatch-title { color: var(--ink); font-size: var(--text-title); font-weight: 650; letter-spacing: -.02em; line-height: 1.25; margin-top: .35rem; }
+  .schedule-dispatch-title { font-size: var(--text-title); font-weight: 650; letter-spacing: -.02em; line-height: 1.25; margin-top: .35rem; }
   .schedule-dispatch-reason { color: var(--ink-2); font-size: .875rem; line-height: 1.5; margin-top: 1rem; overflow-wrap: anywhere; }
   .schedule-dispatch-reason.blocked { color: var(--warn); }
   .schedule-metrics { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .75rem; margin-top: 1.25rem; }

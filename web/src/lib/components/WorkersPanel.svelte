@@ -1,4 +1,5 @@
 <script lang="ts">
+  import LoadMeter from './LoadMeter.svelte'
   import WorkerDiagnosticDownload from './WorkerDiagnosticDownload.svelte'
   // Remote transcoding sidecars: pair one with a PIN, see what is paired, revoke it.
   // Loads its own data so it can be dropped into the Settings "Workers" tab without the
@@ -180,7 +181,7 @@
 
   const amber = 'tone-warn'
   const grey = 'tone-muted'
-  const green = 'tone-ok'
+  const online = 'tone-accent'
 
   function status(worker: Worker): { label: string; classes: string } {
     if (worker.revokedAt) return { label: i18n.m.workers.status_revoked, classes: grey }
@@ -196,7 +197,7 @@
       }
     }
     if (worker.maxConcurrency <= 0) return { label: i18n.m.workers.status_drained, classes: amber }
-    return { label: i18n.m.workers.status_online, classes: green }
+    return { label: i18n.m.workers.status_online, classes: online }
   }
 
   function paired(worker: Worker): string {
@@ -353,9 +354,7 @@
                 {#if worker.cpuBusyFraction != null}
                   <span class="flex items-center gap-1.5">
                     <span class="text-ink-3">{i18n.m.workers.cpu_label}</span>
-                    <span class="h-1.5 w-16 overflow-hidden rounded-full bg-sunken">
-                      <span class="block h-full rounded-full bg-accent" style="width: {Math.round(worker.cpuBusyFraction * 100)}%"></span>
-                    </span>
+                    <LoadMeter resource="cpu" percent={Math.round(worker.cpuBusyFraction * 100)} compact />
                     <span class="tabular-nums">{Math.round(worker.cpuBusyFraction * 100)}%</span>
                   </span>
                 {/if}
@@ -366,9 +365,7 @@
                        conclude the accelerator is idle. -->
                   <span class="flex items-center gap-1.5">
                     <span class="text-ink-3">{i18n.m.workers.gpu_label}</span>
-                    <span class="h-1.5 w-16 overflow-hidden rounded-full bg-sunken">
-                      <span class="block h-full rounded-full bg-ink-3" style="width: {Math.round(worker.gpuBusyFraction * 100)}%"></span>
-                    </span>
+                    <LoadMeter resource="gpu" percent={Math.round(worker.gpuBusyFraction * 100)} compact />
                     <span class="tabular-nums">{Math.round(worker.gpuBusyFraction * 100)}%</span>
                     <InfoTip label={t(i18n.m.common.about_information, { label: i18n.m.workers.gpu_label })} text={i18n.m.workers.gpu_hint} />
                   </span>

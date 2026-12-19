@@ -596,7 +596,7 @@
               <span class="absolute left-[0.9rem] top-8 hidden h-[calc(100%-1.25rem)] w-px bg-line-soft md:block"></span>
             {/if}
             <div class="relative flex flex-col items-center text-center md:flex-row md:items-start md:gap-3 md:text-left" >
-              <span class="flex h-7 w-7 flex-none items-center justify-center rounded-full text-xs font-bold {number <= (setup.state?.completedStep ?? 0) ? 'tone-ok' : number === viewStep ? 'tone-accent' : 'bg-panel text-ink-3 shadow-[var(--lift-1)]'}">
+              <span class="flex h-7 w-7 flex-none items-center justify-center rounded-full text-xs font-bold {number <= (setup.state?.completedStep ?? 0) ? 'tone-ok' : number === viewStep ? 'bg-accent-fill text-accent-on' : 'bg-panel text-ink-3 shadow-[var(--lift-1)]'}">
                 {#if number <= (setup.state?.completedStep ?? 0)}<Icon name="check" class="h-4 w-4" />{:else}{number}{/if}
               </span>
               <span class="hidden min-w-0 pt-0.5 md:block">
@@ -751,7 +751,7 @@
                           onchange={() => (form.ruleProfile = preset.profile)} aria-describedby={`setup-preset-${preset.profile}`} />
                         <span class="min-w-0">
                           <span class="font-semibold text-ink">{presetName(preset.profile, i18n.m)}</span>
-                          {#if preset.recommended}<span class="badge tone-ok ml-2">{w.preset_recommended}</span>{/if}
+                          {#if preset.recommended}<span class="badge tone-accent ml-2">{w.preset_recommended}</span>{/if}
                           <span id={`setup-preset-${preset.profile}`} class="mt-1 block text-sm leading-6 text-ink-3">{preset.info}</span>
                         </span>
                       </label>

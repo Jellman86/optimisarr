@@ -130,6 +130,7 @@
       <button
         class="nav-button relative"
         class:nav-button-active={isActive(item.path)}
+        aria-current={isActive(item.path) ? 'page' : undefined}
         class:nav-button-inactive={!isActive(item.path)}
         aria-label={railCollapsed ? (showActivity ? `${item.label} · ${activity.hardwareActive ? i18n.m.app.encoding_on_gpu : i18n.m.app.encoding_on_cpu}` : item.label) : undefined}
         title={railCollapsed ? item.label : undefined}
@@ -144,7 +145,7 @@
         {#if !railCollapsed}
           <span class="truncate">{item.label}</span>
           {#if !showActivity && badge(item.path)}
-            <span class="nav-badge">{badge(item.path)}</span>
+            <span class="nav-badge {item.path === '/quarantine' ? 'tone-warn' : 'tone-accent'}">{badge(item.path)}</span>
           {/if}
           {#if showActivity}
             <!-- A throbbing GPU chip means the GPU is doing the work; a snail means it's grinding

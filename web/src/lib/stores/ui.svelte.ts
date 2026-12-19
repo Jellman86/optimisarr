@@ -21,8 +21,9 @@ function createTheme() {
     enhanced = event.matches
     apply()
   })
-  let mode = $state<ThemeMode>(parseThemeMode(storedPreference(THEME_STORAGE_KEY)))
-  let dark = $state(resolveDark(mode, media?.matches ?? false))
+  const initialMode = parseThemeMode(storedPreference(THEME_STORAGE_KEY))
+  let mode = $state<ThemeMode>(initialMode)
+  let dark = $state(resolveDark(initialMode, media?.matches ?? false))
 
   // The browser chrome (iOS Safari's toolbar, Android's status bar) takes the page ground so
   // the app never sits in a differently coloured frame. Read from the stylesheet rather than

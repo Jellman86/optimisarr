@@ -190,6 +190,9 @@ for (const scheme of ['light', 'dark'] as const) {
     await expect(bar.getByRole('button', { name: 'Remove' })).toBeVisible()
     await expect(bar.getByRole('button', { name: 'Clear selection' })).toBeVisible()
 
+    // Check the settled toolbar. During the crossfade both sets of controls are translucent.
+    await expect(bar).toHaveCSS('opacity', '1')
+    await bar.getByRole('button', { name: 'Remove' }).hover()
     const scan = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag21aa']).analyze()
     expect(scan.violations, JSON.stringify(scan.violations.map(v => ({ id: v.id, nodes: v.nodes.map(n => n.target) })))).toEqual([])
   })

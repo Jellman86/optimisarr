@@ -7,6 +7,7 @@
     // Half a circle: the page wears the scheme the system asks for rather than a pinned one.
     auto: 'M12 3a9 9 0 1 1 0 18a9 9 0 1 1 0-18M12 3v18',
     check: 'M5 13l4 4L19 7',
+    star: 'M12 3l2.8 5.7 6.3.9-4.6 4.4 1.1 6.3-5.6-3-5.6 3 1.1-6.3-4.6-4.4 6.3-.9Z',
     'arrow-up-right': 'M7 17 17 7M7 7h10v10',
     'shield-check': 'M12 3 3 7v5c0 5 9 9 9 9s9-4 9-9V7zM8 12l3 3 5-6',
     tv: 'M4 7h16v13H4zM8 3l4 4 4-4',

@@ -34,6 +34,8 @@ const routes = [
 ] as const
 
 const viewports = [
+  { name: 'colour-blind desktop light', width: 1440, height: 900, theme: 'light', enhanced: true },
+  { name: 'colour-blind phone dark', width: 390, height: 844, theme: 'dark', enhanced: true },
   { name: 'desktop dark', width: 1440, height: 900, theme: 'dark' },
   { name: 'wide desktop light', width: 1600, height: 900, theme: 'light' },
   { name: 'laptop light', width: 1024, height: 768, theme: 'light' },
@@ -117,6 +119,7 @@ for (const viewport of viewports) {
     test.setTimeout(180_000)
     await page.setViewportSize({ width: viewport.width, height: viewport.height })
     await page.emulateMedia({ colorScheme: viewport.theme, reducedMotion: 'reduce' })
+    if ('enhanced' in viewport) await page.addInitScript(() => localStorage.setItem('optimisarr.contrast', 'on'))
     await page.addInitScript(theme => localStorage.setItem('optimisarr.theme', theme), viewport.theme)
     const unexpected = await mockApp(page)
     const pageErrors: string[] = []
@@ -131,6 +134,7 @@ for (const viewport of viewports) {
       if ('fontScale' in viewport) {
         await page.locator('html').evaluate((element, scale) => { element.style.fontSize = `${scale * 100}%` }, viewport.fontScale)
       }
+      if ('enhanced' in viewport) await expect(page.locator('html')).toHaveClass(/enhanced/)
       const layout = await measure(page)
       if (viewport.name === 'large text' && name === 'dashboard') {
         const columns = await page.locator('.dashboard-grid').evaluate(element => getComputedStyle(element).gridTemplateColumns.split(' ').length)
@@ -262,3 +266,17 @@ for (const probeViewport of [{ name: 'desktop', width: 1440, height: 900, theme:
     expect([...unexpected]).toEqual([])
   })
 }
+
+test('colour-blind mode marks the current page, filters and choices without relying on colour', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await page.addInitScript(() => localStorage.setItem('optimisarr.contrast', 'on'))
+  await mockApp(page)
+  await page.goto('/#/queue')
+  const current = page.locator('aside .nav-button[aria-current="page"]').first()
+  await expect(current).toContainText('Queue')
+  await expect(current).toHaveCSS('text-decoration-line', 'underline')
+  const filter = page.locator('.filter-pill-on').first()
+  await expect(filter).toHaveCSS('text-decoration-line', 'underline')
+  await page.goto('/#/libraries/1/configure')
+  await expect(page.locator('.segment-on, .segment[aria-selected=true], .segment[aria-pressed=true]').first()).toHaveCSS('text-decoration-line', 'underline')
+})

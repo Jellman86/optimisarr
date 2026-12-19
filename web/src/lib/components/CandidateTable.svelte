@@ -175,7 +175,7 @@
       </td>
       <td>
         {#if candidate.eligible}
-          <span class="badge tone-ok">{i18n.m.shared.eligible}</span>
+          <span class="badge tone-accent">{i18n.m.shared.eligible}</span>
         {:else}
           <span class="badge tone-muted">{i18n.m.shared.skipped}</span>
         {/if}

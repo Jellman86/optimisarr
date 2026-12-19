@@ -29,7 +29,7 @@
     unexplained: () => i18n.m.dashboard.state_unexplained,
   }
 
-  let tone = $derived(current?.severity === 'live' ? 'text-accent' : current?.severity === 'attention' ? 'text-bad' : 'text-ink')
+  let tone = $derived(current?.severity === 'live' ? 'text-accent' : current?.severity === 'attention' ? 'text-bad' : current?.severity === 'held' ? 'text-warn' : 'text-ink')
   let capacity = $derived(queue ? localWorkloadCapacity(queue) : null)
   let slots = $derived(capacity ? `${queue?.runningJobs ?? 0} / ${capacity}` : `${queue?.runningJobs ?? 0}`)
   // Only a server with workers shows their slots; one without them has nothing to count.
@@ -70,6 +70,8 @@
       <Thumbnail src={holds[0].artworkUrl} size="sm" shape={holds[0].kind === 'Track' ? 'square' : 'portrait'} />
     {:else if current?.severity === 'live'}
       <span class="h-2 w-2 flex-none live-marker animate-pulse rounded-full bg-accent" aria-hidden="true"></span>
+    {:else if current?.severity === 'held'}
+      <span class="h-2 w-2 flex-none rounded-full bg-warn" aria-hidden="true"></span>
     {:else if current?.severity === 'attention'}
       <span class="h-2 w-2 flex-none rounded-full bg-bad" aria-hidden="true"></span>
     {:else}

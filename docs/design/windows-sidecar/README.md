@@ -12,16 +12,21 @@ accent and contrast settings; progress motion respects the system animation pref
 
 What the two share is everything a person reads: the order of the panel, its wording, the three
 readings (**CPU load**, **GPU load**, **Free space**), the stage line under a job title ("Encoding ·
-hevc_nvenc"), the line under the progress bar ("0:12:31 encoded") and the status chip. The chip's
-colours are the web interface's tones, chosen to stay apart under colour-blindness: success is blue
-rather than green. Both clients write those values exactly as `web/src/app.css` does, and
+hevc_nvenc"), the line under the progress bar ("0:12:31 encoded") and the status chip.
+
+A filled violet dot indicates a connection. A hollow ring indicates no connection.
+The status chip names the state. CPU uses violet, GPU uses orchid, and percentages
+stay visible. Encoding uses the Pulse band, transfers use violet and verification
+uses blue. The sweep indicates activity when the total duration is unknown.
+High contrast adds meter outlines. On the Mac, Differentiate Without Colour
+adds notches for encoding and GPU activity. Both clients write those values exactly as `web/src/app.css` does, and
 `scripts/tests/test_sidecar_theme.py` fails if either drifts.
 
 | Meaning | Chip | Tone | Platform |
 | --- | --- | --- | --- |
-| A job is running | Working | ok (blue) | both |
-| Connected, waiting for work | Ready | ok (blue) | both |
-| New jobs paused | Paused | info (graphite) | both |
+| A job is running | Working | accent (violet) | both |
+| Connected, waiting for work | Ready | accent (violet) | both |
+| New jobs paused | Paused | warn (gold) | both |
 | Shutdown armed | Shutdown armed | warn (gold) | both |
 | Server cannot be reached | No server | warn (gold) | both |
 | Not paired | Not paired | info (graphite) | both |
