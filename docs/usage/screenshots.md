@@ -16,6 +16,7 @@ The server keeps authority over replacement and quarantine; workers return candi
 | Explore | What it shows |
 |---|---|
 | [Dashboard](../images/optimisarr-dashboard-dark.png) | Lifetime savings, recent results and service health. |
+| [Phone dashboard](../images/optimisarr-dashboard-mobile-dark.png) | Last finished file, worker load and daily savings while the queue is idle. |
 | [Libraries](../images/optimisarr-libraries-dark.png) | Media paths, presets and workflow controls. |
 | [Inventory](../images/optimisarr-inventory-dark.png) | Discovered files and their media facts. |
 | [Quarantine review](../images/optimisarr-quarantine-review-dark.png) | Original/candidate comparison and verification before a decision. |

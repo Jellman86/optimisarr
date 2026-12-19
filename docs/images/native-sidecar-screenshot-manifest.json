@@ -4,7 +4,7 @@
  "platforms": {
   "macos": {
    "applicationVersion": "0.2.30",
-   "uiRevision": "ef39371201725e4cd74000c903867ee71d7b5520",
+   "uiRevision": "984dc8b4fbc717bce9aa50b5970e37550db021ef",
    "source": "sidecars/macos/Sources/OptimisarrSidecar",
    "renderer": "Release build rendered offscreen with --render-menu on macOS",
    "spectrum": "Measured three-second generated chirp from web/scripts/fixtures/sidecar-spectrum.jpg",
@@ -12,90 +12,91 @@
     {
      "file": "optimisarr-sidecar-macos-encoding.png",
      "rendererFile": "encoding.png",
-     "sha256": "cb50018075eb1f25f711224a220bb7eebcae81181fa9cbd29a899cbcaf84707f"
+     "sha256": "a72b57e0980cfa2eafd94d44c9c188c6c1fdb5303611b6d3872dce666c81f662"
     },
     {
      "file": "optimisarr-sidecar-macos-light-encoding.png",
      "rendererFile": "light-encoding.png",
-     "sha256": "8810971c088adc51624566fcf701ea5d4ba17669f0c38be49a7756871f8639d7"
+     "sha256": "5a3144a6b52ea7766363c44847845fe8562ec23bfb84f421d2dd39943c972966"
     },
     {
      "file": "optimisarr-sidecar-macos-details.png",
      "rendererFile": "details.png",
-     "sha256": "c8fac4c3d5c81c7292dd996272098691f8a1168f3bbf54d879033db9a8826b52"
+     "sha256": "4ea9f6dbce770f238776713724e0261e5fd666c227eb846b4b4914f8d71a4662"
     },
     {
      "file": "optimisarr-sidecar-macos-light-details.png",
      "rendererFile": "light-details.png",
-     "sha256": "8b448b11de0f2484071f3a4330bcb9061e0c855b63156b05838c6c67b50911a7"
+     "sha256": "84d71e34e0bfbaa4c8427b81820b19ca46da335da8e71cc29dd33343758401a9"
     },
     {
      "file": "optimisarr-sidecar-macos-preferences.png",
      "rendererFile": "preferences.png",
-     "sha256": "979b4d8693cc5e77f7e65f9dcce0f0b97431e583b06fb754548f7a315a32b830"
+     "sha256": "fe6558ba4c71509ba223045d75d9de87877e16565cac20c07bd1e1761017c920"
     },
     {
      "file": "optimisarr-sidecar-macos-light-preferences.png",
      "rendererFile": "light-preferences.png",
-     "sha256": "a1d39ed3e7f409fca0c85c882030808a29b1d227f0475df4b404fcaf24026637"
+     "sha256": "2700176125a0386702ddecd182d75870efd59c28b9059feffbaa3b3f15744bcf"
     },
     {
      "file": "optimisarr-sidecar-macos-shutdown.png",
      "rendererFile": "shutdown-countdown.png",
-     "sha256": "99f7f4f788e693ba5f811fa467c34fa652b2de346fbe48f572b0611a595ab639"
+     "sha256": "3a7c1b0bdf09e76c41380f53ac0db969411aa57d1c94b53b5552ca2e40c53b22"
     },
     {
      "file": "optimisarr-sidecar-macos-light-shutdown.png",
      "rendererFile": "light-shutdown-countdown.png",
-     "sha256": "b6ad291095fdf2f5cf36a0eeec35e87100a94201e424bae81cb1b57c70ee18e4"
+     "sha256": "645caa27f7a1428ac19b36355ef47d534b75bd864f895d392ac4f4e9fbf9325a"
     },
     {
      "file": "optimisarr-sidecar-macos-audio.png",
      "rendererFile": "audio.png",
-     "sha256": "c3907bc6cee67c29e8b941845c6dd00ba8ab8d202b1801d2a43cdbf937f4d41e"
+     "sha256": "c784f47c24e4f9d83d081aee735fc8dfaf79027746feb97c192f9d0bb66ba944"
     },
     {
      "file": "optimisarr-sidecar-macos-audio-light.png",
      "rendererFile": "light-audio.png",
-     "sha256": "097f5f37cf49c46e9861af56291dcd97d42c29169cece042f15528c6f49e75ad"
+     "sha256": "411a12f08678cca3b4eb3b6569b418f8d46d2d9f3c4a1ffc24182aa3b986cf2d"
     },
     {
      "file": "optimisarr-sidecar-macos-idle.png",
      "rendererFile": "connected-idle.png",
-     "sha256": "0b69061d5e501bd8c7f9aa201a8d5070072e6c5644e67fa0ff0f5ee4fb6369b2"
+     "sha256": "c13a6b1e1dac050bae89fa0f81a75e16a6d8972b5c26ce29db0bcf44eff992be"
     },
     {
      "file": "optimisarr-sidecar-macos-light-idle.png",
      "rendererFile": "light-connected-idle.png",
-     "sha256": "36e01c7f957a10ff77c4c49498605303786b3755ee2f81c571a5c67fd38870d2"
+     "sha256": "a3e520ed9a892eef1c9e034bfec21436310ed30c2e36075a8c0d47006ded88a5"
     },
     {
      "file": "optimisarr-sidecar-macos-pairing.png",
      "rendererFile": "unpaired.png",
-     "sha256": "21b581d0d2fb69e462fc85ee77368f0273463d11de05ed51cc7720ae47025912"
+     "sha256": "35219c39fdc1dbb54ff912b2a409b96e12836a24e82dd7c401b679deaae2c067"
     },
     {
      "file": "optimisarr-sidecar-macos-light-pairing.png",
      "rendererFile": "light-unpaired.png",
-     "sha256": "c4075f6f74faf5fe81f1ee1df77a29828b51f924fe12ae5033d0b5302416680e"
+     "sha256": "d9e4c504e643a135dfc35a9ee23d07a177ad7c786fb10d9e45f462d1bd11bdc0"
     },
     {
      "file": "optimisarr-sidecar-macos-two-jobs.png",
      "rendererFile": "two-jobs.png",
-     "sha256": "9ee2cb9a556b8d6287cdfa80bc3ac91d62b422464663bf7ae1425a432619766b"
+     "sha256": "264d71bfdde04c72db01f895394cccecf3aa845f3f91ae5df0a5fbcc7eaf0581"
     },
     {
      "file": "optimisarr-sidecar-macos-light-two-jobs.png",
      "rendererFile": "light-two-jobs.png",
-     "sha256": "d0f65eee8b454bb0b11337fa4672b12f3db221d15ba8d5dc6c87beccacdf0b9a"
+     "sha256": "a20d3e8ceb9ee2169d681861e36eb6f4b6b23199f73328abf536a3310285f7a4"
     }
    ],
-   "rendererRevision": "ef39371201725e4cd74000c903867ee71d7b5520",
+   "rendererRevision": "984dc8b4fbc717bce9aa50b5970e37550db021ef",
    "rendererFiles": {
     "Directory.Build.props": "2489b7c630c0e53f2f496d80c22418a39b4a107929a8b7ee3241e7f8a8a98286",
-    "sidecars/macos/Sources/OptimisarrSidecar/Instrument.swift": "a74b0d8ae25838a81a183174a69d902d435063fb0676b725b4a24cade4990c8d",
-    "sidecars/macos/Sources/OptimisarrSidecar/MenuBarIcon.swift": "f211b3bc97ea8f82cd14a437ce4e8812d8f73e3df54c0c996bfad9f0dd143455",
+    "sidecars/macos/Sources/OptimisarrSidecar/Instrument.swift": "2172bf6c1cc0749b769866b65c1ec28bd610630a1b7611745223963b849c9600",
+    "sidecars/macos/Sources/OptimisarrSidecar/MenuBarIcon.swift": "6a2bd0ec7254890accb7022216e0e0f5dac1f1bc3886b442ef9f9364797347b7",
     "sidecars/macos/Sources/OptimisarrSidecar/MenuRenderer.swift": "2444c001383deef83bbe143181d511c6ea8f28a586a9a725a8c9a84f8683934f",
+    "sidecars/macos/Sources/OptimisarrSidecar/PulseMeters.swift": "aa5b65a1d2af1d73f2b6df216f3d2014153ba05f43c6b296b6a9cb86d29ab770",
     "sidecars/macos/Sources/OptimisarrSidecar/Resources/BrandMark.png": "aed9648e2474f96fd9861819d14cf7c2a72fb80024b5563bf4b4bc88c929da66",
     "sidecars/macos/Sources/OptimisarrSidecar/Resources/BrandMarkLight.png": "47125bca13e97cf3f9295751da83cd8f24e5563b24b7919a374261fa9034e75b",
     "sidecars/macos/Sources/OptimisarrSidecar/Resources/BrandMotion.png": "cae25242f476fcb634f1637c233173339d399fb4fe06b62c711c09f5845452ed",
