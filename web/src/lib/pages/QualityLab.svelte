@@ -688,9 +688,9 @@
     </ol>
   {/if}
 
-  {#if error}<div role="alert"><Banner kind="error" class="mb-5">{error}</Banner></div>{/if}
+  {#if error}<Banner kind="error" class="mb-5">{error}</Banner>{/if}
   {#if playbackError}
-    <div role="alert"><Banner kind="error" class="mb-5">{i18n.m.calibration.playback_error}</Banner></div>
+    <Banner kind="error" class="mb-5">{i18n.m.calibration.playback_error}</Banner>
     {#if !revealed}<button class="btn mb-5" onclick={checkAnother}>{i18n.m.calibration.check_another}</button>{/if}
   {/if}
 
@@ -780,7 +780,7 @@
     </section>
   {:else if session.status === 'Failed'}
     <section class="card mx-auto max-w-2xl space-y-4 p-6 sm:p-8">
-      <div role="alert" tabindex="-1" data-quality-focus="failed"><Banner kind="error">{session.error ?? i18n.m.calibration.failed}</Banner></div>
+      <div tabindex="-1" data-quality-focus="failed"><Banner kind="error">{session.error ?? i18n.m.calibration.failed}</Banner></div>
       <button class="btn" onclick={checkAnother}>{i18n.m.calibration.check_another}</button>
     </section>
   {:else}

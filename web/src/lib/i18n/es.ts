@@ -547,7 +547,8 @@ language: {
     health_ok: "Correcto",
     // Dashboard results
     recent_results: 'Resultados recientes',
-    recent_results_hint: 'Cada archivo superó la verificación antes de sustituir a su original.',
+    recent_results_hint: 'Cada archivo se comprobó antes de ponerlo en su sitio.',
+    history_unavailable: 'Aún no se ha podido cargar. Se volverá a intentar en breve.',
     recent_results_empty: 'Aún no se ha optimizado nada. Los archivos terminados aparecen aquí con su tamaño antes y después.',
     queue_history: 'Historial de la cola',
     col_title: 'Título',
@@ -834,9 +835,9 @@ empty: 'Aún no hay contenido aquí. Añade una biblioteca y escanéala desde la
     confirm_clear_pending_other:
       '¿Limpiar {count} trabajos pendientes (en cola + listos para reemplazar) y detener todo lo que esté en ejecución?\n\nNo se modifican los archivos originales. Los trabajos listos para reemplazar pierden su salida optimizada y se volverán a codificar si se ponen en cola de nuevo.',
     confirm_replace:
-      '¿Reemplazar el original con la salida verificada?\n\nEl original se mueve primero a la cuarentena y se puede revertir en cualquier momento.',
+      '¿Reemplazar el original con la salida verificada?\n\nEl original se mueve primero a la cuarentena.',
     confirm_replace_all:
-      '¿Reemplazar las {count} salidas verificadas?\n\nCada original se mueve a la cuarentena antes del reemplazo y se puede revertir en cualquier momento.',
+      '¿Reemplazar las {count} salidas verificadas?\n\nCada original se mueve a la cuarentena antes del reemplazo.',
     now_encoding: 'Codificando ahora',
     now_probing: 'Sondeando ahora',
     now_verifying: 'Verificando ahora',

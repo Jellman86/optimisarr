@@ -302,7 +302,7 @@
             <h2 id="quarantine-decision" class="text-label font-semibold text-ink">{i18n.m.quarantine.decision_title}</h2>
             <p class="mt-1 max-w-3xl text-caption text-ink-3">{i18n.m.quarantine.action_note}</p>
           </div>
-          {#if error}<div class="w-full" role="alert"><Banner kind="error">{error}</Banner></div>{/if}
+          {#if error}<div class="w-full"><Banner kind="error">{error}</Banner></div>{/if}
           <div class="flex w-full flex-wrap gap-3 sm:w-auto">
             <button class="btn btn-lg btn-primary max-sm:flex-auto" onclick={() => decide(r, 'approve')} disabled={busy}><Icon name="check" />{busyId === r.id ? i18n.m.quarantine.working : i18n.m.quarantine.approve_free_space}</button>
             <button class="btn btn-lg btn-danger max-sm:flex-auto" onclick={() => decide(r, 'reject')} disabled={busy}><Icon name="rotate" />{i18n.m.quarantine.reject_roll_back}</button>

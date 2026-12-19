@@ -553,7 +553,8 @@ export const de: Messages = {
     health_ok: "Gesund",
     // Dashboard results
     recent_results: 'Neueste Ergebnisse',
-    recent_results_hint: 'Jede Datei hat die Prüfung bestanden, bevor sie ihr Original ersetzt hat.',
+    recent_results_hint: 'Jede Datei wurde geprüft, bevor sie übernommen wurde.',
+    history_unavailable: 'Das konnte noch nicht geladen werden. Es wird gleich erneut versucht.',
     recent_results_empty: 'Noch nichts optimiert. Fertige Dateien erscheinen hier mit ihrer Größe vorher und nachher.',
     queue_history: 'Warteschlangenverlauf',
     col_title: 'Titel',
@@ -840,9 +841,9 @@ filter_all: 'Alle ({count})',
     confirm_clear_pending_other:
       '{count} ausstehende Aufgaben (eingereiht + bereit zum Ersetzen) löschen und alles Laufende stoppen?\n\nEs werden keine Originaldateien angetastet. Aufgaben mit Status „Bereit zum Ersetzen“ verlieren ihre optimierte Ausgabe und werden bei erneutem Einreihen neu kodiert.',
     confirm_replace:
-      'Das Original durch die geprüfte Ausgabe ersetzen?\n\nDas Original wird zuerst in Quarantäne verschoben und kann jederzeit rückgängig gemacht werden.',
+      'Das Original durch die geprüfte Ausgabe ersetzen?\n\nDas Original wird zuerst in Quarantäne verschoben.',
     confirm_replace_all:
-      'Alle {count} geprüften Ausgaben ersetzen?\n\nJedes Original wird vor dem Ersetzen in Quarantäne verschoben und kann jederzeit wiederhergestellt werden.',
+      'Alle {count} geprüften Ausgaben ersetzen?\n\nJedes Original wird vor dem Ersetzen in Quarantäne verschoben.',
     now_encoding: 'Kodiert gerade',
     now_probing: 'Analysiert gerade',
     now_verifying: 'Prüft gerade',

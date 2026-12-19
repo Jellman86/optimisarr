@@ -329,7 +329,7 @@
   </PageHeader>
   {#if libraryError}<Banner kind="error" class="mb-4">{libraryError}</Banner>{/if}
   {#if error}<Banner kind="error" class="mb-4">{error}<button class="btn ml-3" onclick={reload}>{i18n.m.setup.retry}</button></Banner>{/if}
-  {#if probeError && !selected}<div role="alert"><Banner kind="error" class="mb-4">{probeError}</Banner></div>{/if}
+  {#if probeError && !selected}<Banner kind="error" class="mb-4">{probeError}</Banner>{/if}
   {#if probeMessage && !selected}<p class="callout tone-ok mb-4" role="status">{probeMessage}</p>{/if}
   <div class="inventory-toolbar">
     <div class="flex min-w-0 flex-wrap items-center gap-1">

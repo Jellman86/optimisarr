@@ -9,7 +9,7 @@
   import SizeChange from './SizeChange.svelte'
   import Thumbnail from './Thumbnail.svelte'
 
-  let { results }: { results: OptimisationResult[] | null } = $props()
+  let { results, unavailable = false }: { results: OptimisationResult[] | null; unavailable?: boolean } = $props()
 
   let now = $state(new Date())
   $effect(() => {
@@ -22,13 +22,13 @@
 <section class="results card @container flex h-full flex-col overflow-clip" aria-labelledby="recent-results-heading">
   <PanelHeader as="h2" id="recent-results-heading" title={i18n.m.dashboard.recent_results} hint={i18n.m.dashboard.recent_results_hint} hintClass="hidden @min-[88rem]:inline">
     {#snippet trailing()}
-      <button class="rounded text-xs font-semibold text-accent hover:underline focus-ring" onclick={() => router.go('/queue')}>
+      <button class="touch-area rounded text-xs font-semibold text-accent hover:underline focus-ring" onclick={() => router.go('/queue')}>
         {i18n.m.dashboard.queue_history}
       </button>
     {/snippet}
   </PanelHeader>
 
-  <DataTable bare density="compact" rowCount={results?.length ?? 0} loading={results === null} labelledby="recent-results-heading">
+  <DataTable bare density="compact" rowCount={results?.length ?? 0} loading={results === null && !unavailable} labelledby="recent-results-heading">
     {#snippet head()}
       <tr>
         <th scope="col" class="data-table-primary">{i18n.m.dashboard.col_title}</th>
@@ -73,7 +73,7 @@
       </tr>
     {/each}
     {#snippet loadingState()}<div class="h-40 w-full animate-pulse rounded-lg bg-[var(--lit)]" aria-hidden="true"></div><span class="sr-only">{i18n.m.common.loading_short}</span>{/snippet}
-    {#snippet empty()}{i18n.m.dashboard.recent_results_empty}{/snippet}
+    {#snippet empty()}{unavailable ? i18n.m.dashboard.history_unavailable : i18n.m.dashboard.recent_results_empty}{/snippet}
   </DataTable>
 </section>
 

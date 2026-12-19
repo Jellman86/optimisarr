@@ -142,7 +142,7 @@
               <Thumbnail mediaFileId={job.mediaFileId} size="sm" />
               <button
                 type="button"
-                class="block min-w-0 flex-1 truncate rounded-sm text-left text-sm font-medium text-ink hover:underline focus-ring"
+                class="touch-target block min-w-0 flex-1 truncate rounded-sm text-left text-sm font-medium text-ink hover:underline focus-ring"
                 onclick={() => router.go('/queue')}
                 title={job.relativePath ?? undefined}
               >{title.primary ?? fileName(job.relativePath)}{#if title.episode}{' '}<span class="font-normal text-ink-3">{[title.episode, title.secondary].filter(Boolean).join(' · ')}</span>{/if}</button>
@@ -210,7 +210,7 @@
     {#if hidden > 0}
       <button
         type="button"
-        class="hairline-t w-full px-4 py-2.5 text-left text-xs text-ink-3 transition-colors hover:text-accent focus-ring-inset"
+        class="touch-target hairline-t w-full px-4 py-2.5 text-left text-xs text-ink-3 transition-colors hover:text-accent focus-ring-inset"
         onclick={() => router.go('/queue')}
       >{t(i18n.m.dashboard.in_flight_more, { count: hidden.toLocaleString() })}</button>
     {/if}

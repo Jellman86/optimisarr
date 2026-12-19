@@ -5,7 +5,7 @@
   import { savingsBars } from '../savings-chart'
   import PanelHeader from './PanelHeader.svelte'
 
-  let { days }: { days: DailySaving[] | null } = $props()
+  let { days, unavailable = false }: { days: DailySaving[] | null; unavailable?: boolean } = $props()
 
   let chart = $derived(days ? savingsBars(days) : null)
   // The day under the pointer, or the day tapped or chosen from the keyboard, read out beneath the chart
@@ -106,7 +106,9 @@
 <section class="card flex h-full flex-col" aria-labelledby="saved-per-day-heading">
   <PanelHeader as="h2" id="saved-per-day-heading" title={i18n.m.dashboard.saved_per_day} />
 
-  {#if !chart || !days}
+  {#if unavailable}
+    <p class="px-4 py-5 text-sm text-ink-3">{i18n.m.dashboard.history_unavailable}</p>
+  {:else if !chart || !days}
     <div class="flex-1 p-4" aria-hidden="true"><div class="h-full min-h-40 animate-pulse rounded-lg bg-[var(--lit)]"></div></div>
   {:else if chart.totalBytes === 0}
     <p class="px-4 py-5 text-sm text-ink-3">{t(i18n.m.dashboard.saved_per_day_empty, { days: days.length })}</p>

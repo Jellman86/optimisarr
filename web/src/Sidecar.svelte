@@ -101,9 +101,11 @@
       speeds = nextSpeeds
       now = at
       error = false
-    } catch { if (!disposed) error = true }
+    } catch { if (!disposed && request === controller) error = true }
     finally {
       clearTimeout(timeout)
+      // A newer read replaced this one; it owns the page and the next poll.
+      if (request !== controller) return
       loading = false
       if (!disposed) timer = setTimeout(refresh, 2000)
     }
@@ -394,7 +396,7 @@
             <p class="label mt-3">Audio encoders</p>
             <div class="flex flex-wrap gap-1.5">{#each status.capabilities.audioEncoders ?? [] as encoder}<Chip mono>{encoder}</Chip>{:else}<span class="text-sm text-ink-3">None reported</span>{/each}</div>
             <p class="label mt-3">Hardware decode</p>
-            <div class="flex flex-wrap gap-1.5">{#each status.capabilities.hardwareDecoders as decoder}<Chip tone="ok" mono>{decoder}</Chip>{:else}<span class="text-sm text-ink-3">Software only</span>{/each}</div>
+            <div class="flex flex-wrap gap-1.5">{#each status.capabilities.hardwareDecoders as decoder}<Chip tone="accent" mono>{decoder}</Chip>{:else}<span class="text-sm text-ink-3">Software only</span>{/each}</div>
             <p class="label mt-3">Quality measurement</p>
             <Chip>{status.capabilities.vmaf === 'Cuda' ? 'VMAF · CUDA' : status.capabilities.vmaf === 'Cpu' ? 'VMAF · CPU' : 'Unavailable'}</Chip>
           {:else}

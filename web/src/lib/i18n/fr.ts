@@ -545,7 +545,8 @@ language: {
     health_ok: "Sain",
     // Dashboard results
     recent_results: 'Résultats récents',
-    recent_results_hint: 'Chaque fichier a réussi la vérification avant de remplacer son original.',
+    recent_results_hint: 'Chaque fichier a été vérifié avant d’être mis en place.',
+    history_unavailable: 'Chargement impossible pour l’instant. Une nouvelle tentative aura lieu sous peu.',
     recent_results_empty: 'Rien n’a encore été optimisé. Les fichiers terminés apparaissent ici avec leur taille avant et après.',
     queue_history: 'Historique de la file',
     col_title: 'Titre',
@@ -832,9 +833,9 @@ confirm_clear_pending_one:
 confirm_clear_pending_other:
   'Supprimer {count} travaux en attente (en file + prêts à remplacer) et arrêter ce qui est en cours ?\n\nAucun fichier original n’est modifié. Les travaux prêts à remplacer perdent leur sortie optimisée et seront ré-encodés si re-placés en file.',
 confirm_replace:
-  'Remplacer l’original par le résultat vérifié ?\n\nL’original est déplacé en quarantaine d’abord et peut être restauré à tout moment.',
+  'Remplacer l’original par le résultat vérifié ?\n\nL’original est déplacé en quarantaine d’abord.',
 confirm_replace_all:
-  'Remplacer les {count} résultats vérifiés ?\n\nChaque original est déplacé en quarantaine avant son remplacement et peut être restauré à tout moment.',
+  'Remplacer les {count} résultats vérifiés ?\n\nChaque original est déplacé en quarantaine avant son remplacement.',
 now_encoding: 'Encodage en cours',
 now_probing: 'Analyse en cours',
 now_verifying: 'Vérification en cours',

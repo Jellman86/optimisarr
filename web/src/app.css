@@ -1426,8 +1426,29 @@ p {
     .segment,
     .filter-pill,
     .filter-toggle,
-    .table-sort {
+    .table-sort,
+    .touch-target,
+    summary {
       min-height: var(--control-lg);
+    }
+    .touch-target,
+    summary {
+      align-content: center;
+    }
+    .table-sort {
+      min-width: var(--control-lg);
+    }
+    /* A short text action in a tight header: the finger gets its 44px without the row growing. */
+    .touch-area {
+      position: relative;
+    }
+    .touch-area::after {
+      content: '';
+      position: absolute;
+      inset-inline: -0.25rem;
+      top: 50%;
+      height: var(--control-lg);
+      translate: 0 -50%;
     }
     .btn-icon,
     .btn-sm.btn-icon {
@@ -1443,9 +1464,12 @@ p {
   rotate: 45deg;
   animation: none;
 }
+.enhanced .nav-activity {
+  animation: none;
+}
 
 @media (forced-colors: active) {
-  :is(.choice-selected, .nav-button-active, .filter-pill-on, .segment-on, .data-table tr.selected-row) {
+  :is([role="option"][aria-selected="true"], .filter-toggle[aria-pressed="true"], .choice-selected, .nav-button-active, .filter-pill-on, .segment-on, .data-table tr.selected-row) {
     outline: 2px solid Highlight;
     outline-offset: -3px;
   }

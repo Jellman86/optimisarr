@@ -158,8 +158,9 @@
   // Unknown until the settings arrive; the server refuses a replacement under dry-run either way.
   let dryRun = $state(false)
   let retentionDays = $state<number | null>(null)
-  // How long Accept anyway's original stays in Quarantine, worded as JobResult says it for Replace.
-  const acceptUndo = $derived(retentionDays === null
+  // How long a replaced original stays in Quarantine, worded as JobResult says it. Every
+  // confirmation shows it, because retention or approval can end the chance to put it back.
+  const replaceUndo = $derived(retentionDays === null
     ? i18n.m.jobResult.replace_undo
     : retentionDays === 0
       ? i18n.m.jobResult.replace_undo_kept
@@ -1414,7 +1415,7 @@
     <p class="mb-4 whitespace-pre-line">{replacementTarget === 'all'
       ? t(i18n.m.queue.confirm_replace_all, { count: readyToReplaceCount.toLocaleString() })
       : acceptingBelowTarget ? i18n.m.queue.accept_body : i18n.m.queue.confirm_replace}</p>
-    {#if replacementTarget !== 'all' && acceptingBelowTarget}<p class="mb-4" data-accept-undo>{acceptUndo}</p>{/if}
+    <p class="mb-4" data-replace-undo>{replaceUndo}</p>
     {#if replacementTarget !== 'all'}
       {@const target = replacementTarget}
       <p class="mb-4 break-words">{jobName(target)}</p>
@@ -1429,8 +1430,8 @@
       {/if}
     {/if}
     {#if replacementError}
-      <div role="alert" class="mb-4">
-        <Banner kind="error">{replacementError}</Banner>
+      <Banner kind="error" class="mb-4">
+        {replacementError}
         {#if replacementFailures.length > 0}
           <ul class="mt-3 space-y-3 text-sm">
             {#each replacementFailures as failure (failure.jobId)}
@@ -1438,7 +1439,7 @@
             {/each}
           </ul>
         {/if}
-      </div>
+      </Banner>
     {/if}
     <div class="flex justify-end gap-3">
       <button class="btn btn-ghost" onclick={closeReplacement} disabled={replacementPending}>{i18n.m.common.cancel}</button>

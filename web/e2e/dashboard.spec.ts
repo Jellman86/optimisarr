@@ -1464,3 +1464,89 @@ test.describe('phone dashboard interactions', () => {
     await expect(fleet.locator('.load-gpu').first()).toHaveCSS('background-color', highlight)
   })
 })
+
+test('an answer that never comes holds up neither the other panels nor later refreshes', async ({ page }) => {
+  const fixture: Fixture = {
+    workersAvailable: true,
+    results: [{ jobId: 1, mediaFileId: 1, relativePath: 'Film (2009)/Film (2009).mkv', libraryId: 1, libraryName: 'Films', sourceSizeBytes: 2_000_000_000, outputSizeBytes: 1_000_000_000, vmafHarmonicMean: 95, videoEncoder: 'libx265', workerName: null, finishedAt: '2026-09-25T04:02:48Z' }],
+  }
+  await mockDashboard(page, fixture)
+  const notify = await mockJobsHub(page)
+  await page.route('**/api/workers', () => {})
+  let statsRequests = 0
+  await page.route('**/api/system/tools', route => { statsRequests++; return route.fallback() })
+  await page.goto('/#/')
+  await expect(page.getByRole('region', { name: 'Recent results' }).getByRole('table')).toBeVisible()
+  await expect(page.getByRole('region', { name: 'Saved per day' }).locator('.animate-pulse')).toHaveCount(0)
+
+  await notify.ready
+  const before = statsRequests
+  notify()
+  await expect.poll(() => statsRequests).toBeGreaterThan(before)
+})
+
+test('a first load that fails offers a retry instead of reporting a health fault', async ({ page }) => {
+  await mockDashboard(page)
+  let fail = true
+  await page.route('**/api/system/tools', route => fail ? route.fulfill({ status: 500, json: {} }) : route.fallback())
+  await page.goto('/#/')
+  const alert = page.locator('main').getByRole('alert')
+  await expect(alert).toBeVisible()
+  await expect(page.locator('.dashboard-grid')).toHaveCount(0)
+  await expect(page.locator('main .page-pending')).toHaveCount(0)
+  fail = false
+  await alert.getByRole('button', { name: 'Try again' }).click()
+  await expect(page.locator('.dashboard-grid')).toBeVisible()
+  await expect(alert).toHaveCount(0)
+})
+
+test('history that cannot be read says so instead of loading for ever', async ({ page }) => {
+  await mockDashboard(page)
+  await page.route('**/api/results**', route => route.fulfill({ status: 500, json: {} }))
+  await page.goto('/#/')
+  for (const name of ['Recent results', 'Saved per day']) {
+    const panel = page.getByRole('region', { name })
+    await expect(panel).toContainText('Couldn’t load this yet. It will be tried again shortly.')
+    await expect(panel.locator('.animate-pulse, .data-table-skeleton')).toHaveCount(0)
+  }
+})
+
+test('a closed drawer is out of the keyboard order, and an open one holds it', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await mockDashboard(page)
+  await page.goto('/#/')
+  const rail = page.locator('aside')
+  const menu = page.getByRole('button', { name: 'Open menu', exact: true })
+  await expect(menu).toBeVisible()
+  await expect(rail).toHaveAttribute('inert', '')
+  await menu.click()
+  await expect(rail).not.toHaveAttribute('inert')
+  await expect(rail.locator('button').first()).toBeFocused()
+  await page.keyboard.press('Escape')
+  await expect(rail).toHaveAttribute('inert', '')
+  await expect(menu).toBeFocused()
+  await page.setViewportSize({ width: 1280, height: 800 })
+  await expect(rail).not.toHaveAttribute('inert')
+})
+
+test('the controls a thumb uses on the phone dashboard are 44px tall', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await mockDashboard(page, { queue: { runningJobs: 8 }, jobs: Array.from({ length: 8 }, (_, index) => liveJob({ id: index + 1 })) })
+  await page.goto('/#/')
+  const inFlight = page.getByRole('region', { name: 'In flight' })
+  await expect(inFlight).toBeVisible()
+  for (const control of [page.locator('header').getByRole('button', { name: 'Optimisarr' }), inFlight.locator('li button').first(), inFlight.locator('> button')]) {
+    expect((await control.boundingBox())!.height).toBeGreaterThanOrEqual(44)
+  }
+})
+
+test('quick jump keeps its active option visible in forced colours', async ({ page }) => {
+  await mockDashboard(page)
+  await page.goto('/#/')
+  await expect(page.locator('.dashboard-grid')).toBeVisible()
+  await page.keyboard.press('Control+k')
+  const option = page.getByRole('option', { selected: true })
+  await expect(option).toBeVisible()
+  await page.emulateMedia({ forcedColors: 'active' })
+  await expect(option).toHaveCSS('outline-style', 'solid')
+})
