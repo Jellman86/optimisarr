@@ -29,8 +29,14 @@ remain on the main server.
 Use the [Mac installation guide](../../sidecars/macos/README.md) or the
 [Windows MSI guide](../../sidecars/windows/installer/README.md) for platform requirements,
 installation, upgrades, and packaging/signing status. Windows installs a background service and
-tray companion. The Mac runs from the menu bar. Both expose a compact current-work monitor,
-processing details, pause, preferences, and diagnostics.
+tray companion. The Mac runs from the menu bar. Both expose a compact current-work monitor
+(with an animated Pulse header logo while working, a frosted box-art or live-frame backdrop
+behind the active job card, and server-synced **Pulse**, **Green**, or **Blue** colour
+schemes), processing details, pause, preferences, and diagnostics. Paired Mac, Windows, and
+Linux workers also stream on-device operational logs to the main server, viewable from
+**Settings → Remote workers** (**Open log**) and **Settings → System → Logging → Worker logs**.
+Once a worker is **Revoked** (or offline) and holds no leases, **Settings → Remote workers**
+offers **Remove** to clear its card from the list.
 
 | Mac menu bar | Windows tray |
 |---|---|
@@ -80,7 +86,9 @@ run on the server.
 These are separate capabilities. The Mac sidecar's **Preferences → Where work happens → Memory**
 stores the job's working source and candidate on a temporary RAM disk when they fit its budget.
 The budget is shared across jobs and includes the candidate-size limit and filesystem overhead.
-Jobs without a bounded candidate, adaptive searches, and jobs that cannot reserve or create a RAM
+Adaptive quality-search encodes also use the configured RAM disk whenever a candidate-size limit
+fits in the shared memory budget (enforcing the budget and deleting each sample clip after
+measuring). Jobs without a bounded candidate and jobs that cannot reserve or create a RAM
 disk use the normal disk folder. The monitor reports the actual storage and fallback reason.
 Source downloads stream directly to working storage without a temporary download file.
 

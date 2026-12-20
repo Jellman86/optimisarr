@@ -3,7 +3,7 @@
 Optimisarr is a safety-first media-library optimiser. It scans and queues work,
 verifies each output, and keeps originals in quarantine until you approve purge.
 
-![Optimisarr dashboard showing lifetime space saved, queue status, and service health](images/optimisarr-dashboard-dark.png)
+![Optimisarr telemetry bento dashboard showing total space saved, fleet meters, in-flight work, daily savings, recent results, and pending decisions](images/optimisarr-dashboard-dark.png)
 
 ## New users
 
@@ -52,13 +52,13 @@ verifies each output, and keeps originals in quarantine until you approve purge.
 
 | Screen | Use it for |
 |---|---|
-| Dashboard | Check service health, lifetime savings, queue counts, and live CPU/GPU usage while a job encodes. |
+| Dashboard | Check **Total space saved** (Originals vs Now and per-library breakdown), **Fleet** CPU/GPU meters and issues, **In flight** work with live speed/ETA, **Saved per day**, **Recent results**, and **Needs you** actions. |
 | Libraries | Add paths, choose presets, configure media-aware verification and automation, run a personal quality check, scan, enqueue, review candidates, and manage exclusions. |
 | Inventory | Inspect discovered files and understand why each one is eligible or skipped. |
 | [Exact copies](usage/exact-copies.md) | Review identical complete files in one library without changing media. |
-| Queue | Watch or manually pause jobs, read verification reports, retry or exclude failures, and replace verified outputs. |
-| Quarantine | Compare replacements with originals, roll back, approve, or clear finished history. |
-| Settings | Tune queue and hardware limits, replacement policy, integrations, notifications, tools, and backup/import. |
+| Queue | Search, filter by library, and sort jobs, watch or manually pause work, read verification reports and job logs, compare save-elsewhere outputs, retry or exclude failures, and replace verified outputs. |
+| Quarantine | Compare replacements with originals, open the job log or job details, roll back, approve, or clear finished history. |
+| Settings | Tune queue and hardware limits, server-synced colour schemes, replacement policy, integrations, notifications, worker pairing and operational logs, logging retention, tools, and backup/import. |
 
 ## A note on screenshots
 

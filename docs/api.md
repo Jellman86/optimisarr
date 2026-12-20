@@ -245,6 +245,8 @@ Health response:
 |---|---|---|
 | `GET` | `/api/settings` | Read global queue, hardware, and replacement settings. |
 | `PUT` | `/api/settings` | Save global settings. Body is the full settings object; a `superResolution` section is validated against the engine's shipped model matrix and rejected with a specific error code when unsupported. |
+| `GET` | `/api/settings/appearance` | Read the server-synced appearance settings (`brandStyle` and `colourScheme`, which is `pulse`, `green`, or `blue`). |
+| `PUT` | `/api/settings/appearance` | Save the server-synced appearance settings (`brandStyle`, `colourScheme`). Paired sidecars pick up `colourScheme` on heartbeat/status. |
 | `GET` | `/api/settings/dry-run-unlock` | What turning dry-run off would start without anyone pressing anything further: quarantined originals and duplicate copies past the time limit (counts and bytes), libraries with daily duplicate clean-up on, and verified jobs waiting in libraries that replace automatically. `needsConfirmation` is true when any is non-zero. Read-only. |
 | `GET` | `/api/settings/cleanup` | Preview files and bytes currently eligible under the saved cleanup policy without changing anything. |
 | `POST` | `/api/settings/cleanup` | Run the saved cleanup policy now. Body is the preview returned by `GET`; a changed preview returns `409`. Success returns the execution-time preview, processed count, and actual reclaimed bytes. |
@@ -452,7 +454,9 @@ version-one configuration backups materialise their former global values into ea
 | `GET` | `/api/preview/{jobId}` | Read preview status, comparison stats, and verification report. |
 | `DELETE` | `/api/preview/{jobId}` | Remove preview output. Returns `409 work.cleanupDeferred` when cleanup must retain files and diagnostics for retry. |
 | `GET` | `/api/media/{id}/frames/{step}` | A small still from one tenth of a video (`step` 0 to 9, from the middle of that tenth), shown behind the job working on it. Read from the source once, then kept in memory. `404` for anything that is not a probed video, or when the file gives no frame there. |
+| `GET` | `/api/media/{id}/thumbnail` | Cached display-sized poster or artwork for a media item (`404` when unavailable). |
 | `GET` | `/api/media/{id}/content` | Stream original media content for comparison. |
+| `GET` | `/api/preview/{jobId}/reference` | Stream the clipped reference segment used by a segment-only video preview. |
 | `GET` | `/api/preview/{jobId}/content` | Stream preview output for comparison. |
 
 Long video previews may be segment-only. The response includes `clipped: true`
@@ -542,9 +546,12 @@ otherwise timing can become a side channel. Submit exactly one `Indistinguishabl
 | `GET` | `/api/jobs/{id}/log/entries` | Paged job log entries (`after`, `before`, `limit`, `problems`, `q`, `hideNames`) with cursors, attempt/problem counts, and availability state (`ready`, `removed`, `earlier`, `unavailable`). |
 | `GET` | `/api/playback/{key}/artwork` | Private, uncached artwork for a current playback hold. Use its opaque `artworkUrl` from queue status; `404` when unavailable. |
 | `GET` | `/api/jobs/{id}/artwork` | Proxied artwork for a job when a provider can resolve it. |
+| `GET` | `/api/jobs/{id}/output/content` | Stream a comparable job output: a verified `ReadyToReplace` output, a completed save-elsewhere output still present in its target folder, or an eligible below-target failed output. |
 | `POST` | `/api/jobs/{id}/cancel` | Cancel an active job. |
 | `DELETE` | `/api/jobs/{id}` | Remove a clearable job. |
 | `POST` | `/api/jobs/{id}/retry` | Retry a failed or cancelled job. |
+| `POST` | `/api/jobs/{id}/approve-size-preflight` | Allow a job in `AwaitingSizeReview` to proceed to full encode despite a sample size forecast. |
+| `POST` | `/api/jobs/{id}/accept-below-target` | Manually accept and replace a failed video whose only failed gate is a measured VMAF score below target and above the catastrophic floor (`{ "executionAttempt": 1 }`). |
 | `POST` | `/api/jobs/batch/remove` | Remove several clearable jobs at once, reporting what happened to each one. |
 | `POST` | `/api/jobs/batch/retry` | Retry several failed or cancelled jobs at once, reporting what happened to each one. |
 | `POST` | `/api/jobs/replace-ready` | Replace all currently verified, ready normal jobs through the rollback-safe quarantine path; report per-job failures without stopping later replacements. |
@@ -770,12 +777,18 @@ sidecar learns of a drain on its next check-in rather than at the end of its job
 | `POST` | `/api/workers/{id}/drain` | Ask a worker to finish what it holds and take no more. Its leases still renew and deliver; only new claims are refused. Idempotent; returns the worker row with `drainRequestedAt` set and `heldLeases`, the jobs the drain is waiting on. |
 | `DELETE` | `/api/workers/{id}/drain` | Resume a drained worker. `409 worker.revoked` for a revoked worker, which can only come back by pairing again. |
 | `POST` | `/api/workers/{id}/forget` | Remove a worker record and its lease history. Admin authentication; `409 worker.stillWorking` while it holds any job. Unlike revocation, this removes the displayed record. |
+| `POST` | `/api/workers/log` | Stream a numbered batch of on-device operational log lines (`sentAt`, `sessionId`, `lines`) from a paired sidecar to the main server. Worker credential. |
+| `GET` | `/api/workers/{id}/log` | Download a paired worker's stored operational log (`format=json` for NDJSON, optional `problems=true`, `q=<search>`). |
+| `GET` | `/api/workers/{id}/log/entries` | Paged operational log entries (`after`, `before`, `limit`, `problems`, `q`) for one worker. |
 | `POST` | `/api/workers/claim` | Ask for work. Returns one assignment, or `204` when nothing matches the worker's proved capabilities — the ordinary answer, not an error. Worker credential. |
 | `POST` | `/api/workers/leases/{leaseId}/renew` | Extend a claim. Optional body `{ "stage": "FetchingSource" \| "Encoding" \| "Measuring" \| "Delivering", "encodedSeconds": 123.4 }` says where the worker is, and optional `cpuBusyFraction`/`gpuBusyFraction` say how busy its machine is; the server scales encoded seconds against the source duration into the job's progress, pushes it over `jobProgress`, and returns the current `logLevel` (`Normal` or `Verbose`). `400 worker.lease.stageInvalid` for an unknown stage, `403` if the lease belongs to another worker, `409` once it has lapsed. |
 | `POST` | `/api/workers/leases/{leaseId}/log` | Append a numbered batch of worker log lines (`sentAt`, `lines` up to 500 entries / 256 KiB) for a lease held or ended within the last 24 hours. Worker credential. Repeats are ignored idempotently, worker clocks are corrected against `sentAt`, secrets are filtered again on the server, and returns `{ "acknowledged": <sequence> }`. `403 worker.lease.notHolder` for another worker's lease, `410 worker.log.closed` once the 24-hour catch-up window closes, `503 worker.log.unavailable` if the log disk is temporarily unavailable. |
 | `POST` | `/api/workers/leases/{leaseId}/quality-probe` | Report an assigned adaptive sample's quality, encoded size and VMAF logs. Worker credential. The server advances the bounded search and returns the next step or the selected quality and final encode arguments; the worker does not select its own final quality. |
+| `POST` | `/api/workers/leases/{leaseId}/perceptual-probe` | Report an assigned audio or image quality-search sample result (`RemotePerceptualProbeReport`) so the server can advance the search or return final arguments. Worker credential. |
 | `POST` | `/api/workers/leases/{leaseId}/quality` | Report the libvmaf JSON logs for the commands the assignment carried, with `sourceSha256` and `candidateSha256`. The server parses and pools them itself and stores the result on the lease; `400 worker.quality.windowCount` / `worker.quality.logInvalid`, `409 worker.quality.notRequested` when the assignment asked for no measurement, `409 worker.quality.sourceMismatch` for another source. Evidence is used at verification only if the candidate then delivered carries the same hash. |
 | `POST` | `/api/workers/leases/{leaseId}/verification` | Submit full verification evidence for the lease's contract, bound to source and candidate hashes. Worker credential. A matching retry is idempotent; a different second report returns `409 worker.verification.alreadyRecorded`. A wrong contract or hash returns `409`. Negative/incomplete evidence is retained so strict verification can fail the job without local fallback. |
+| `POST` | `/api/workers/leases/{leaseId}/size-budget-exceeded` | Report that a worker encode exceeded its frozen candidate byte budget, releasing the lease and marking the job failed with a terminal size-saving failure. Worker credential. |
+| `POST` | `/api/workers/leases/{leaseId}/size-budget-undershot` | Report that a finished worker candidate fell below the library's frozen maximum-saving floor (compression ceiling), releasing the lease and failing the job before upload. Worker credential. |
 | `POST` | `/api/workers/leases/{leaseId}/interrupted` | Acknowledge stopped native work, including parent exit. No body. Returns `204` without a media-refusal opinion or capacity cooldown; the restored worker can reclaim immediately. Replay preserves newer leases, cancellation and quality retry intent. `403` for another holder; `409` for an expired or incompatible ended lease. |
 | `POST` | `/api/workers/leases/{leaseId}/capacity-unavailable` | Return temporarily unaffordable work. No body. Returns `204`, preserving the worker/file retry pause without a permanent refusal opinion. A matching replay is idempotent. |
 | `POST` | `/api/workers/leases/{leaseId}/release` | Give refused work back to the queue. This ordinary hand-back contributes to the repeated-file-refusal policy. |
@@ -784,6 +797,7 @@ sidecar learns of a drain on its next check-in rather than at the end of its job
 | `POST` | `/api/workers/leases/{leaseId}/result/complete` | Finish a chunked delivery with the two hash headers and no body. The assembled file is hashed and accepted, or refused and discarded, exactly as a whole upload; `409 worker.result.nothingStaged` when no chunk arrived. |
 | `POST` | `/api/workers/leases/{leaseId}/result` | Deliver the encoded candidate in one request. Requires `X-Optimisarr-Source-Sha256` and `X-Optimisarr-Candidate-Sha256`; `202` when accepted, `409` when the source does not match, the upload does not match its declared hash, or the lease is no longer held. |
 | `GET` | `/api/workers/leases/{leaseId}/source` | Stream the source for a held lease. Supports `Range` for resumable transfer, and returns `X-Optimisarr-Source-Sha256` so the worker can verify what it received. |
+| `GET` | `/api/workers/leases/{leaseId}/artwork` | Stream proxied poster/artwork for a held lease (`404` when unavailable). Worker credential. |
 
 A delivered candidate is written to the same work directory a local transcode would have used, and
 the job moves to `AwaitingVerification` — never directly to `ReadyToReplace`. The server must still
@@ -841,7 +855,9 @@ first still counts as reachable.
 
 | Method | Endpoint | Purpose |
 |---|---|---|
-| `GET` | `/api/stats` | Dashboard totals: saved bytes, queue counts, quarantine totals, and library counts. |
+| `GET` | `/api/stats` | Dashboard totals: saved bytes, per-library savings breakdown (`byLibrary`), queue counts, quarantine totals, and library counts. |
+| `GET` | `/api/results` | Recent completed optimisations (`take` query parameter, default 12). |
+| `GET` | `/api/results/daily` | Daily space-saved totals for the dashboard chart (`days` query parameter, default 30). |
 | `POST` | `/api/stats/clear` | Reset persistent lifetime space-saved totals. |
 
 ## Connections
@@ -911,6 +927,7 @@ returns the API key or the webhook password.
 | `POST` | `/api/notification-targets` | Create target. |
 | `PUT` | `/api/notification-targets/{id}` | Update target. |
 | `DELETE` | `/api/notification-targets/{id}` | Delete target. |
+| `POST` | `/api/notification-targets/{id}/test` | Send a test notification through the saved target. |
 
 Body:
 

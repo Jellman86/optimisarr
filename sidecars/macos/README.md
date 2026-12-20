@@ -131,7 +131,7 @@ candidate and temporary work files.
 Screenshots use fabricated dummy media created for documentation, invented machine names and
 example server addresses. No copyrighted media material is used.
 
-<img src="../../docs/images/optimisarr-sidecar-macos-encoding.png" width="390" alt="Dark Mac Compact Monitor showing a fabricated Prism Field encoding job, Pulse icon and pause control">
+<img src="../../docs/images/optimisarr-sidecar-macos-encoding.png" width="390" alt="Dark Mac Compact Monitor showing a fabricated Prism Field encoding job with frosted preview backdrop, Pulse icon and pause control">
 
 <img src="../../docs/images/optimisarr-sidecar-macos-light-preferences.png" width="390" alt="Light Mac Preferences showing disk, chosen-folder and memory work-location choices inside the native panel">
 
@@ -161,10 +161,13 @@ does not cancel them. Closing the panel leaves work running. Quitting the applic
 leases back to the server.
 
 The panel uses native macOS controls and system colours, with glass buttons on the macOS 26 glass
-popover, and follows the light/dark appearance and accent. Status colours match the web interface
-and the Windows tray. The menu-bar, application and panel icons use the shared Pulse artwork. The native
-status mark moves during work unless reduced motion is on. It also shows
-an amber badge when the Mac is disconnected.
+popover, and follows the light/dark appearance and accent. The header Pulse icon animates while
+working (unless reduced motion is enabled) and syncs with the server's active colour scheme
+(**Pulse**, **Green**, or **Blue**) alongside status and meter colours. Active job cards display a
+subtle frosted box-art backdrop fetched from `GET /api/workers/leases/{leaseId}/artwork` with a
+live-frame fallback (omitted when Reduce Transparency is enabled), and preview frames continue
+sampling during quality measurement and verification. Status colours match the web interface and the
+Windows tray. It also shows an amber badge when the Mac is disconnected.
 
 ## Codecs
 
@@ -205,9 +208,10 @@ headroom, and filesystem overhead. The budget defaults to a quarter of installed
 adjustable between a twentieth and a half. An existing job keeps its reservation if the budget
 is reduced; new jobs use disk until enough budget is free.
 
-Jobs without a candidate-size limit, and adaptive searches whose intermediate outputs have no
-size contract, use disk. Creation failures and a full shared budget also fall back to disk. The
-activity card shows **Working in RAM** or **Working on disk**, with the fallback reason when
+Adaptive quality-search encodes also use the configured RAM disk whenever a candidate-size limit
+fits in the shared memory budget (enforcing the budget and deleting each sample clip and log after
+measuring). Jobs without a candidate-size limit, creation failures, and a full shared budget fall
+back to disk. The activity card shows **Working in RAM** or **Working on disk**, with the fallback reason when
 applicable. Source ranges stream directly to that working volume; incomplete ranges are rolled
 back before retrying. A cancelled or failed job ejects its volume. Failed ejection retains its
 reservation so later jobs cannot reuse memory that is still allocated.
@@ -470,9 +474,11 @@ Base64 a file for pasting with `base64 -i <file> | pbcopy`.
 ## Job logs
 
 Protocol 17 sidecars automatically record their own steps, failures, and (at **Verbose** or when a
-command fails) FFmpeg/ffprobe commands and output for each job they hold. Lines are spooled under
+command fails) FFmpeg/ffprobe commands and output for each job they hold, and also stream on-device
+operational logs (`POST /api/workers/log`) to the main server. Lines are spooled under
 `Application Support/OptimisarrSidecar/JobLogs` (override with `OPTIMISARR_JOB_LOG_DIR`, capped at
 10 MB per job), filtered for credentials, sent in numbered batches while the job runs, and retried
 after sleep, a lost connection, or a restart for up to 24 hours after the lease ends. Open any
-job's log from the Optimisarr web app. See the
+job's log from Queue, or open this machine's operational log from **Settings → Remote workers** or
+**Settings → System → Logging**. See the
 [troubleshooting guide](../../docs/troubleshooting/diagnostics.md#job-logs-and-server-logs).

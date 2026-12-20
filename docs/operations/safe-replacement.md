@@ -17,9 +17,11 @@ there for review and rollback.
 passes its checks**, with three answers. **Replace the original after I press
 Replace** is the default. **Replace the original automatically** removes
 the manual replacement step for every library type, including already-ready jobs.
-**Save optimised files in another folder** never replaces anything: the original
-stays in the library and the new file is saved under a folder outside every
-library, the working space and Quarantine.
+**Save optimised files in another folder** never replaces anything and sends
+nothing to Quarantine: the original stays in the library and the new file is saved
+under a folder outside every library, the working space and Quarantine. Completed
+save-elsewhere jobs whose saved output still exists in that target folder show a
+side-by-side **Compare files** panel on **Job details**.
 
 Replacing automatically is never the default. Enabling it requires a risk acknowledgement and confirmation,
 then **Save**. Misconfigured settings can damage files or lose quality, tracks and
@@ -94,11 +96,12 @@ still remove expired failed outputs from `/work`; it retains their diagnostic
 records and never touches an original.
 
 In **Quarantine**, open an entry to use its full-page review with a breadcrumb back to the list.
-Compare the original and replacement players, sizes, and verification report. Reject a replacement to restore the original or approve it to
+Compare the original and replacement players, sizes, and verification report, or open the **Job log**
+card (**Open log** or **View job details**). Reject a replacement to restore the original or approve it to
 allow purge. Once an original is purged, Optimisarr cannot restore it; keep an
 independent backup for media that cannot be replaced.
 
-![Full-page Quarantine review with a breadcrumb, original and replacement sizes, and synthetic media comparison players](../images/optimisarr-quarantine-review-dark.png)
+![Full-page Quarantine review with a breadcrumb, original and replacement sizes, synthetic media comparison players, verification, and Job log card](../images/optimisarr-quarantine-review-dark.png)
 
 ![Quarantine verification report with passed decode, duration, stream, VMAF, and size checks](../images/optimisarr-quarantine-verification-dark.png)
 

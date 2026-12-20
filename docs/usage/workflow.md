@@ -17,16 +17,15 @@ No copyrighted material is used.
 
 Start here after deployment or an update.
 
-![Dashboard main area showing lifetime space saved, queue counts, service health, and system usage](../images/optimisarr-dashboard-main-dark.png)
+![Dashboard telemetry bento showing Total space saved, Fleet CPU/GPU meters, lead In flight card, Saved per day, Recent results, and Needs you actions](../images/optimisarr-dashboard-main-dark.png)
 
 Do this:
 
 1. Open Optimisarr.
-2. Confirm **All systems healthy**.
-3. Check the Queue, Ready to replace, and Libraries cards.
+2. Check **Server health** at the bottom of **Total space saved** and confirm **Healthy**.
+3. Review **Needs you** beside the header for anything waiting on **Replace**, **Review**, or **Inspect**, plus **In flight** and **Fleet** for active work and machine load.
 
-You should see a green health state before queueing work. If the health card is
-not green, open **Settings → System → Tools** or run:
+You should see **Healthy** before queueing work. If **Server health** shows **Needs attention**, open **Settings → System → Tools** or run:
 
 ```bash
 curl http://localhost:8787/api/ready
@@ -210,14 +209,14 @@ presets, audio choices, HDR handling, or quality thresholds.
 
 Queue only a small test set until you trust the preset.
 
-![Queue page showing waiting reason, filters, job states, encoder labels, and verification results](../images/optimisarr-queue-main-dark.png)
+![Queue page showing search, library filter, sort controls, status filters, job states, encoder labels, and verification results](../images/optimisarr-queue-main-dark.png)
 
 Do this:
 
 1. Go back to **Libraries**.
 2. Click **Enqueue** on the test library.
 3. Open **Queue**.
-4. Watch the status banner, filters, and job rows.
+4. Watch the status banner, **Search** (`Filter by file, worker, or encoder`), **Library** filter, **Sort** (`Queue order`, `Newest finished`, `Newest queued`, `Biggest saving`, `Largest file`), and job rows. The **Completed** and **Failed** tabs default to **Newest finished** so recent outcomes appear at the top.
 
 The Queue tells you why work is running or waiting. Common waiting reasons are a
 closed auto-optimise window, an activity watcher pause, concurrency limits, or
@@ -261,9 +260,12 @@ During a container update, Optimisarr temporarily continues suspended transcodes
 graceful drain can complete; it does not clear the saved pause. The restarted container therefore
 stays paused until you explicitly resume it.
 
-Open any job row to see its media details in a centred dialog, including while work is running.
-The dialog opens in the visible viewport even when the queue is scrolled, and closing it returns
-you to the same queue position.
+Open any job row to open its **Job details** page, including while work is running.
+Completed jobs that replaced a library file include **Review in Quarantine** at the bottom of
+the page. Completed jobs in a **Save optimised files in another folder** library show a
+side-by-side **Compare files** panel when the saved output still exists in its target folder.
+
+![Side-by-side Compare files panel on Job details for a completed save-elsewhere job](../images/optimisarr-job-compare-dark.png)
 
 Failed outputs remain under `/work` long enough to inspect. **Settings → Files & safety →
 Replacement and cleanup → Cleanup retention** controls when the timed sweep removes
@@ -389,10 +391,14 @@ What happens during replacement:
 
 In **Quarantine**:
 
+- Open an entry to compare the original and replacement, inspect the **Verification** and **Job log** cards (**Open log** or **View job details**), and then decide.
 - **Approve** keeps the replacement and permanently removes the quarantined
   original.
 - **Reject** rolls back by restoring the original and removing the replacement.
 - Retention can purge older originals automatically.
+
+Libraries set to **Save optimised files in another folder** leave originals untouched in the
+library and send nothing to Quarantine; compare their saved outputs from **Job details** instead.
 
 Quarantine is a rollback buffer, not a backup. Keep independent backups for
 media and `/config/optimisarr.db`.

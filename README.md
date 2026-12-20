@@ -94,7 +94,11 @@ no support SLA or promise of a release schedule.
   health checks verify database access, required writable paths, and media tools.
 - Svelte 5 + Tailwind **sidebar UI** (Dashboard, Libraries, Inventory, Queue,
   Quarantine, Schedule, Settings; Tools live under Settings). Verification reports
-  are available in the Queue job dialog and the full-page Quarantine review.
+  are available in the Queue job dialog, Job details, and the full-page Quarantine review.
+- Redesigned **Telemetry Bento Dashboard**: a left rail with **Total space saved** (comparing **Originals** vs **Now**, 7-day and 30-day velocity sparkline, average saving per file, clickable **Reclaimable** quarantine shortcut, per-library savings breakdown, and server health) above **Fleet** (with OS icons, segmented CPU/GPU meters, and worker **Issues**), paired with the lead **In flight** card (film-frame or artwork backdrop with live encoder speed and time left), **Saved per day**, **Recent results**, and **Needs you** decision capsules beside the page title.
+- Server-synced **Pulse**, **Green**, and **Blue** colour schemes under **Settings → System → Appearance**, updating the web UI, browser tab favicon, and paired Linux, Windows, and macOS sidecars in light and dark mode. Colour-blind mode remains local to each browser.
+- Queue **Sort** (`Queue order`, `Newest finished`, `Newest queued`, `Biggest saving`, `Largest file`), **Search**, and **Library** filter controls (**Completed** and **Failed** default to `Newest finished`). Quarantine review pages include the **Job log** card with **Open log** and **View job details**, completed job details link directly to **Review in Quarantine**, and completed **Save optimised files in another folder** jobs include a side-by-side **Compare files** panel on **Job details**.
+- On-device sidecar operational log streaming to the main server (**Settings → Remote workers** and **Settings → System → Logging**), animated header Pulse logos and frosted box-art card backdrops on macOS and Windows sidecars, removable revoked workers once they hold no leases, and macOS RAM-disk support for adaptive quality search.
 - Queue resource controls: primary media slots, optional parallel audio/image and
   sidecar-evidence lanes, CPU thread limits, and a free
   work-disk safety pause. The only global scheduling setting is the library scan
