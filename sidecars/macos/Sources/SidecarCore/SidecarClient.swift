@@ -739,6 +739,28 @@ public struct SidecarClient: Sendable {
         return try Self.receipt(data, response)
     }
 
+    /// Artwork is decoration for the active job card; anything larger is not worth holding in memory.
+    public static let maximumArtworkBytes = 1024 * 1024
+
+    /// The leased title's poster or cover art, or nil when the server has none, predates the route,
+    /// or returns something that is not a small image. Never throws: missing artwork cannot affect a job.
+    public func fetchArtwork(serverAddress: String, credential: String, leaseId: String) async -> Data? {
+        guard var request = try? authorised(
+            serverAddress, "/api/workers/leases/\(leaseId)/artwork", credential: credential, method: "GET")
+        else { return nil }
+        request.timeoutInterval = 10
+        guard let (data, response) = try? await transport.send(request),
+              response.statusCode == 200,
+              let contentType = response.value(forHTTPHeaderField: "Content-Type")?
+                  .split(separator: ";").first?
+                  .trimmingCharacters(in: .whitespacesAndNewlines)
+                  .lowercased(),
+              contentType.hasPrefix("image/"),
+              !data.isEmpty, data.count <= Self.maximumArtworkBytes
+        else { return nil }
+        return data
+    }
+
     /// How much of a resumable upload the server already holds for this lease. Nil when the
     /// server predates resumable delivery, which is the signal to upload in one piece instead.
     public func uploadOffset(serverAddress: String, credential: String, leaseId: String) async throws -> Int64? {

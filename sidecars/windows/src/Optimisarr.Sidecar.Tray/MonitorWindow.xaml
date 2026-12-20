@@ -143,29 +143,43 @@
       <TextBlock Text="{Binding UpdateText}" Style="{StaticResource Caption}" Margin="0,4,0,10"/>
       <Button Content="Open release page" HorizontalAlignment="Left" Click="OpenRelease_Click"/>
      </StackPanel></Border>
-     <Border Style="{StaticResource Card}"><StackPanel>
-      <Grid><Grid.ColumnDefinitions><ColumnDefinition Width="{Binding PreviewColumnWidth}"/><ColumnDefinition/></Grid.ColumnDefinitions>
-       <Border Visibility="{Binding ShowThumbnail, Converter={StaticResource BoolVisibility}}" Width="96" Height="54" CornerRadius="6" Background="{DynamicResource SubtleFillColorSecondaryBrush}" HorizontalAlignment="Left" VerticalAlignment="Top" ClipToBounds="True" ToolTip="{Binding PreviewDescription}">
-        <Grid>
-         <TextBlock Text="&#xE714;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="16" Foreground="{DynamicResource TextFillColorTertiaryBrush}" HorizontalAlignment="Center" VerticalAlignment="Center" ToolTip="{Binding PreviewLabel}"/>
-         <Image Source="{Binding VideoPreview, Converter={StaticResource PreviewImage}}" Stretch="UniformToFill" RenderOptions.BitmapScalingMode="HighQuality" AutomationProperties.Name="Current media preview"/>
+     <Border Style="{StaticResource Card}" Padding="0" ClipToBounds="True">
+      <Grid>
+       <Grid x:Name="CardBackdropLayer" Visibility="{Binding HasCardBackdrop, Converter={StaticResource BoolVisibility}}" IsHitTestVisible="False" SizeChanged="CardBackdropLayer_SizeChanged">
+        <Rectangle x:Name="CardBackdropImage" Opacity="0.30" RenderTransformOrigin="0.5,0.5">
+         <Rectangle.Fill>
+          <ImageBrush ImageSource="{Binding CardBackdrop, Converter={StaticResource PreviewImage}, ConverterParameter=artwork}" Stretch="UniformToFill" AlignmentX="Center" AlignmentY="Center"/>
+         </Rectangle.Fill>
+         <Rectangle.RenderTransform><ScaleTransform ScaleX="1.18" ScaleY="1.18"/></Rectangle.RenderTransform>
+         <Rectangle.Effect><BlurEffect Radius="22" RenderingBias="Performance"/></Rectangle.Effect>
+        </Rectangle>
+        <Rectangle x:Name="CardBackdropScrim"/>
+       </Grid>
+       <StackPanel Margin="14">
+        <Grid><Grid.ColumnDefinitions><ColumnDefinition Width="{Binding PreviewColumnWidth}"/><ColumnDefinition/></Grid.ColumnDefinitions>
+         <Border Visibility="{Binding ShowThumbnail, Converter={StaticResource BoolVisibility}}" Width="96" Height="54" CornerRadius="6" Background="{DynamicResource SubtleFillColorSecondaryBrush}" HorizontalAlignment="Left" VerticalAlignment="Top" ClipToBounds="True" ToolTip="{Binding PreviewDescription}">
+          <Grid>
+           <TextBlock Text="&#xE714;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="16" Foreground="{DynamicResource TextFillColorTertiaryBrush}" HorizontalAlignment="Center" VerticalAlignment="Center" ToolTip="{Binding PreviewLabel}"/>
+           <Image Source="{Binding VideoPreview, Converter={StaticResource PreviewImage}}" Stretch="UniformToFill" RenderOptions.BitmapScalingMode="HighQuality" AutomationProperties.Name="Current media preview"/>
+          </Grid>
+         </Border>
+         <StackPanel Grid.Column="1"><TextBlock Text="{Binding Title}" FontSize="15" FontWeight="SemiBold" ToolTip="{Binding Title}" MaxHeight="60" TextTrimming="CharacterEllipsis"/>
+         <TextBlock Text="{Binding Stage}" Style="{StaticResource Caption}" Margin="0,4,0,0"/></StackPanel>
         </Grid>
-       </Border>
-       <StackPanel Grid.Column="1"><TextBlock Text="{Binding Title}" FontSize="15" FontWeight="SemiBold" ToolTip="{Binding Title}" MaxHeight="60" TextTrimming="CharacterEllipsis"/>
-       <TextBlock Text="{Binding Stage}" Style="{StaticResource Caption}" Margin="0,4,0,0"/></StackPanel>
+        <StackPanel Margin="0,12,0,0" Visibility="{Binding ActiveAudio, Converter={StaticResource BoolVisibility}}">
+         <Grid Margin="0,0,0,5"><TextBlock Text="Source audio" Style="{StaticResource Label}" FontWeight="SemiBold"/><TextBlock Text="24 kHz" Style="{StaticResource Label}" HorizontalAlignment="Right"/></Grid>
+         <Border Height="96" CornerRadius="6" ClipToBounds="True" Background="{DynamicResource SubtleFillColorSecondaryBrush}">
+          <Grid><TextBlock Text="Waiting for source spectrum…" Style="{StaticResource Caption}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+           <Image Source="{Binding Preview, Converter={StaticResource PreviewImage}}" Stretch="Fill" AutomationProperties.Name="Source audio spectrogram"/>
+          </Grid>
+         </Border>
+         <TextBlock Text="Brighter colour = stronger signal. Source preview; verification runs separately." FontSize="10" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Margin="0,5,0,0"/>
+        </StackPanel>
+        <ProgressBar Style="{StaticResource ActivityBar}" Margin="0,14,0,0" AutomationProperties.Name="{Binding Stage}" Visibility="{Binding Working, Converter={StaticResource BoolVisibility}}"/>
+        <TextBlock Text="{Binding ProgressText}" Style="{StaticResource Label}" Margin="0,8,0,0" Visibility="{Binding ShowProgressText, Converter={StaticResource BoolVisibility}}"/>
+       </StackPanel>
       </Grid>
-      <StackPanel Margin="0,12,0,0" Visibility="{Binding ActiveAudio, Converter={StaticResource BoolVisibility}}">
-       <Grid Margin="0,0,0,5"><TextBlock Text="Source audio" Style="{StaticResource Label}" FontWeight="SemiBold"/><TextBlock Text="24 kHz" Style="{StaticResource Label}" HorizontalAlignment="Right"/></Grid>
-       <Border Height="96" CornerRadius="6" ClipToBounds="True" Background="{DynamicResource SubtleFillColorSecondaryBrush}">
-        <Grid><TextBlock Text="Waiting for source spectrum…" Style="{StaticResource Caption}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
-         <Image Source="{Binding Preview, Converter={StaticResource PreviewImage}}" Stretch="Fill" AutomationProperties.Name="Source audio spectrogram"/>
-        </Grid>
-       </Border>
-       <TextBlock Text="Brighter colour = stronger signal. Source preview; verification runs separately." FontSize="10" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Margin="0,5,0,0"/>
-      </StackPanel>
-      <ProgressBar Style="{StaticResource ActivityBar}" Margin="0,14,0,0" AutomationProperties.Name="{Binding Stage}" Visibility="{Binding Working, Converter={StaticResource BoolVisibility}}"/>
-      <TextBlock Text="{Binding ProgressText}" Style="{StaticResource Label}" Margin="0,8,0,0" Visibility="{Binding ShowProgressText, Converter={StaticResource BoolVisibility}}"/>
-     </StackPanel></Border>
+     </Border>
      <Border Style="{StaticResource Card}" Margin="0,14,0,0">
       <Grid><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="25"/><ColumnDefinition/><ColumnDefinition Width="25"/><ColumnDefinition/></Grid.ColumnDefinitions>
        <StackPanel><TextBlock Text="{Binding Cpu}" FontSize="17" FontWeight="SemiBold"/><TextBlock Text="CPU load" Style="{StaticResource Label}"/>

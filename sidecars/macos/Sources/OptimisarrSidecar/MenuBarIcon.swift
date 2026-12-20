@@ -9,14 +9,18 @@ enum MenuBarIcon {
         let lightArtwork: NSImage
         let darkFrames: [NSImage]
         let lightFrames: [NSImage]
+        let darkHeaderFrames: [NSImage]
+        let lightHeaderFrames: [NSImage]
     }
 
     static let artwork = loadArtwork(named: "BrandMark")
     static let lightArtwork = loadArtwork(named: "BrandMarkLight")
     static let motionArtwork = loadArtwork(named: "BrandMotion")
     static let lightMotionArtwork = loadArtwork(named: "BrandMotionLight")
-    static let darkFrames = frames(from: motionArtwork)
-    private static let lightFrames = frames(from: lightMotionArtwork)
+    static let darkFrames = frames(from: motionArtwork, size: 18)
+    private static let lightFrames = frames(from: lightMotionArtwork, size: 18)
+    private static let darkHeaderFrames = frames(from: motionArtwork, size: 48)
+    private static let lightHeaderFrames = frames(from: lightMotionArtwork, size: 48)
     private static var schemeCache: [SidecarColourScheme: SchemeAssets] = [:]
     static let frameCount = 88
 
@@ -33,7 +37,8 @@ enum MenuBarIcon {
         let created: SchemeAssets
         if scheme == .pulse {
             created = SchemeAssets(darkArtwork: artwork, lightArtwork: lightArtwork,
-                                   darkFrames: darkFrames, lightFrames: lightFrames)
+                                   darkFrames: darkFrames, lightFrames: lightFrames,
+                                   darkHeaderFrames: darkHeaderFrames, lightHeaderFrames: lightHeaderFrames)
         } else {
             let prefix = suffix(for: scheme)
             let darkMark = loadArtwork(named: "BrandMark\(prefix)")
@@ -41,7 +46,10 @@ enum MenuBarIcon {
             let darkMotion = loadArtwork(named: "BrandMotion\(prefix)")
             let lightMotion = loadArtwork(named: "BrandMotion\(prefix)Light")
             created = SchemeAssets(darkArtwork: darkMark, lightArtwork: lightMark,
-                                   darkFrames: frames(from: darkMotion), lightFrames: frames(from: lightMotion))
+                                   darkFrames: frames(from: darkMotion, size: 18),
+                                   lightFrames: frames(from: lightMotion, size: 18),
+                                   darkHeaderFrames: frames(from: darkMotion, size: 48),
+                                   lightHeaderFrames: frames(from: lightMotion, size: 48))
         }
         schemeCache[scheme] = created
         return created
@@ -49,6 +57,15 @@ enum MenuBarIcon {
 
     static func artwork(dark: Bool, scheme: SidecarColourScheme) -> NSImage {
         let loaded = assets(for: scheme)
+        return dark ? loaded.darkArtwork : loaded.lightArtwork
+    }
+
+    static func headerArtwork(for status: SidecarStatus, spin: Double, dark: Bool,
+                              scheme: SidecarColourScheme, reduceMotion: Bool) -> NSImage {
+        let loaded = assets(for: scheme)
+        if let frame = frameIndex(for: status, spin: spin, reduceMotion: reduceMotion) {
+            return (dark ? loaded.darkHeaderFrames : loaded.lightHeaderFrames)[frame]
+        }
         return dark ? loaded.darkArtwork : loaded.lightArtwork
     }
 
@@ -135,9 +152,9 @@ enum MenuBarIcon {
         return min(frameCount - 1, Int(max(0, phase) * Double(frameCount) + 1e-6))
     }
 
-    private static func frames(from sheet: NSImage) -> [NSImage] {
+    private static func frames(from sheet: NSImage, size: CGFloat) -> [NSImage] {
         (0..<frameCount).map { frame in
-            NSImage(size: NSSize(width: 18, height: 18), flipped: false) { rect in
+            NSImage(size: NSSize(width: size, height: size), flipped: false) { rect in
                 let source = NSRect(x: CGFloat(frame % 11 * 48), y: CGFloat((7 - frame / 11) * 48),
                                     width: 48, height: 48)
                 sheet.draw(in: rect, from: source, operation: .copy, fraction: 1)

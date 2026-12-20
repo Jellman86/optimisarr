@@ -10,6 +10,8 @@ import SwiftUI
 /// own cannot tell a working Mac from a stuck one.
 struct SidecarMenu: View {
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.snapshotRendering) private var snapshotRendering
     @ObservedObject var session: SidecarSession
 
     private let machineName: String
@@ -100,7 +102,12 @@ struct SidecarMenu: View {
     private var statusBar: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 12) {
-                Image(nsImage: MenuBarIcon.artwork(dark: colorScheme == .dark, scheme: session.colourScheme))
+                Image(nsImage: MenuBarIcon.headerArtwork(
+                    for: session.status,
+                    spin: session.spin,
+                    dark: colorScheme == .dark,
+                    scheme: session.colourScheme,
+                    reduceMotion: reduceMotion || snapshotRendering))
                     .resizable().scaledToFit().frame(width: 30, height: 30)
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 2) {
@@ -192,7 +199,8 @@ struct SidecarMenu: View {
             } else {
                 ForEach(session.activeJobs.keys.sorted(), id: \.self) { jobId in
                     if let progress = session.activeJobs[jobId] {
-                        jobHead(jobId: jobId, progress: progress).monitorCard()
+                        jobHead(jobId: jobId, progress: progress)
+                            .monitorCard(backdrop: session.jobArtwork[jobId] ?? session.filmStrips[jobId]?.frames.last)
                     }
                 }
             }

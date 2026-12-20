@@ -8,17 +8,25 @@ import Testing
 final class StubTransport: HTTPTransport, @unchecked Sendable {
     var status: Int
     var body: Data
+    var headers: [String: String]?
     private(set) var lastRequest: URLRequest?
 
-    init(status: Int = 200, json: [String: Any] = [:]) {
+    init(status: Int = 200, json: [String: Any] = [:], headers: [String: String]? = nil) {
         self.status = status
         self.body = (try? JSONSerialization.data(withJSONObject: json)) ?? Data()
+        self.headers = headers
+    }
+
+    init(status: Int = 200, rawBody: Data, headers: [String: String]? = nil) {
+        self.status = status
+        self.body = rawBody
+        self.headers = headers
     }
 
     func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
         lastRequest = request
         let response = HTTPURLResponse(
-            url: request.url!, statusCode: status, httpVersion: nil, headerFields: nil)!
+            url: request.url!, statusCode: status, httpVersion: nil, headerFields: headers)!
         return (body, response)
     }
 
@@ -333,6 +341,32 @@ struct HeartbeatTests {
         #expect(batch.lines.count == 2)
         #expect(batch.lines[0].contains("Connected"))
         #expect(batch.lines[1].contains("Server timed out"))
+    }
+
+    @Test("lease artwork fetch accepts bounded images and silently ignores missing or oversized responses")
+    func fetchArtworkHandlesValidMissingAndOversizedResponses() async {
+        let jpeg = Data([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0xff, 0xd9])
+        let ok = StubTransport(status: 200, rawBody: jpeg, headers: ["Content-Type": "image/jpeg; charset=binary"])
+        let client = SidecarClient(transport: ok, log: JobLogSpool(directory: nil), deviceLog: DeviceLogSpool(directory: nil))
+        let fetched = await client.fetchArtwork(serverAddress: "localhost:8787", credential: "secret", leaseId: "lease-1")
+        #expect(fetched == jpeg)
+        #expect(ok.lastRequest?.url?.path == "/api/workers/leases/lease-1/artwork")
+        #expect(ok.lastRequest?.value(forHTTPHeaderField: "Authorization") == "Bearer secret")
+
+        let notFound = SidecarClient(
+            transport: StubTransport(status: 404, rawBody: Data(), headers: ["Content-Type": "application/json"]),
+            log: JobLogSpool(directory: nil), deviceLog: DeviceLogSpool(directory: nil))
+        #expect(await notFound.fetchArtwork(serverAddress: "localhost:8787", credential: "secret", leaseId: "lease-1") == nil)
+
+        let wrongType = SidecarClient(
+            transport: StubTransport(status: 200, rawBody: jpeg, headers: ["Content-Type": "text/html"]),
+            log: JobLogSpool(directory: nil), deviceLog: DeviceLogSpool(directory: nil))
+        #expect(await wrongType.fetchArtwork(serverAddress: "localhost:8787", credential: "secret", leaseId: "lease-1") == nil)
+
+        let oversized = SidecarClient(
+            transport: StubTransport(status: 200, rawBody: Data(repeating: 0xab, count: SidecarClient.maximumArtworkBytes + 1), headers: ["Content-Type": "image/jpeg"]),
+            log: JobLogSpool(directory: nil), deviceLog: DeviceLogSpool(directory: nil))
+        #expect(await oversized.fetchArtwork(serverAddress: "localhost:8787", credential: "secret", leaseId: "lease-1") == nil)
     }
 }
 
