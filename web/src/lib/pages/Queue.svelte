@@ -198,7 +198,13 @@
       onChanged: loadSoon,
       onProgress: applyProgress,
     })
-    const timer = setInterval(() => { if (!document.hidden && loadsInFlight === 0) void load() }, 10000)
+    const timer = setInterval(() => {
+      if (document.hidden || loadsInFlight > 0) return
+      // When SignalR is live, job list transitions arrive via onChanged; only poll queueStatus
+      // (free disk, playback holds) on the timer instead of re-fetching the entire job history.
+      if (activity.connectionStatus === 'live') void loadStatusOnly()
+      else void load()
+    }, 10000)
     return () => {
       disposed = true
       requestId++
@@ -224,6 +230,15 @@
     live[progress.jobId] = progress
     const job = jobs.find((j) => j.id === progress.jobId)
     if (job) job.progress = progress.progress
+  }
+
+  async function loadStatusOnly() {
+    try {
+      const nextStatus = await api.queueStatus()
+      if (!disposed) queueStatus = nextStatus
+    } catch {
+      // Status is best-effort; SignalR events or the next tick reconcile.
+    }
   }
 
   async function load() {

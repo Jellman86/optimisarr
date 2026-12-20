@@ -30,6 +30,19 @@ public sealed class MediaThumbnailTests
     }
 
     [Fact]
+    public void DownscaleArguments_read_from_stdin_and_cap_height_without_upscaling()
+    {
+        var args = MediaThumbnail.DownscaleArguments(360);
+
+        Assert.Equal("pipe:0", ValueAfter(args, "-i"));
+        Assert.Equal("scale=-2:'min(ih,360)'", ValueAfter(args, "-vf"));
+        Assert.Equal("1", ValueAfter(args, "-frames:v"));
+        Assert.Equal("mjpeg", ValueAfter(args, "-vcodec"));
+        Assert.Equal("pipe:1", args[^1]);
+        Assert.DoesNotContain("-nostdin", args);
+    }
+
+    [Fact]
     public void FrameArguments_read_one_small_keyframe_at_the_position_and_pass_the_path_as_a_discrete_arg()
     {
         var args = MediaThumbnail.FrameArguments("/data/films/Film; rm -rf.mkv", TimeSpan.FromSeconds(2520.5));

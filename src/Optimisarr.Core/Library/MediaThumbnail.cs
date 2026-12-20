@@ -40,6 +40,20 @@ public static class MediaThumbnail
         "-f", "image2pipe", "-vcodec", "mjpeg", "pipe:1"
     ];
 
+    /// <summary>
+    /// Scales an image supplied on stdin to at most <paramref name="maxHeight"/> pixels tall while
+    /// keeping aspect ratio and never upscaling smaller artwork. Emits a single JPEG frame on stdout.
+    /// </summary>
+    public static IReadOnlyList<string> DownscaleArguments(int maxHeight) =>
+    [
+        "-hide_banner", "-loglevel", "error",
+        "-i", "pipe:0",
+        "-frames:v", "1",
+        "-vf", $"scale=-2:'min(ih,{maxHeight})'",
+        "-q:v", "5",
+        "-f", "image2pipe", "-vcodec", "mjpeg", "pipe:1"
+    ];
+
     /// <summary>How many stills stand for a whole film: one for each tenth of it.</summary>
     public const int FrameSteps = 10;
 
