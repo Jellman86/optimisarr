@@ -67,10 +67,10 @@ uint16_t CheckExif(const std::vector<uint8_t>& exif) {
     for (uint64_t i = 0; i < count; ++i) {
         const size_t pos = static_cast<size_t>(offset + 2 + i * 12);
         if (u16(pos) != 274) continue;
-        const uint16_t value = u16(pos + 8);
+        const uint32_t value = u16(pos + 8);
         Require(!found && u16(pos + 2) == 3 && u32(pos + 4) == 1 && value >= 1 && value <= 8,
                 "Malformed or ambiguous EXIF orientation.");
-        orientation = value;
+        orientation = static_cast<uint16_t>(value);
         found = true;
     }
     return orientation;
