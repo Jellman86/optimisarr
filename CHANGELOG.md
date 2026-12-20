@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Enrich the Dashboard **Total space saved** card with a subtle theme-aware accent wash, 7-day and 30-day savings velocity with a mini sparkline, average saving per file, a clickable **Reclaimable** quarantine shortcut, and a per-library savings breakdown (`byLibrary` on `GET /api/stats`), while tightening **In flight** job rows so parallel encodes sit cleanly beside the summary without large empty voids. **Settings → Remote workers** now shows the **Remove** button on revoked sidecars once they hold no leases, and the macOS sidecar now uses the configured RAM disk for adaptive quality-search encodes whenever a candidate size limit fits in the shared memory budget (enforcing the budget and cleaning up each sample clip as it goes). No migration.
+
 - Stream on-device operational logs from paired Linux, Windows, and macOS sidecars to the main server (`POST /api/workers/log`), stored with automatic rotation, deduplication, secret filtering, and retention alongside the server log. View, filter, search, copy, or download any worker's operational log from **Settings → Workers** or **Settings → System → Logging** (`GET /api/workers/{id}/log` and `/entries`). No migration.
 
 - Clarify in library **What happens to files** settings that saving optimised outputs to another folder leaves originals untouched and sends nothing to Quarantine, and add a side-by-side **Compare** panel on **Job details** for completed save-elsewhere jobs whose saved output still exists in its target folder. No migration.

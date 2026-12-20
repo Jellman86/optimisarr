@@ -1829,6 +1829,109 @@ struct AdaptiveSearchWorkLoopTests {
         // release; timing must not turn that explicit loss into a handback expectation.
         if case .leaseLost = outcome {} else { Issue.record("expected the expired lease to be reported, got \(outcome)") }
     }
+
+    @Test("a quality-search job with a candidate size limit works in RAM when it fits the budget")
+    func qualitySearchUsesRamDiskWhenBounded() async throws {
+        let server = FakeWorkerServer(sourceBytes: Data(repeating: 3, count: 64))
+        server.probeAnswers = [["selectedQuality": 27, "arguments": settledCommand]]
+        let budget = MemoryWorkBudget()
+        let storage = StorageRecorder()
+        let diskRoot = scratch()
+        let ramMount = scratch()
+        defer {
+            try? FileManager.default.removeItem(at: diskRoot)
+            try? FileManager.default.removeItem(at: ramMount)
+        }
+        let requestedBytes = BytesRecorder()
+        let bounded = Assignment(
+            leaseId: "8b1e2c3d-0000-4000-8000-000000000001", jobId: 12, sourceBytes: 4_096,
+            videoEncoder: "hevc_videotoolbox", renewWithinSeconds: 30,
+            arguments: serverCommand, outputExtension: "mp4",
+            quality: QualityRequirement(
+                measure: false, model: "vmaf_v0.6.1", frameSubsample: 1, clipVmaf: false,
+                minimumHarmonicMean: 93, minimumMinimum: 80, commands: [], sampling: "Full file"),
+            search: Self.step(quality: 24),
+            maxCandidateBytes: 3_500)
+        let runner = JobRunner(
+            client: SidecarClient(transport: server),
+            ffmpeg: URL(fileURLWithPath: "/usr/bin/true"),
+            runner: FakeTranscodeRunner(),
+            scratchRoot: diskRoot,
+            settings: SettingsSnapshot(workLocation: .memory, memoryBudgetBytes: 200 * 1024 * 1024),
+            memoryBudget: budget,
+            availableMemory: { Int64.max },
+            makeRamDisk: { bytes in
+                requestedBytes.set(bytes)
+                return RamDisk(mountPoint: ramMount, device: "/dev/null")
+            },
+            sleep: { _ in try await Task.sleep(nanoseconds: 1_000_000) })
+
+        let outcome = await runner.execute(bounded, pairing: pairing, progress: { _ in }, storage: storage.record)
+
+        #expect(outcome == .delivered(jobId: 12, bytes: 15))
+        #expect(requestedBytes.value == MemoryWorkPlan.make(sourceBytes: 4_096, maximumCandidateBytes: 3_500)?.workingBytes)
+        #expect(storage.value?.inMemory == true)
+        #expect(storage.value?.path == ramMount.path)
+        #expect(storage.value?.fallbackReason == nil)
+    }
+
+    @Test("a quality-search sample that exceeds the candidate size budget stops and releases")
+    func qualitySearchSampleExceedingBudgetReleases() async throws {
+        let server = FakeWorkerServer(sourceBytes: Data(repeating: 3, count: 64))
+        let root = scratch()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let bounded = Assignment(
+            leaseId: "8b1e2c3d-0000-4000-8000-000000000001", jobId: 12, sourceBytes: 4_096,
+            videoEncoder: "hevc_videotoolbox", renewWithinSeconds: 30,
+            arguments: serverCommand, outputExtension: "mp4",
+            quality: QualityRequirement(
+                measure: false, model: "vmaf_v0.6.1", frameSubsample: 1, clipVmaf: false,
+                minimumHarmonicMean: 93, minimumMinimum: 80, commands: [], sampling: "Full file"),
+            search: Self.step(quality: 24),
+            maxCandidateBytes: 3_500)
+        let runner = JobRunner(
+            client: SidecarClient(transport: server),
+            ffmpeg: URL(fileURLWithPath: "/usr/bin/true"),
+            runner: FakeTranscodeRunner(sizeBudgetExceededAtBytes: 4_000),
+            scratchRoot: root,
+            sleep: { _ in try await Task.sleep(nanoseconds: 1_000_000) })
+
+        let outcome = await runner.execute(bounded, pairing: pairing) { _ in }
+
+        #expect(server.released)
+        #expect(server.deliveredFile == nil)
+        if case .released(_, let reason) = outcome {
+            #expect(reason.contains("exceeded the 3500-byte budget"))
+        } else {
+            Issue.record("expected release on oversized sample, got \(outcome)")
+        }
+    }
+
+    @Test("a quality-search job with no candidate size limit still falls back to disk")
+    func qualitySearchWithoutLimitFallsBackToDisk() async throws {
+        let server = FakeWorkerServer(sourceBytes: Data(repeating: 3, count: 64))
+        server.probeAnswers = [["selectedQuality": 27, "arguments": settledCommand]]
+        let storage = StorageRecorder()
+        let root = scratch()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let runner = JobRunner(
+            client: SidecarClient(transport: server),
+            ffmpeg: URL(fileURLWithPath: "/usr/bin/true"),
+            runner: FakeTranscodeRunner(),
+            scratchRoot: root,
+            settings: SettingsSnapshot(workLocation: .memory, memoryBudgetBytes: 200 * 1024 * 1024),
+            memoryBudget: MemoryWorkBudget(),
+            availableMemory: { Int64.max },
+            makeRamDisk: { _ in Issue.record("must not create a RAM disk without a size limit"); return nil },
+            sleep: { _ in try await Task.sleep(nanoseconds: 1_000_000) })
+
+        let outcome = await runner.execute(
+            Self.searching(Self.step(quality: 24)), pairing: pairing, progress: { _ in }, storage: storage.record)
+
+        #expect(outcome == .delivered(jobId: 12, bytes: 15))
+        #expect(storage.value?.inMemory == false)
+        #expect(storage.value?.fallbackReason?.contains("no safe size limit") == true)
+    }
 }
 
 @Suite("Timeline alignment choice")
@@ -1856,4 +1959,11 @@ private final class StorageRecorder: @unchecked Sendable {
     private var recorded: WorkStorage?
     var value: WorkStorage? { lock.withLock { recorded } }
     func record(_ storage: WorkStorage) { lock.withLock { recorded = storage } }
+}
+
+private final class BytesRecorder: @unchecked Sendable {
+    private let lock = NSLock()
+    private var recorded: Int64?
+    var value: Int64? { lock.withLock { recorded } }
+    func set(_ bytes: Int64) { lock.withLock { recorded = bytes } }
 }

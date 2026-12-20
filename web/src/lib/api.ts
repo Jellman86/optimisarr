@@ -533,6 +533,16 @@ export type PlaybackHold = {
   paused: boolean
 }
 
+export type LibrarySaving = {
+  libraryId: number
+  libraryName: string
+  mediaType: string
+  bytesSaved: number
+  originalBytes: number
+  optimisedBytes: number
+  filesOptimised: number
+}
+
 export type Stats = {
   bytesSaved: number
   originalBytes: number
@@ -548,6 +558,7 @@ export type Stats = {
   libraries: number
   enabledLibraries: number
   discoveredFiles: number
+  byLibrary?: LibrarySaving[]
 }
 
 export type VerificationCheck = {

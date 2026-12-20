@@ -581,10 +581,8 @@ public struct JobRunner: WorkExecutor {
         case .applicationSupport: break
         case let .folder(folder): root = folder
         case .memory:
-            if assignment.search != nil {
-                fallback = "The quality search has no scratch-size limit, so this job uses disk."
-            } else if let plan = MemoryWorkPlan.make(sourceBytes: assignment.sourceBytes,
-                                                     maximumCandidateBytes: assignment.maxCandidateBytes) {
+            if let plan = MemoryWorkPlan.make(sourceBytes: assignment.sourceBytes,
+                                              maximumCandidateBytes: assignment.maxCandidateBytes) {
                 if let token = memoryBudget.reserve(nativeBytes: 0, ramBytes: plan.allocatedBytes,
                     ramLimit: snapshot.memoryBudgetBytes, availableMemory: availableMemory()) {
                     reservation = token
@@ -1017,6 +1015,14 @@ public struct JobRunner: WorkExecutor {
             let encoded = scratch
                 .appendingPathComponent("sample-q\(step.quality)-\(index)", isDirectory: false)
                 .appendingPathExtension(assignment.outputExtension)
+            let log = scratch.appendingPathComponent("sample-vmaf-q\(step.quality)-\(index).json", isDirectory: false)
+            // Removed on every exit path: four candidates across three windows is a dozen sample
+            // encodes, and keeping only one sample at a time keeps RAM-disk usage inside the
+            // job's MemoryWorkPlan allocation alongside the source file.
+            defer {
+                try? FileManager.default.removeItem(at: encoded)
+                try? FileManager.default.removeItem(at: log)
+            }
 
             // A picture from each window as it is sampled. The search is now most of what a job
             // spends its time on — four candidates across three windows — and the film strip sat
@@ -1025,18 +1031,23 @@ public struct JobRunner: WorkExecutor {
             // seconds cut from the middle of a title, so its own clock says nothing about where in
             // the film it came from.
             let windowStart = step.measurement.sampling
-            guard let run = try? await runner.run(
-                ffmpeg, sample.materialise(input: source, output: encoded),
-                progress: { [previewSampler, wantsPreviews] _ in
-                    guard let previewSampler, wantsPreviews() else { return }
-                    Task {
-                        if let frame = await previewSampler.frame(
-                            from: source, atSeconds: Self.seconds(intoWindow: index, of: windowStart)) {
-                            preview(frame)
+            let run: (exitCode: Int32, stderr: String)
+            do {
+                run = try await runner.run(
+                    ffmpeg, sample.materialise(input: source, output: encoded),
+                    sizeBudget: assignment.maxCandidateBytes.map { OutputSizeBudget(output: encoded, maxBytes: $0) },
+                    progress: { [previewSampler, wantsPreviews] _ in
+                        guard let previewSampler, wantsPreviews() else { return }
+                        Task {
+                            if let frame = await previewSampler.frame(
+                                from: source, atSeconds: Self.seconds(intoWindow: index, of: windowStart)) {
+                                preview(frame)
+                            }
                         }
-                    }
-                })
-            else {
+                    })
+            } catch let exceeded as OutputSizeExceeded {
+                return .failed("sample \(index + 1) at quality \(step.quality) exceeded the \(exceeded.maxBytes)-byte budget")
+            } catch {
                 return .failed("sample \(index + 1) at quality \(step.quality) could not be started")
             }
 
@@ -1057,7 +1068,6 @@ public struct JobRunner: WorkExecutor {
 
             // A sample begins at its own first picture, so there is no lead to remove — unlike a
             // finished candidate, where the window is a slice of a whole file.
-            let log = scratch.appendingPathComponent("sample-vmaf-q\(step.quality)-\(index).json", isDirectory: false)
             guard let prepared = await prepareCandidateFormat(measurements[index].arguments, candidate: encoded),
                   let measurement = try? MeasurementCommand.validate(prepared) else {
                 return .failed("the sample's actual format could not be established for VMAF v1")
@@ -1085,11 +1095,6 @@ public struct JobRunner: WorkExecutor {
             }
 
             logs.append(text)
-
-            // Removed as it goes: four candidates across three windows is a dozen sample encodes,
-            // and keeping them all would need as much scratch again as the job itself.
-            try? FileManager.default.removeItem(at: encoded)
-            try? FileManager.default.removeItem(at: log)
         }
 
         return .measured(windowBytes: windowBytes, logs: logs)

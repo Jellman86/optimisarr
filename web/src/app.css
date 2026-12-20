@@ -1440,6 +1440,29 @@ p {
     background: repeating-linear-gradient(60deg, transparent 0 4px, var(--panel) 4px 6px) var(--accent);
   }
 
+  /* Savings card: subtle themed wash behind the hero total, sparkline strokes, and per-library
+     proportion bars that follow the active colour scheme and enhanced-contrast mode. */
+  .savings-hero {
+    background-image: radial-gradient(ellipse 90% 55% at 0% 0%, var(--accent-soft), transparent 72%);
+  }
+  .savings-spark-line {
+    fill: none;
+    stroke: var(--accent);
+    stroke-width: 1.75;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+    vector-effect: non-scaling-stroke;
+  }
+  .savings-spark-area {
+    fill: var(--accent-soft);
+  }
+  .savings-lib-fill {
+    background: var(--pulse-spectrum);
+  }
+  .enhanced .savings-lib-fill {
+    background: var(--accent);
+  }
+
   /* Progress bar: a determinate fill for transcoding, an indeterminate sweep for
      phases without a percentage (probing, verifying). */
   .progress-track {
@@ -1580,6 +1603,7 @@ p {
     outline: 1px solid CanvasText;
   }
   .load-meter > span, .enhanced .load-gpu, .size-meter > .flex-1, .enhanced .size-meter-saved,
+  .savings-lib-fill, .enhanced .savings-lib-fill,
   .enhanced .progress-fill, .progress-fill, .progress-indeterminate, .switch-knob, .live-marker, .stage-live {
     forced-color-adjust: none;
     background: Highlight;

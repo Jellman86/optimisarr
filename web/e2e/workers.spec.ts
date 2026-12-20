@@ -250,3 +250,33 @@ test('worker operational logs open from both Workers and System logging settings
   await expect(dialog).toBeVisible()
   await expect(dialog).toContainText('Proved hevc_nvenc on RTX 4080')
 })
+
+test('a revoked sidecar can be removed from the list once it holds no leases', async ({ page }) => {
+  let rows = [
+    { ...workers[1], id: 9, name: 'Old MacBook', online: false, revokedAt: iso(60_000), heldLeases: 0, activeJobs: [] },
+    { ...workers[0], id: 10, name: 'Busy Revoked', online: false, revokedAt: iso(30_000), heldLeases: 1 },
+  ]
+  const forgotten: number[] = []
+  await mockWorkers(page, rows)
+  await page.route((url) => url.pathname === '/api/workers', (route) => json(route, rows))
+  await page.route((url) => /^\/api\/workers\/\d+\/forget$/.test(url.pathname), (route) => {
+    const id = Number(route.request().url().match(/\/api\/workers\/(\d+)\/forget$/)![1])
+    forgotten.push(id)
+    rows = rows.filter((w) => w.id !== id)
+    return route.fulfill({ status: 204 })
+  })
+  page.on('dialog', (d) => void d.accept())
+
+  await page.goto('/#/settings/workers')
+  const cards = page.locator('[data-testid="worker-card"]')
+  await expect(cards).toHaveCount(2)
+
+  // Revoked worker still holding a lease shows Remove disabled.
+  await expect(cards.nth(1).getByRole('button', { name: 'Remove' })).toBeDisabled()
+
+  // Revoked worker with zero leases can be removed.
+  await cards.nth(0).getByRole('button', { name: 'Remove' }).click()
+  await expect(cards).toHaveCount(1)
+  expect(forgotten).toEqual([9])
+  await expect(cards.nth(0)).toContainText('Busy Revoked')
+})

@@ -1584,3 +1584,49 @@ for (const scheme of ['pulse', 'green', 'blue']) {
     }
   })
 }
+
+test('total space saved shows recent velocity, reclaimable shortcut, and per-library breakdown', async ({ page }) => {
+  const GB = 1024 ** 3
+  await mockDashboard(page, {
+    stats: {
+      bytesSaved: 200 * GB,
+      originalBytes: 300 * GB,
+      optimisedBytes: 100 * GB,
+      filesOptimised: 100,
+      averageSavingPercent: 66.7,
+      inQuarantine: 4,
+      quarantineReclaimableBytes: 12 * GB,
+      byLibrary: [
+        { libraryId: 1, libraryName: 'TV Shows', mediaType: 'Tv', bytesSaved: 110 * GB, originalBytes: 160 * GB, optimisedBytes: 50 * GB, filesOptimised: 60 },
+        { libraryId: 2, libraryName: 'Films', mediaType: 'Film', bytesSaved: 60 * GB, originalBytes: 90 * GB, optimisedBytes: 30 * GB, filesOptimised: 20 },
+        { libraryId: 3, libraryName: 'Photos', mediaType: 'Photo', bytesSaved: 15 * GB, originalBytes: 22 * GB, optimisedBytes: 7 * GB, filesOptimised: 10 },
+        { libraryId: 4, libraryName: 'Music', mediaType: 'Music', bytesSaved: 10 * GB, originalBytes: 18 * GB, optimisedBytes: 8 * GB, filesOptimised: 6 },
+        { libraryId: 5, libraryName: 'Clips', mediaType: 'Other', bytesSaved: 5 * GB, originalBytes: 10 * GB, optimisedBytes: 5 * GB, filesOptimised: 4 },
+      ],
+    },
+    daily: Array.from({ length: 30 }, (_, index) => ({
+      date: new Date(Date.UTC(2026, 10, 21 + index)).toISOString().slice(0, 10),
+      bytesSaved: index >= 23 ? 2 * GB : GB,
+      files: 1,
+    })),
+  })
+  await page.setViewportSize({ width: 1280, height: 800 })
+  await page.goto('/#/')
+
+  const savings = page.getByRole('region', { name: 'Total space saved' })
+  await expect(savings.locator('[data-savings-velocity]')).toContainText('14 GB')
+  await expect(savings.locator('[data-savings-velocity]')).toContainText('37 GB')
+  await expect(savings).toContainText('Avg per file')
+  await expect(savings).toContainText('2.0 GB')
+
+  const libraries = savings.locator('[data-savings-libraries]')
+  await expect(libraries).toContainText('TV Shows')
+  await expect(libraries).toContainText('Films')
+  await expect(libraries).toContainText('Photos')
+  await expect(libraries).toContainText('Music')
+  await expect(libraries).toContainText('Other libraries')
+  await expect(libraries).not.toContainText('Clips')
+
+  await savings.getByRole('button', { name: /Reclaimable/ }).click()
+  await expect(page).toHaveURL(/#\/quarantine$/)
+})

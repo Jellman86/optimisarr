@@ -3,6 +3,16 @@ using Optimisarr.Data;
 
 namespace Optimisarr.Api.Stats;
 
+/// <summary>Per-library space saved across completed, non-rolled-back jobs.</summary>
+public sealed record LibrarySavingDto(
+    int LibraryId,
+    string LibraryName,
+    string MediaType,
+    long BytesSaved,
+    long OriginalBytes,
+    long OptimisedBytes,
+    int FilesOptimised);
+
 /// <summary>Aggregate library/queue/outcome figures for the Dashboard.</summary>
 public sealed record StatsDto(
     long BytesSaved,
@@ -18,7 +28,8 @@ public sealed record StatsDto(
     int Failed,
     int Libraries,
     int EnabledLibraries,
-    long DiscoveredFiles);
+    long DiscoveredFiles,
+    IReadOnlyList<LibrarySavingDto>? ByLibrary = null);
 
 public static class StatsQueries
 {
@@ -42,9 +53,61 @@ public static class StatsQueries
         var readyToReplace = await normalJobs.CountAsync(j => j.Status == JobStatus.ReadyToReplace, cancellationToken);
         var failed = await normalJobs.CountAsync(j => j.Status == JobStatus.Failed, cancellationToken);
 
-        var libraries = await db.Libraries.CountAsync(cancellationToken);
-        var enabledLibraries = await db.Libraries.CountAsync(l => l.Enabled, cancellationToken);
+        var libraryRows = await db.Libraries
+            .AsNoTracking()
+            .Select(l => new { l.Id, l.Name, l.MediaType, l.Enabled })
+            .ToListAsync(cancellationToken);
+        var libraries = libraryRows.Count;
+        var enabledLibraries = libraryRows.Count(l => l.Enabled);
         var discoveredFiles = await db.MediaFiles.LongCountAsync(cancellationToken);
+
+        var libraryById = libraryRows.ToDictionary(l => l.Id);
+        var groupedSavings = await db.Jobs
+            .AsNoTracking()
+            .Where(job => job.Type == JobType.Normal
+                && job.Status == JobStatus.Completed
+                && job.SourceSizeBytes != null
+                && job.OutputSizeBytes != null
+                && !db.Replacements.Any(replacement => replacement.JobId == job.Id
+                    && (replacement.Status == ReplacementStatus.RolledBack
+                        || replacement.Status == ReplacementStatus.RollbackPending)))
+            .Select(job => new
+            {
+                LibraryId = job.MediaFile != null ? job.MediaFile.LibraryId : job.LibraryId,
+                SourceSizeBytes = job.SourceSizeBytes!.Value,
+                OutputSizeBytes = job.OutputSizeBytes!.Value,
+            })
+            .Where(row => row.LibraryId != null)
+            .GroupBy(row => row.LibraryId!.Value)
+            .Select(group => new
+            {
+                LibraryId = group.Key,
+                OriginalBytes = group.Sum(row => row.SourceSizeBytes),
+                OptimisedBytes = group.Sum(row => row.OutputSizeBytes),
+                FilesOptimised = group.Count(),
+            })
+            .ToListAsync(cancellationToken);
+
+        var byLibrary = groupedSavings
+            .Select(row =>
+            {
+                var saved = row.OriginalBytes - row.OptimisedBytes;
+                if (saved <= 0 || !libraryById.TryGetValue(row.LibraryId, out var lib))
+                    return null;
+                return new LibrarySavingDto(
+                    LibraryId: lib.Id,
+                    LibraryName: lib.Name,
+                    MediaType: lib.MediaType.ToString(),
+                    BytesSaved: saved,
+                    OriginalBytes: row.OriginalBytes,
+                    OptimisedBytes: row.OptimisedBytes,
+                    FilesOptimised: row.FilesOptimised);
+            })
+            .OfType<LibrarySavingDto>()
+            .OrderByDescending(row => row.BytesSaved)
+            .ThenByDescending(row => row.FilesOptimised)
+            .ThenBy(row => row.LibraryName, StringComparer.OrdinalIgnoreCase)
+            .ToList();
 
         return new StatsDto(
             BytesSaved: lifetime.BytesSaved,
@@ -60,7 +123,8 @@ public static class StatsQueries
             Failed: failed,
             Libraries: libraries,
             EnabledLibraries: enabledLibraries,
-            DiscoveredFiles: discoveredFiles);
+            DiscoveredFiles: discoveredFiles,
+            ByLibrary: byLibrary);
     }
 
     /// <summary>Size-weighted saving across all optimised files, as a percentage. 0 when nothing is optimised.</summary>
