@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount, tick, untrack, type Component } from 'svelte'
+  import { api } from './lib/api'
   import { i18n } from './lib/i18n/i18n.svelte'
   import { router, layout, theme } from './lib/stores/ui.svelte'
   import { activity } from './lib/stores/activity.svelte'
@@ -261,9 +262,16 @@
     void auth.check()
   })
 
+  let appearanceLoaded = false
   $effect(() => {
     if (auth.canUseApp) {
       favicon.start()
+      if (!appearanceLoaded) {
+        appearanceLoaded = true
+        void api.appearance().then((result) => {
+          if (result.colourScheme) theme.applyServerScheme(result.colourScheme)
+        }).catch(() => {})
+      }
       if (!setup.checked && !setup.loading) void setup.load().catch(() => {})
       else if (setup.checked && !setup.required) { activity.start() }
     }

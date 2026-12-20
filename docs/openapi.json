@@ -194,6 +194,12 @@
         "properties": {
           "brandStyle": {
             "type": "string"
+          },
+          "colourScheme": {
+            "type": [
+              "null",
+              "string"
+            ]
           }
         },
         "required": [
@@ -2156,6 +2162,12 @@
       "HeartbeatResponse": {
         "properties": {
           "brandStyle": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "colourScheme": {
             "type": [
               "null",
               "string"

@@ -1223,7 +1223,7 @@ filter_all: "Todos ({count})",
     workload_evidence_tip: 'Provas do sidecar validadas em simultâneo, de 1 a 4.',
 
     appearance_title: "Aparência",
-    appearance_desc: "Estas preferências se aplicam apenas a este navegador.",
+    appearance_desc: "O esquema de cores é sincronizado entre navegadores e sidecars pareados. O modo para daltonismo se aplica apenas a este navegador.",
     colour_scheme: "Esquema de cores",
     scheme_pulse: "Pulse",
     scheme_green: "Verde",

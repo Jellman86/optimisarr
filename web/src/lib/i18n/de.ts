@@ -1253,7 +1253,7 @@ filter_all: 'Alle ({count})',
     workload_evidence_tip: 'Gleichzeitig prüfbare Sidecar-Nachweise, von 1 bis 4.',
 
     appearance_title: "Darstellung",
-    appearance_desc: "Diese Einstellungen gelten nur für diesen Browser.",
+    appearance_desc: "Das Farbschema wird zwischen Browsern und gekoppelten Sidecars synchronisiert. Der Modus für Farbenfehlsichtigkeit gilt nur für diesen Browser.",
     colour_scheme: "Farbschema",
     scheme_pulse: "Pulse",
     scheme_green: "Grün",

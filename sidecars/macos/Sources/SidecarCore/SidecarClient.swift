@@ -80,6 +80,24 @@ public struct PairingResult: Sendable, Equatable {
     public let protocolVersion: Int
 }
 
+/// Supported colour schemes mirrored from the main Optimisarr server.
+public enum SidecarColourScheme: String, Sendable, Equatable, CaseIterable {
+    case pulse
+    case green
+    case blue
+
+    public init?(wireValue: String?) {
+        guard let raw = wireValue?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+              let matched = Self(rawValue: raw)
+        else { return nil }
+        self = matched
+    }
+
+    public static func normalise(_ value: String?) -> SidecarColourScheme {
+        SidecarColourScheme(wireValue: value) ?? .pulse
+    }
+}
+
 /// The server's acknowledgement of a check-in.
 public struct HeartbeatResult: Sendable, Equatable {
     public let workerId: Int
@@ -91,6 +109,24 @@ public struct HeartbeatResult: Sendable, Equatable {
     /// The server's release when this sidecar is older than it. Nil when current, or when the
     /// server is older than the one that started saying so.
     public let update: SidecarUpdate?
+    /// The server's active colour scheme ("pulse", "green", or "blue"), or nil when omitted/unknown.
+    public let colourScheme: SidecarColourScheme?
+
+    public init(
+        workerId: Int,
+        protocolVersion: Int,
+        heartbeatInterval: TimeInterval,
+        draining: Bool,
+        update: SidecarUpdate?,
+        colourScheme: SidecarColourScheme? = nil
+    ) {
+        self.workerId = workerId
+        self.protocolVersion = protocolVersion
+        self.heartbeatInterval = heartbeatInterval
+        self.draining = draining
+        self.update = update
+        self.colourScheme = colourScheme
+    }
 }
 
 /// A newer release the server says this sidecar should install.
@@ -336,7 +372,8 @@ public struct SidecarClient: Sendable {
                 heartbeatInterval: TimeInterval(max(5, seconds)),
                 draining: body["draining"] as? Bool ?? false,
                 update: SidecarUpdate(
-                    version: body["updateVersion"] as? String, url: body["updateUrl"] as? String)
+                    version: body["updateVersion"] as? String, url: body["updateUrl"] as? String),
+                colourScheme: SidecarColourScheme(wireValue: body["colourScheme"] as? String)
             )
         case 401:
             // Unknown or revoked. Either way this credential is finished and the app must stop

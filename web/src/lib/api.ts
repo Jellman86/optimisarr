@@ -1759,6 +1759,12 @@ export const api = {
   loggingSettings: () => request<LoggingSettings>('/api/settings/logging'),
   saveLoggingSettings: (body: { level?: string; folder?: string; keepDays?: number; maxMegabytes?: number }) =>
     request<LoggingSettings>('/api/settings/logging', { method: 'PUT', body: JSON.stringify(body) }),
+  appearance: () => request<{ brandStyle: string; colourScheme?: string | null }>('/api/settings/appearance'),
+  saveAppearance: (colourScheme: string) =>
+    request<{ brandStyle: string; colourScheme?: string | null }>('/api/settings/appearance', {
+      method: 'PUT',
+      body: JSON.stringify({ brandStyle: 'pulse', colourScheme }),
+    }),
   cancelJob: (id: number) => request<{ id: number; status: string }>(`/api/jobs/${id}/cancel`, { method: 'POST' }),
   approveSizePreflight: (id: number) => request<{ id: number; status: string }>(`/api/jobs/${id}/approve-size-preflight`, { method: 'POST' }),
   removeJob: (id: number) => request<void>(`/api/jobs/${id}`, { method: 'DELETE' }),

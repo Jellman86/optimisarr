@@ -5,6 +5,7 @@ using System.Security.Principal;
 using System.Text.Json;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
+using Optimisarr.Core.Settings;
 using Optimisarr.Sidecar.Core.Session;
 
 namespace Optimisarr.Sidecar.Service;
@@ -39,7 +40,8 @@ public sealed class MonitorServer(SidecarSession session, WorkerMonitor monitor,
                         session.IsPaused, MonitorProtocol.PublicServerAddress(session.ServerAddress), load.Sample(), Program.FreeScratchBytesNow(),
                         jobs, last, SidecarBuild.Version, ending.Armed, ending.Detail, ending.Seconds, ending.CanCancel,
                         session.AvailableUpdate?.Version, session.AvailableUpdate?.ReleasePage.AbsoluteUri,
-                        workPath, workProblem, maxConcurrency, concurrencyProblem);
+                        workPath, workProblem, maxConcurrency, concurrencyProblem,
+                        ColourSchemes.Normalise(session.ColourScheme));
                     return snapshot;
                 }, timeout.Token);
             }

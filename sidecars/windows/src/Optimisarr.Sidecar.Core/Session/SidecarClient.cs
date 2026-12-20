@@ -35,7 +35,9 @@ public sealed record HeartbeatResult(
     bool Draining,
     SidecarUpdate? Update = null,
     /// <summary>The server's brand mark by its wire name, or null when the server did not say one we know.</summary>
-    string? BrandStyle = null);
+    string? BrandStyle = null,
+    /// <summary>The server's active colour scheme ("pulse", "green", or "blue"), or null when unknown/omitted.</summary>
+    string? ColourScheme = null);
 
 /// <summary>The poster of a leased title, for a sidecar's own status page.</summary>
 public sealed record LeaseArtwork(byte[] Bytes, string ContentType);
@@ -243,7 +245,8 @@ public sealed class SidecarClient(HttpClient http, JobLogSpool? log = null)
                     payload.Draining,
                     SidecarUpdate.TryCreate(payload.UpdateVersion, payload.UpdateUrl),
                     // An older server can still send a retired icon name.
-                    BrandStyles.IsKnown(payload.BrandStyle) ? BrandStyles.Current : null);
+                    BrandStyles.IsKnown(payload.BrandStyle) ? BrandStyles.Current : null,
+                    ColourSchemes.IsKnown(payload.ColourScheme) ? ColourSchemes.Normalise(payload.ColourScheme) : null);
 
             case HttpStatusCode.Unauthorized:
                 // Covers absent, malformed, unknown and revoked credentials alike. Only pairing
@@ -553,7 +556,8 @@ public sealed class SidecarClient(HttpClient http, JobLogSpool? log = null)
         string? UpdateVersion = null,
         string? UpdateUrl = null,
         string? BrandStyle = null,
-        string? LogLevel = null);
+        string? LogLevel = null,
+        string? ColourScheme = null);
 
     private sealed record RenewalResponse(string? LogLevel = null);
 

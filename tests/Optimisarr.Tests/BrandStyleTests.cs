@@ -89,4 +89,22 @@ public sealed class BrandStyleEndpointTests(AdminTokenAuthEndpointTests.TokenedA
     [Fact]
     public async Task The_appearance_route_needs_the_admin_token() =>
         Assert.Equal(HttpStatusCode.Unauthorized, (await api.CreateClient().GetAsync("/api/settings/appearance")).StatusCode);
+
+    [Theory]
+    [InlineData("pulse", "pulse")]
+    [InlineData("green", "green")]
+    [InlineData("BLUE", "blue")]
+    public async Task The_appearance_route_persists_colour_schemes_and_rejects_unknown_ones(string choice, string expected)
+    {
+        var admin = Admin();
+        using var saved = await admin.PutAsJsonAsync("/api/settings/appearance", new { brandStyle = "pulse", colourScheme = choice });
+        Assert.Equal(HttpStatusCode.OK, saved.StatusCode);
+        Assert.Equal(expected, (await saved.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("colourScheme").GetString());
+
+        using var refused = await admin.PutAsJsonAsync("/api/settings/appearance", new { brandStyle = "pulse", colourScheme = "magenta" });
+        Assert.Equal(HttpStatusCode.BadRequest, refused.StatusCode);
+
+        using var read = await admin.GetAsync("/api/settings/appearance");
+        Assert.Equal(expected, (await read.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("colourScheme").GetString());
+    }
 }

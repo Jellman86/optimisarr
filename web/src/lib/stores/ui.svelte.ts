@@ -71,6 +71,14 @@ function createTheme() {
       try { localStorage.setItem(COLOUR_SCHEME_STORAGE_KEY, value) } catch { /* Keep the session choice. */ }
       apply()
     },
+    applyServerScheme(value: string | null | undefined) {
+      if (!value) return
+      const next = parseColourScheme(value)
+      if (scheme === next) return
+      scheme = next
+      try { localStorage.setItem(COLOUR_SCHEME_STORAGE_KEY, next) } catch { /* Keep the session choice. */ }
+      apply()
+    },
     get enhanced() { return enhanced },
     set enhanced(value: boolean) {
       enhanced = value

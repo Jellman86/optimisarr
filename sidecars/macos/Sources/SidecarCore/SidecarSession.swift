@@ -79,6 +79,9 @@ public final class SidecarSession: ObservableObject {
     /// Phase of the production Pulse frame sequence, advanced only while a job is running.
     @Published public internal(set) var spin: Double = 0
 
+    /// The colour scheme reported by the paired server ("pulse", "green", or "blue").
+    @Published public internal(set) var colourScheme: SidecarColourScheme = .pulse
+
     /// How many jobs this Mac takes at once. Chosen by the operator, reported to the server on
     /// every check-in, and the ceiling the claim loop fills up to.
     @Published public private(set) var jobConcurrency: Int
@@ -621,6 +624,7 @@ public final class SidecarSession: ObservableObject {
 
                 interval = beat.heartbeatInterval
                 availableUpdate = beat.update
+                if let scheme = beat.colourScheme { colourScheme = scheme }
                 if reportingDrain && shutdown.armed { lastDrainedHeartbeat = Date() }
                 if jobTasks.isEmpty {
                     status = unconfirmedClaim ? Self.describe(.unconfirmedClaim)

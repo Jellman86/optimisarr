@@ -65,6 +65,7 @@ public sealed class SidecarSession(
 
     /// <summary>The server's brand mark from the latest check-in; null until one says.</summary>
     public string? BrandStyle { get; private set; }
+    public string? ColourScheme { get; private set; }
     public void SetPaused(bool paused)
     {
         if (ShutdownArmed) return;
@@ -195,6 +196,7 @@ public sealed class SidecarSession(
                 interval = beat.Interval;
                 AvailableUpdate = beat.Update;
                 BrandStyle = beat.BrandStyle ?? BrandStyle;
+                ColourScheme = beat.ColourScheme ?? ColourScheme;
                 Set(
                     SidecarState.Connected,
                     beat.Draining

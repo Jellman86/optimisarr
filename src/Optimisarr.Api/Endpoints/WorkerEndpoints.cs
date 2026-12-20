@@ -157,7 +157,9 @@ internal sealed record HeartbeatResponse(
     /// <summary>The application mark for compatible sidecar pages.</summary>
     string? BrandStyle = null,
     /// <summary>Normal or Verbose: how much to send for a job's log. A worker told neither sends nothing.</summary>
-    string? LogLevel = null);
+    string? LogLevel = null,
+    /// <summary>The server's active colour scheme ("pulse", "green", or "blue") for sidecar themes and icons.</summary>
+    string? ColourScheme = null);
 
 internal static class WorkerEndpoints
 {
@@ -360,6 +362,7 @@ internal static class WorkerEndpoints
             await db.SaveChangesAsync(cancellationToken);
 
             var update = SidecarUpdateCheck.Assess(ServerVersion, worker.SidecarVersion);
+            var colourScheme = await settings.GetColourSchemeAsync(cancellationToken);
             return Results.Ok(new HeartbeatResponse(
                 worker.Id,
                 worker.ProtocolVersion,
@@ -369,7 +372,8 @@ internal static class WorkerEndpoints
                 update.ReleaseUrl is null ? null : update.LatestVersion,
                 update.ReleaseUrl,
                 BrandStyles.Current,
-                logging.Current.Level.Value.ToString()));
+                logging.Current.Level.Value.ToString(),
+                colourScheme));
         })
         .WithName("WorkerHeartbeat")
         .Produces<HeartbeatResponse>()

@@ -70,6 +70,15 @@ for (const style of ['stellar', 'pulse', 'frame-stack']) {
   })
 }
 
+for (const scheme of ['green', 'blue'] as const) {
+  test(`the worker page follows the server's ${scheme} colour scheme and favicon`, async ({ page }) => {
+    await serve(page, { ...status, colourScheme: scheme })
+    await page.goto('/sidecar.html')
+    await expect(page.locator('html')).toHaveAttribute('data-scheme', scheme)
+    await expect(page.locator('link[rel~="icon"]').first()).toHaveAttribute('href', new RegExp(`/brand/pulse/${scheme}/favicon-`))
+  })
+}
+
 test('an update from the server is offered with its release notes', async ({ page }) => {
   await serve(page, { ...status, update: { version: '0.2.17', releaseUrl: 'https://github.com/Jellman86/optimisarr/releases/tag/v0.2.17' } })
   await page.goto('/sidecar.html')

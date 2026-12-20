@@ -181,6 +181,24 @@ public sealed class SidecarClientTests
         Assert.Equal(expected, result.BrandStyle);
     }
 
+    [Theory]
+    [InlineData(",\"colourScheme\":\"pulse\"", "pulse")]
+    [InlineData(",\"colourScheme\":\"green\"", "green")]
+    [InlineData(",\"colourScheme\":\"BLUE\"", "blue")]
+    [InlineData(",\"colourScheme\":\"<img src=x>\"", null)]
+    [InlineData("", null)]
+    public async Task A_check_in_carries_the_servers_colour_scheme_only_when_it_is_known(string field, string? expected)
+    {
+        var body = "{\"workerId\":7,\"protocolVersion\":2,\"serverTimeUtc\":\"2026-09-14T20:00:00Z\","
+            + "\"heartbeatIntervalSeconds\":30,\"draining\":false" + field + "}";
+        var (client, _) = Client(HttpStatusCode.OK, body);
+
+        var result = await client.HeartbeatAsync(
+            new StoredPairing("https://optimisarr.example.com", "secret", 7), Capabilities(), null);
+
+        Assert.Equal(expected, result.ColourScheme);
+    }
+
     private sealed class ArtworkHandler(HttpStatusCode status, string contentType, byte[] bytes) : HttpMessageHandler
     {
         public HttpRequestMessage? LastRequest { get; private set; }

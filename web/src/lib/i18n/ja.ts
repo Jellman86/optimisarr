@@ -1223,7 +1223,7 @@ filter_all: "すべて ({count})",
     workload_evidence_tip: '同時に確認できるサイドカーの検証結果数。1 ～ 4。',
 
     appearance_title: "外観",
-    appearance_desc: "ここでの設定はこのブラウザーにのみ適用されます。",
+    appearance_desc: "配色はブラウザーとペアリング済みサイドカーの間で同期されます。色覚サポートはこのブラウザーにのみ適用されます。",
     colour_scheme: "配色",
     scheme_pulse: "Pulse",
     scheme_green: "グリーン",

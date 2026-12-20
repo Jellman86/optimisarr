@@ -1244,7 +1244,7 @@ filter_all: 'Tutti ({count})',
     workload_evidence_tip: 'Prove del sidecar validabili insieme, da 1 a 4.',
 
     appearance_title: "Aspetto",
-    appearance_desc: "Queste preferenze si applicano solo a questo browser.",
+    appearance_desc: "La combinazione di colori si sincronizza tra browser e sidecar associati. La modalità per daltonici si applica solo a questo browser.",
     colour_scheme: "Combinazione di colori",
     scheme_pulse: "Pulse",
     scheme_green: "Verde",

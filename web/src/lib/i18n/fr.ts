@@ -1245,7 +1245,7 @@ status_queued: 'En file d’attente',
     workload_evidence_tip: 'Nombre de preuves du client vérifiées en même temps, de 1 à 4.',
 
     appearance_title: "Apparence",
-    appearance_desc: "Ces préférences s’appliquent uniquement à ce navigateur.",
+    appearance_desc: "La palette de couleurs est synchronisée entre les navigateurs et les sidecars associés. Le mode daltonien s’applique uniquement à ce navigateur.",
     colour_scheme: "Palette de couleurs",
     scheme_pulse: "Pulse",
     scheme_green: "Vert",

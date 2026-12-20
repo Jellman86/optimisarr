@@ -1247,7 +1247,7 @@ settings: {
     workload_evidence_tip: 'Pruebas del cliente que se pueden validar a la vez, de 1 a 4.',
 
     appearance_title: 'Apariencia',
-    appearance_desc: "Estas preferencias solo se aplican en este navegador.",
+    appearance_desc: "El esquema de colores se sincroniza entre navegadores y sidecars emparejados. El modo para daltonismo solo se aplica en este navegador.",
     colour_scheme: "Esquema de colores",
     scheme_pulse: "Pulse",
     scheme_green: "Verde",

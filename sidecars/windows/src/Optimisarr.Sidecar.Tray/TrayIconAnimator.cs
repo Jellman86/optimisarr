@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
@@ -8,6 +9,7 @@ using System.IO;
 using System.Windows;
 using System.Windows.Threading;
 using Microsoft.Win32;
+using Optimisarr.Core.Settings;
 using Forms = System.Windows.Forms;
 using Point = System.Drawing.Point;
 using Size = System.Drawing.Size;
@@ -16,15 +18,24 @@ namespace Optimisarr.Sidecar.Tray;
 
 internal sealed class TrayIconAnimator : IDisposable
 {
+    private sealed record SchemeIcons(Icon DarkRest, Icon LightRest, Icon[] DarkFrames, Icon[] LightFrames) : IDisposable
+    {
+        public void Dispose()
+        {
+            DarkRest.Dispose();
+            LightRest.Dispose();
+            foreach (var frame in DarkFrames) frame.Dispose();
+            foreach (var frame in LightFrames) frame.Dispose();
+        }
+    }
+
     private readonly Forms.NotifyIcon tray;
-    private readonly Icon darkRest;
-    private readonly Icon lightRest;
-    private readonly Icon[] darkFrames;
-    private readonly Icon[] lightFrames;
+    private readonly Dictionary<string, SchemeIcons> iconsByScheme = new(StringComparer.Ordinal);
     private readonly DispatcherTimer timer;
     private readonly Stopwatch elapsed = new();
     private bool animationEnabled;
     private readonly Size size;
+    private string colourScheme = ColourSchemes.Default;
     private Icon[]? settling;
     private bool working;
     private bool disposed;
@@ -36,16 +47,6 @@ internal sealed class TrayIconAnimator : IDisposable
         this.animationEnabled = animationEnabled;
         lightSystemTheme = IsLightSystemTheme();
         size = Forms.SystemInformation.SmallIconSize;
-        using var dark = LoadBitmap("BrandMotion.png");
-        using var light = LoadBitmap("BrandMotionLight.png");
-        using var lightIdle = LoadBitmap("BrandMarkLight.png");
-        using var darkIdle = LoadBitmap("BrandMark.png");
-        using var darkMark = DrawIcon(darkIdle, size);
-        using var lightMark = DrawIcon(lightIdle, size);
-        darkRest = IconFromBitmap(darkMark);
-        lightRest = IconFromBitmap(lightMark);
-        darkFrames = BuildFrames(dark, size);
-        lightFrames = BuildFrames(light, size);
         tray.Icon = RestFrame();
         timer = new DispatcherTimer(DispatcherPriority.Background)
         {
@@ -53,6 +54,37 @@ internal sealed class TrayIconAnimator : IDisposable
         };
         timer.Tick += (_, _) => Paint();
         SystemEvents.UserPreferenceChanged += OnPreferenceChanged;
+    }
+
+    internal void SetColourScheme(string? next)
+    {
+        var normalised = ColourSchemes.Normalise(next);
+        if (colourScheme == normalised) return;
+        timer.Dispatcher.BeginInvoke(() =>
+        {
+            if (disposed || colourScheme == normalised) return;
+            colourScheme = normalised;
+            DisposeSettling();
+            Paint();
+        });
+    }
+
+    private SchemeIcons IconsForCurrentScheme()
+    {
+        if (iconsByScheme.TryGetValue(colourScheme, out var cached)) return cached;
+        using var dark = LoadBitmap(SidecarTheme.BrandMotionResource(colourScheme, light: false));
+        using var light = LoadBitmap(SidecarTheme.BrandMotionResource(colourScheme, light: true));
+        using var lightIdle = LoadBitmap(SidecarTheme.BrandMarkResource(colourScheme, light: true));
+        using var darkIdle = LoadBitmap(SidecarTheme.BrandMarkResource(colourScheme, light: false));
+        using var darkMark = DrawIcon(darkIdle, size);
+        using var lightMark = DrawIcon(lightIdle, size);
+        var created = new SchemeIcons(
+            IconFromBitmap(darkMark),
+            IconFromBitmap(lightMark),
+            BuildFrames(dark, size),
+            BuildFrames(light, size));
+        iconsByScheme[colourScheme] = created;
+        return created;
     }
 
     private void OnPreferenceChanged(object sender, UserPreferenceChangedEventArgs e)
@@ -115,8 +147,17 @@ internal sealed class TrayIconAnimator : IDisposable
         tray.Text = working ? "Optimisarr Sidecar — working" : "Optimisarr Sidecar — click for activity";
     }
 
-    private Icon[] ActiveFrames() => lightSystemTheme ? lightFrames : darkFrames;
-    private Icon RestFrame() => lightSystemTheme ? lightRest : darkRest;
+    private Icon[] ActiveFrames()
+    {
+        var icons = IconsForCurrentScheme();
+        return lightSystemTheme ? icons.LightFrames : icons.DarkFrames;
+    }
+
+    private Icon RestFrame()
+    {
+        var icons = IconsForCurrentScheme();
+        return lightSystemTheme ? icons.LightRest : icons.DarkRest;
+    }
 
     private static bool IsLightSystemTheme()
     {
@@ -248,10 +289,8 @@ internal sealed class TrayIconAnimator : IDisposable
         tray.Visible = false;
         tray.Icon = null;
         DisposeSettling();
-        darkRest.Dispose();
-        lightRest.Dispose();
-        foreach (var frame in darkFrames) frame.Dispose();
-        foreach (var frame in lightFrames) frame.Dispose();
+        foreach (var icons in iconsByScheme.Values) icons.Dispose();
+        iconsByScheme.Clear();
     }
 
     [DllImport("user32.dll")]
