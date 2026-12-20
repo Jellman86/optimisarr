@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add full Polish (`pl`, **Polski**) language support across the web interface (`web/src/lib/i18n/pl.ts`), language selector, automatic browser locale detection (`pl` / `pl-*`), locale completeness checks, and unit and Playwright layout verification. No migration.
+
 - Redesign the Dashboard around the work in hand. On a laptop, **Total space saved** and **Fleet** now form a rail beside **In flight**, **Saved per day** and **Recent results**, and decisions waiting on you sit beside the page title. The total compares **Originals** with **Now** on one scale. The first job in flight leads with its film frame, stage and progress, and shows encoding speed and time left only once the encoder has reported them. Fleet shows each machine's CPU and GPU as segmented meters. Recent results shows the latest five files and no longer lists the encoder or machine, which remain on each job's detail page. Phones stack the same cards in one column without sideways scrolling, down to 320px. No migration.
 
 - Support HEIC/HEIF photos, EXIF-rotated JPEGs/WebPs/PNGs (orientations 1 through 8), Display P3 / SDR RGB ICC profiles, and up to 26-megapixel still images in SSIMULACRA2 perceptual image quality (`optimisarr-image-quality` and `ImagePerceptualQualityService`), fixing **Adaptive image quality** on modern iPhone photo libraries (#688). No migration.
