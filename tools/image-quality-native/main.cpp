@@ -23,7 +23,7 @@
 #include "zlib.h"
 
 namespace {
-constexpr uint64_t kMaximumPixels = 16000000;
+constexpr uint64_t kMaximumPixels = 26000000;
 constexpr uint64_t kMaximumFileBytes = 128 * 1024 * 1024;
 constexpr size_t kMaximumMetadataBytes = 4 * 1024 * 1024;
 void Require(bool condition, const char* reason) {
@@ -52,8 +52,8 @@ std::vector<uint8_t> Read(const std::filesystem::path& path) {
     return bytes;
 }
 
-void CheckExif(const std::vector<uint8_t>& exif) {
-    if (exif.empty()) return;
+uint16_t CheckExif(const std::vector<uint8_t>& exif) {
+    if (exif.empty()) return 1;
     bool big;
     Require(jxl::IsExif(exif, &big), "Malformed EXIF cannot establish orientation.");
     auto u16 = [&](size_t i) { Require(i + 2 <= exif.size(), "Truncated EXIF."); return big ? LoadBE16(exif.data() + i) : LoadLE16(exif.data() + i); };
@@ -63,13 +63,78 @@ void CheckExif(const std::vector<uint8_t>& exif) {
     const uint64_t count = u16(static_cast<size_t>(offset));
     Require(offset + 2 + count * 12 + 4 <= exif.size(), "Truncated EXIF directory.");
     bool found = false;
+    uint16_t orientation = 1;
     for (uint64_t i = 0; i < count; ++i) {
         const size_t pos = static_cast<size_t>(offset + 2 + i * 12);
         if (u16(pos) != 274) continue;
-        Require(!found && u16(pos + 2) == 3 && u32(pos + 4) == 1 && u16(pos + 8) == 1,
-                "Only an unambiguous identity EXIF orientation is supported.");
+        const uint32_t value = u16(pos + 8);
+        Require(!found && u16(pos + 2) == 3 && u32(pos + 4) == 1 && value >= 1 && value <= 8,
+                "Malformed or ambiguous EXIF orientation.");
+        orientation = static_cast<uint16_t>(value);
         found = true;
     }
+    return orientation;
+}
+
+jxl::extras::PackedImage OrientImage(const jxl::extras::PackedImage& src, uint16_t orientation) {
+    const size_t w = src.xsize;
+    const size_t h = src.ysize;
+    const bool swapped = orientation >= 5;
+    const size_t nw = swapped ? h : w;
+    const size_t nh = swapped ? w : h;
+    auto created = jxl::extras::PackedImage::Create(nw, nh, src.format);
+    Require(created.ok(), "Could not allocate oriented image pixels.");
+    auto dst = std::move(created).value_();
+    const size_t pixel_bytes = src.pixel_stride();
+    Require(pixel_bytes > 0 && pixel_bytes == dst.pixel_stride(), "Unexpected pixel stride during orientation.");
+    const auto* src_base = static_cast<const uint8_t*>(src.pixels());
+    auto* dst_base = static_cast<uint8_t*>(dst.pixels());
+    for (size_t y = 0; y < h; ++y) {
+        const auto* src_row = src_base + y * src.stride;
+        for (size_t x = 0; x < w; ++x) {
+            size_t nx = x;
+            size_t ny = y;
+            switch (orientation) {
+                case 2: nx = w - 1 - x; ny = y; break;
+                case 3: nx = w - 1 - x; ny = h - 1 - y; break;
+                case 4: nx = x; ny = h - 1 - y; break;
+                case 5: nx = y; ny = x; break;
+                case 6: nx = h - 1 - y; ny = x; break;
+                case 7: nx = h - 1 - y; ny = w - 1 - x; break;
+                case 8: nx = y; ny = w - 1 - x; break;
+                default: break;
+            }
+            std::copy_n(src_row + x * pixel_bytes, pixel_bytes,
+                        dst_base + ny * dst.stride + nx * pixel_bytes);
+        }
+    }
+    return dst;
+}
+
+void ApplyOrientation(jxl::extras::PackedPixelFile& ppf, uint16_t orientation) {
+    if (orientation == 1) return;
+    auto& frame = ppf.frames[0];
+    frame.color = OrientImage(frame.color, orientation);
+    for (auto& extra : frame.extra_channels) {
+        extra = OrientImage(extra, orientation);
+    }
+    if (orientation >= 5) {
+        std::swap(ppf.info.xsize, ppf.info.ysize);
+        if (frame.frame_info.layer_info.xsize != 0 || frame.frame_info.layer_info.ysize != 0) {
+            std::swap(frame.frame_info.layer_info.xsize, frame.frame_info.layer_info.ysize);
+        }
+    }
+    ppf.info.orientation = JXL_ORIENT_IDENTITY;
+}
+
+bool IsQualifiedSdrProfile(const jxl::ColorEncoding& color) {
+    if (color.IsCMYK()) return false;
+    if (!color.IsGray() && color.GetColorSpace() != jxl::ColorSpace::kRGB) return false;
+    if (color.IsSRGB()) return true;
+    // Valid SDR ICC profiles (such as Apple Display P3 or Adobe RGB) are transformed to
+    // LinearSRGB through LittleCMS2 inside ComputeSSIMULACRA2. Reject explicit HDR transfers.
+    if (!color.HaveFields()) return !color.ICC().empty();
+    return !color.Tf().IsPQ() && !color.Tf().IsHLG() && !color.Tf().IsUnknown();
 }
 
 size_t CheckCompressedMetadata(const uint8_t* data, size_t size, size_t budget) {
@@ -191,7 +256,7 @@ jxl::extras::PackedPixelFile Decode(const std::vector<uint8_t>& bytes) {
         Require(WebPGetFeatures(bytes.data(), bytes.size(), &features) == VP8_STATUS_OK, "Malformed WebP.");
         Require(!features.has_animation, "Animated WebP is unsupported.");
         Require(features.width >= 8 && features.height >= 8 && static_cast<uint64_t>(features.width) * features.height <= kMaximumPixels,
-                "WebP exceeds the supported dimensions or 16 megapixel limit.");
+                "WebP exceeds the supported dimensions or 26 megapixel limit.");
         WebPData data = {bytes.data(), bytes.size()};
         std::unique_ptr<WebPDemuxer, decltype(&WebPDemuxDelete)> demux(WebPDemux(&data), WebPDemuxDelete);
         Require(demux != nullptr, "Incomplete WebP container.");
@@ -234,11 +299,17 @@ jxl::extras::PackedPixelFile Decode(const std::vector<uint8_t>& bytes) {
     CheckContainerMetadata(bytes, &ppf);
     Require(ppf.frames.size() == 1 && !ppf.info.have_animation, "Animation is unsupported.");
     Require(ppf.info.xsize >= 8 && ppf.info.ysize >= 8 && static_cast<uint64_t>(ppf.info.xsize) * ppf.info.ysize <= kMaximumPixels,
-            "Image must be at least 8x8 and at most 16 megapixels.");
+            "Image must be at least 8x8 and at most 26 megapixels.");
     Require(ppf.info.bits_per_sample == 8 && ppf.info.exponent_bits_per_sample == 0
             && !ppf.info.alpha_premultiplied, "Only straight-alpha 8-bit images are qualified.");
-    Require(ppf.info.orientation == JXL_ORIENT_IDENTITY, "Non-identity orientation is unsupported.");
-    CheckExif(ppf.metadata.exif);
+    const uint16_t exif_orientation = CheckExif(ppf.metadata.exif);
+    Require(ppf.info.orientation == JXL_ORIENT_IDENTITY
+            || static_cast<uint16_t>(ppf.info.orientation) == exif_orientation,
+            "Conflicting container and EXIF orientation.");
+    const uint16_t orientation = exif_orientation != 1 ? exif_orientation
+        : static_cast<uint16_t>(ppf.info.orientation);
+    Require(orientation >= 1 && orientation <= 8, "Unsupported orientation.");
+    if (orientation != 1) ApplyOrientation(ppf, orientation);
     // The upstream converter may replace an invalid ICC with sRGB. Refuse it before that fallback.
     jxl::ColorEncoding color;
     if (!ppf.icc.empty()) {
@@ -246,7 +317,7 @@ jxl::extras::PackedPixelFile Decode(const std::vector<uint8_t>& bytes) {
     } else {
         Require(static_cast<bool>(color.FromExternal(ppf.color_encoding)), "Invalid colour encoding.");
     }
-    Require(color.IsSRGB(), "Only recognised SDR sRGB colour profiles are qualified.");
+    Require(IsQualifiedSdrProfile(color), "Only recognised SDR RGB colour profiles are qualified.");
     return ppf;
 }
 

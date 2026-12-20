@@ -118,7 +118,7 @@ public sealed partial class QueueDispatcher
             windows = PerceptualSamplePlanner.AudioWindows(sourceAudio.DurationSeconds);
         }
         var picture = sourceImage?.Measurement is { } dimensions
-            ? new ImageQualityMeasurementContext(dimensions.Width, dimensions.Height, dimensions.Alpha) : null;
+            ? new ImageQualityMeasurementContext(dimensions.Width, dimensions.Height, dimensions.Alpha, work.Spec.ImageTileGridGroupIndex) : null;
         var contract = new RemotePerceptualSearchContract(Guid.NewGuid(), work.Spec.Kind, encoder, plan, work.VerificationPolicy,
             windows, sourceAudio, picture, plan.MinimumValue is null ? null : sourceHash);
         var maximum = SizeBudget.MaxCandidateBytes(work.Original.SizeBytes, work.VerificationPolicy.RequireSizeReduction, false);
@@ -198,7 +198,7 @@ public sealed partial class QueueDispatcher
                             {
                                 var dimensions = report!.Measurement!;
                                 var structural = await scope.ServiceProvider.GetRequiredService<ImageQualityService>()
-                                    .MeasureSampleAsync(work.Original.Path, path, new(dimensions.Width, dimensions.Height, dimensions.Alpha), cancellation);
+                                    .MeasureSampleAsync(work.Original.Path, path, new(dimensions.Width, dimensions.Height, dimensions.Alpha, work.Spec.ImageTileGridGroupIndex), cancellation);
                                 if (!structural.Measured || structural.Ssim is null)
                                     measurement = PerceptualSearchMeasurement.Unavailable(structural.Error ?? "Image SSIM is unavailable.");
                                 else measurement = measurement with

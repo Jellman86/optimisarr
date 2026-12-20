@@ -71,7 +71,8 @@ class NativeImageQualityTests(unittest.TestCase):
         for options in [dict(depth=16), dict(width=97), dict(width=7),
                         dict(extra=chunk(b'acTL', struct.pack('>II', 1, 0))),
                         dict(extra=chunk(b'eXIf', b'invalid metadata')),
-                        dict(extra=chunk(b'eXIf', b'II\x2a\x00\x08\x00\x00\x00\x01\x00\x12\x01\x03\x00\x01\x00\x00\x00\x06\x00\x00\x00\x00\x00\x00\x00'))]:
+                        dict(extra=chunk(b'eXIf', b'II\x2a\x00\x08\x00\x00\x00\x01\x00\x12\x01\x03\x00\x01\x00\x00\x00\x09\x00\x00\x00\x00\x00\x00\x00')),
+                        dict(extra=chunk(b'eXIf', b'II\x2a\x00\x08\x00\x00\x00\x01\x00\x12\x01\x03\x00\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00'))]:
             with self.subTest(options=options):
                 png(self.candidate, **options)
                 self.measure(success=False)
@@ -87,10 +88,67 @@ class NativeImageQualityTests(unittest.TestCase):
                 shutil.copyfile(fixtures / name, self.reference)
                 shutil.copyfile(fixtures / name, self.candidate)
                 self.assertAlmostEqual(self.measure()['score'], 100, places=6)
-        for name in ['bad-icc.jpg', 'bad-icc.webp', 'rotated.jpg', 'rotated.webp', 'animated.webp']:
+        for name in ['bad-icc.jpg', 'bad-icc.webp', 'animated.webp']:
             with self.subTest(name=name):
                 shutil.copyfile(fixtures / name, self.candidate)
                 self.measure(success=False)
+
+    def test_exif_orientations_normalise_upright_for_jpeg_webp_and_png(self):
+        fixtures = Path(__file__).with_name('fixtures')
+        # rotated.jpg/webp are coded 96x64 with EXIF orientation 6 (Rotate 90 CW) -> 64x96 upright.
+        # Comparing against unrotated 96x64 reference still fails with mismatched dimensions.
+        for name in ['rotated.jpg', 'rotated.webp']:
+            with self.subTest(mismatch=name):
+                png(self.reference)
+                shutil.copyfile(fixtures / name, self.candidate)
+                self.measure(success=False)
+            with self.subTest(self_match=name):
+                shutil.copyfile(fixtures / name, self.reference)
+                shutil.copyfile(fixtures / name, self.candidate)
+                value = self.measure()
+                self.assertEqual((value['width'], value['height']), (64, 96))
+                self.assertAlmostEqual(value['score'], 100, places=6)
+
+        # Verify all 8 EXIF orientations map coded pixels to exact upright display coordinates.
+        w, h = 48, 32
+        base = [[(x * 255 // w, y * 255 // h, (x * 17 + y * 11) % 256) for x in range(w)] for y in range(h)]
+
+        def write_grid(path, grid, extra=b''):
+            gh, gw = len(grid), len(grid[0])
+            rows = bytearray()
+            for row in grid:
+                rows.append(0)
+                for r, g, b in row:
+                    rows.extend((r, g, b))
+            path.write_bytes(b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', gw, gh, 8, 2, 0, 0, 0))
+                             + extra + chunk(b'IDAT', zlib.compress(rows)) + chunk(b'IEND', b''))
+
+        def orient_grid(grid, orientation):
+            gh, gw = len(grid), len(grid[0])
+            nw, nh = (gh, gw) if orientation >= 5 else (gw, gh)
+            out = [[(0, 0, 0)] * nw for _ in range(nh)]
+            for y in range(gh):
+                for x in range(gw):
+                    if orientation == 1: nx, ny = x, y
+                    elif orientation == 2: nx, ny = gw - 1 - x, y
+                    elif orientation == 3: nx, ny = gw - 1 - x, gh - 1 - y
+                    elif orientation == 4: nx, ny = x, gh - 1 - y
+                    elif orientation == 5: nx, ny = y, x
+                    elif orientation == 6: nx, ny = gh - 1 - y, x
+                    elif orientation == 7: nx, ny = gh - 1 - y, gw - 1 - x
+                    elif orientation == 8: nx, ny = y, gw - 1 - x
+                    out[ny][nx] = grid[y][x]
+            return out
+
+        for orientation in range(1, 9):
+            with self.subTest(orientation=orientation):
+                exif = b'II\x2a\x00\x08\x00\x00\x00\x01\x00\x12\x01\x03\x00\x01\x00\x00\x00' + struct.pack('<H', orientation) + b'\x00\x00\x00\x00\x00\x00'
+                write_grid(self.reference, base, extra=chunk(b'eXIf', exif))
+                upright = orient_grid(base, orientation)
+                write_grid(self.candidate, upright)
+                value = self.measure()
+                self.assertEqual((value['width'], value['height']), (len(upright[0]), len(upright)))
+                self.assertAlmostEqual(value['score'], 100, places=6)
 
     @unittest.skipUnless(sys.platform == 'win32', 'Windows extended-length paths')
     def test_long_unicode_paths_are_measured_without_changing_machine_policy(self):
