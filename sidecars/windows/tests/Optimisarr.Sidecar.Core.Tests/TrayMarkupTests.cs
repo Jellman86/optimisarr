@@ -71,7 +71,9 @@ public sealed class TrayMarkupTests
             .Select(match => match.Groups[1].Value.Split(',')
                 .Select(stop => stop.Trim().Split(' ')).ToArray()).ToArray();
 
-        Assert.Equal(2, declared.Length);
+        // Pulse (default), Green, and Blue each declare light and dark spectra; the native sidecar
+        // tracks the default Pulse light/dark stops and every scheme shares the same stop offsets.
+        Assert.Equal(6, declared.Length);
         Assert.Equal(SidecarTheme.Spectrum.Select(stop => stop.Light), declared[0].Select(stop => stop[0]));
         Assert.Equal(SidecarTheme.Spectrum.Select(stop => stop.Dark), declared[1].Select(stop => stop[0]));
         foreach (var scheme in declared)

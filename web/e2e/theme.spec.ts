@@ -117,6 +117,7 @@ test('the theme control walks the three settings and hands the page back to the 
 
 test('the scheme is settled before the app boots, so the page never flashes the wrong one', async ({ page }) => {
   await mockApp(page)
+  await page.addInitScript(() => localStorage.setItem('optimisarr.colourScheme', 'green'))
   // Hold the app back: the scheme has to be right while nothing has been rendered yet.
   await page.route('**/src/main.ts*', async (route) => {
     await new Promise((resolve) => setTimeout(resolve, 2000))
@@ -126,6 +127,8 @@ test('the scheme is settled before the app boots, so the page never flashes the 
   await page.goto('/#/', { waitUntil: 'commit' })
 
   await expect(page.locator('html')).toHaveClass(/\bdark\b/)
+  await expect(page.locator('html')).toHaveAttribute('data-scheme', 'green')
+  await expect(page.locator('link[rel~="icon"]').first()).toHaveAttribute('href', '/brand/pulse/green/favicon-dark-steady.png')
   await expect(page.locator('#app')).toBeEmpty()
 })
 

@@ -1236,7 +1236,12 @@ settings: {
     workload_evidence_tip: 'Pruebas del cliente que se pueden validar a la vez, de 1 a 4.',
 
     appearance_title: 'Apariencia',
-    appearance_desc: "Usa barras de codificación a rayas, contornos más marcados y símbolos distintos para cada etapa en este navegador.",
+    appearance_desc: "Estas preferencias solo se aplican en este navegador.",
+    colour_scheme: "Esquema de colores",
+    scheme_pulse: "Pulse",
+    scheme_green: "Verde",
+    scheme_blue: "Azul",
+    colour_blind_desc: "Usa barras de codificación a rayas, contornos más marcados y símbolos distintos para cada etapa.",
     colour_blind_mode: "Modo para daltonismo",
     concurrency_hint: 'La codificación de vídeo y la verificación completa en el contenedor usan estas plazas. Audio e imágenes pueden usar una libre.',
     encoder_hint: 'Usa la selección automática o elige un codificador.',

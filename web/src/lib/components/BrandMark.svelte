@@ -6,4 +6,4 @@
   let { class: className = 'h-9 w-9' }: { class?: string } = $props()
 </script>
 
-<BrandCanvas working={activity.brandWorking} dark={theme.isDark} class={className} />
+<BrandCanvas working={activity.brandWorking} dark={theme.isDark} scheme={theme.scheme} class={className} />

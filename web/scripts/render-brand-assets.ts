@@ -1,8 +1,10 @@
 // Run npm run brand:assets from web. The documentation GIFs also need FFmpeg.
 import { createCanvas, type Canvas } from '@napi-rs/canvas'
 import { execFileSync } from 'node:child_process'
-import { writeFile } from 'node:fs/promises'
+import { mkdir, writeFile } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
+import { colourSchemes } from '../src/lib/theme.ts'
+import { brandAsset } from '../src/lib/brand-style.ts'
 import { createMediaIconRenderer, pulseCycle } from '../src/lib/media-icons.ts'
 
 const assets = new URL('../public/', import.meta.url)
@@ -12,11 +14,11 @@ const native = [new URL('Sources/OptimisarrSidecar/Resources/', mac), windows]
 const renderer = createMediaIconRenderer(() => createCanvas(1, 1) as unknown as HTMLCanvasElement)
 
 function mark(size: number, dark: boolean, phase = 0, compact = false): Canvas {
-  return renderer.render({ activity: 1, flow: phase * pulseCycle }, dark, size, compact) as unknown as Canvas
+  return renderer.render({ activity: 1, flow: phase * pulseCycle }, dark, size, 'pulse', compact) as unknown as Canvas
 }
 
 function idle(size: number, dark: boolean, compact = false): Canvas {
-  return renderer.render({ activity: 0, flow: 0 }, dark, size, compact) as unknown as Canvas
+  return renderer.render({ activity: 0, flow: 0 }, dark, size, 'pulse', compact) as unknown as Canvas
 }
 
 function appIcon(size: number) {
@@ -31,16 +33,23 @@ function appIcon(size: number) {
   return tile.toBuffer('image/png')
 }
 
+for (const scheme of colourSchemes) for (const dark of [true, false]) for (const working of [false, true]) {
+  const frame = { activity: Number(working), flow: working ? pulseCycle / 2 : 0 }
+  for (const compact of [false, true]) {
+    const file = new URL(brandAsset(dark, working, compact, scheme).slice(1), assets)
+    await mkdir(new URL('.', file), { recursive: true })
+    const icon = renderer.render(frame, dark, compact ? 64 : 288, scheme) as unknown as Canvas
+    await writeFile(file, compact ? icon.toBuffer('image/png') : icon.toBuffer('image/webp', 88))
+  }
+}
+
+if (process.argv.includes('--web-only')) {
+  renderer.destroy()
+  process.exit(0)
+}
+
 for (const dark of [true, false]) {
   const scheme = dark ? 'dark' : 'light'
-  for (const working of [false, true]) {
-    const name = scheme + (working ? '-excited' : '-steady')
-    const still = working ? mark(288, dark, .5) : idle(288, dark)
-    await writeFile(new URL('brand/pulse/' + name + '.webp', assets), still.toBuffer('image/webp', 88))
-    const tab = working ? mark(64, dark, .5, true) : idle(64, dark, true)
-    await writeFile(new URL('brand/pulse/favicon-' + name + '.png', assets), tab.toBuffer('image/png'))
-  }
-
   // The two native players share an 11 x 8 atlas, with separate resting artwork.
   const sheet = createCanvas(11 * 48, 8 * 48)
   const context = sheet.getContext('2d')

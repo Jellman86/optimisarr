@@ -12,8 +12,8 @@ struct PulseAppearanceTests {
             .appendingPathComponent("../../../..").standardizedFileURL
         let css = try String(contentsOf: root.appendingPathComponent("web/src/app.css"), encoding: .utf8)
         let declared = css.split(separator: "\n").filter { $0.contains("--pulse-spectrum:") }.map(String.init)
-        try #require(declared.count == 2)
-        for (line, stops) in zip(declared, [PulseSpectrum.light, PulseSpectrum.dark]) {
+        try #require(declared.count == 6)
+        for (line, stops) in zip(declared.prefix(2), [PulseSpectrum.light, PulseSpectrum.dark]) {
             let last = stops.count - 1
             let written = stops.enumerated().map { index, stop in
                 index == 0 || index == last ? stop.css : "\(stop.css) \(Int((stop.location * 100).rounded()))%"

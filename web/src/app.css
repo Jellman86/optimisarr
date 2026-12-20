@@ -34,9 +34,9 @@
    Text never sits on clear glass, only on solid fills; that is where Liquid Glass lost
    legibility and Apple added the tinted variant.
 
-   State colours are chosen to survive colour blindness, not only to look right: success is
-   blue, never green, because every green tested sits within ΔE 7 of the failure colour under
-   deuteranopia. theme-tokens.test.ts measures that and fails if a change undoes it. */
+   Success follows the accent. The check and stage labels carry meaning alongside colour.
+   theme-tokens.test.ts checks separation from warning and failure under simulated
+   deuteranopia and protanopia for every palette. */
 :root {
   /* Surfaces. A cool window grey that a white group can separate from without a border. */
   --ground: #e7e9ee;
@@ -81,10 +81,10 @@
   /* Tones. The bare tone is an ink that clears AA on a panel, and a fill for a
      dot or a bar; -soft is a tinted fill that works on any surface; -strong is
      text on that fill; -line is a hairline of the tone. */
-  --ok: #6d32bf;
-  --ok-strong: #522494;
-  --ok-soft: rgba(113, 53, 201, 0.10);
-  --ok-line: rgba(113, 53, 201, 0.33);
+  --ok: var(--accent);
+  --ok-strong: var(--accent-strong);
+  --ok-soft: var(--accent-soft);
+  --ok-line: var(--accent-line);
   /* The check knocked out of a filled ok mark. */
   --ok-on: #ffffff;
 
@@ -168,10 +168,10 @@ html.dark,
   --ink-4: #98989f;
   --ink-5: #48484e;
 
-  --ok: #c3a6ff;
-  --ok-strong: #e2d2ff;
-  --ok-soft: rgba(185, 153, 255, 0.15);
-  --ok-line: rgba(189, 158, 255, 0.34);
+  --ok: var(--accent);
+  --ok-strong: var(--accent-strong);
+  --ok-soft: var(--accent-soft);
+  --ok-line: var(--accent-line);
   --ok-on: #161618;
 
   --warn: #ffc760;
@@ -203,6 +203,80 @@ html.dark,
   --tip: #3a3a3e;
   --tip-ink: #f5f5f7;
   --tip-bad: #ffbed2;
+}
+
+/* Keep amber and raspberry consistent. The deeper teal in light mode keeps
+   a successful check distinct from a failure under red-green deficiencies. */
+:root[data-scheme="green"] {
+  --ground: #e4ece9;
+  --raised: #eff5f2;
+  --sunken: #e9f0ed;
+  --glass: rgba(243, 249, 246, 0.94);
+  --pulse-spectrum: linear-gradient(90deg, #00668c, #007b79 34%, #008261 64%, #33812e 84%, #568020);
+  --pulse-orchid: #00648b;
+  --accent: #006e6b;
+  --accent-strong: #00453e;
+  --accent-soft: rgba(0, 123, 85, 0.11);
+  --accent-line: rgba(0, 123, 85, 0.34);
+  --accent-fill: #007552;
+  --accent-fill-hi: #005d44;
+  --focus: #007552;
+}
+
+html.dark[data-scheme="green"],
+html[data-scheme="green"] .scheme-dark {
+  --ground: #121917;
+  --panel: #1f2624;
+  --panel-hi: #222a27;
+  --raised: #282e2b;
+  --sunken: #18201d;
+  --glass: rgba(35, 44, 41, 0.94);
+  --control-on: #204e40;
+  --pulse-spectrum: linear-gradient(90deg, #38b9e2, #22d6c0 34%, #40e797 64%, #86ed63 84%, #c8f463);
+  --pulse-orchid: #63d4ff;
+  --accent: #62ebbc;
+  --accent-strong: #a1f8d5;
+  --accent-soft: rgba(54, 226, 161, 0.14);
+  --accent-line: rgba(73, 230, 174, 0.35);
+  --accent-fill: #00865c;
+  --accent-fill-hi: #007454;
+  --focus: #55deb0;
+}
+
+:root[data-scheme="blue"] {
+  --ground: #e6ebf4;
+  --raised: #f0f4fb;
+  --sunken: #eaf0f8;
+  --glass: rgba(245, 248, 254, 0.94);
+  --pulse-spectrum: linear-gradient(90deg, #573ad3, #2454d5 34%, #006cc6 64%, #0076a1 84%, #007e83);
+  --pulse-orchid: #006884;
+  --accent: #194fbe;
+  --accent-strong: #133d97;
+  --accent-soft: rgba(30, 91, 212, 0.10);
+  --accent-line: rgba(30, 91, 212, 0.33);
+  --accent-fill: #2459cc;
+  --accent-fill-hi: #1446b3;
+  --focus: #2459cc;
+}
+
+html.dark[data-scheme="blue"],
+html[data-scheme="blue"] .scheme-dark {
+  --ground: #131820;
+  --panel: #1f252f;
+  --panel-hi: #222935;
+  --raised: #282d38;
+  --sunken: #181f29;
+  --glass: rgba(36, 43, 55, 0.94);
+  --control-on: #263f67;
+  --pulse-spectrum: linear-gradient(90deg, #a088ff, #6b98ff 34%, #45baff 64%, #36def8 84%, #60f4e4);
+  --pulse-orchid: #56e1f5;
+  --accent: #8ebaff;
+  --accent-strong: #c3ddff;
+  --accent-soft: rgba(91, 155, 255, 0.16);
+  --accent-line: rgba(115, 171, 255, 0.37);
+  --accent-fill: #386eec;
+  --accent-fill-hi: #255bd4;
+  --focus: #81b4ff;
 }
 
 /* The tokens as Tailwind colours, so `text-ink-3`, `bg-panel`, `border-line`,
@@ -1377,7 +1451,7 @@ p {
     @apply h-full rounded-full transition-[width] duration-(--motion-slow) ease-(--motion-ease-standard);
     background: var(--accent);
   }
-  /* Measure the spectrum against the whole track. A short encode starts violet. */
+  /* Measure the spectrum against the whole track. A short encode shows the first stop. */
   .progress-fill-encoding {
     background-image: var(--pulse-spectrum);
     background-size: 100cqw 100%;
@@ -1397,7 +1471,7 @@ p {
     min-height: .5rem;
   }
   .enhanced .progress-fill-encoding {
-    /* Other bars are plain violet too. The pattern marks encoding without relying on hue. */
+    /* The pattern marks encoding without relying on hue. */
     background: repeating-linear-gradient(120deg, transparent 0 5px, var(--panel) 5px 7px) var(--accent);
   }
   .enhanced .callout:is(.tone-bad, .tone-warn) {

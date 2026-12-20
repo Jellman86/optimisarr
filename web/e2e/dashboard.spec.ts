@@ -1560,3 +1560,27 @@ test('quick jump keeps its active option visible in forced colours', async ({ pa
   await page.emulateMedia({ forcedColors: 'active' })
   await expect(option).toHaveCSS('outline-style', 'solid')
 })
+
+for (const scheme of ['pulse', 'green', 'blue']) {
+  test(`${scheme} keeps its activity colours when enhanced mode adds stripes`, async ({ page }) => {
+    await mockDashboard(page, { queue: { runningJobs: 1 }, jobs: [liveJob()] })
+    await page.addInitScript(value => localStorage.setItem('optimisarr.colourScheme', value), scheme)
+    const fill = page.locator('main .progress-fill-encoding').first()
+    const colours = () => fill.evaluate(element => {
+      const style = getComputedStyle(element)
+      return ['--accent', '--ok', '--warn', '--bad', '--panel', '--pulse-spectrum'].map(name => style.getPropertyValue(name))
+    })
+    for (const colorScheme of ['light', 'dark'] as const) {
+      await page.emulateMedia({ colorScheme, reducedMotion: 'reduce', contrast: 'no-preference' })
+      await page.goto('/#/')
+      await expect(fill).toHaveCSS('background-image', /^linear-gradient/)
+      const normal = await colours()
+      expect(normal[1]).toBe(normal[0])
+      const folder = scheme === 'pulse' ? '/brand/pulse' : `/brand/pulse/${scheme}`
+      await expect(page.locator('link[rel~="icon"]').first()).toHaveAttribute('href', `${folder}/favicon-${colorScheme}-excited.png`)
+      await page.emulateMedia({ colorScheme, reducedMotion: 'reduce', contrast: 'more' })
+      await expect(fill).toHaveCSS('background-image', /^repeating-linear-gradient/)
+      expect(await colours()).toEqual(normal)
+    }
+  })
+}

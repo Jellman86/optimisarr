@@ -5,6 +5,8 @@
   // else; pausing, scheduling and revoking stay on the server.
   import { onMount } from 'svelte'
   import { formatSize } from './lib/format'
+  import { colourSchemes } from './lib/theme'
+  import { i18n } from './lib/i18n/i18n.svelte'
   import { theme } from './lib/stores/ui.svelte'
   import { brandAsset } from './lib/brand-style'
   import LoadMeter from './lib/components/LoadMeter.svelte'
@@ -76,7 +78,7 @@
 
   // The tab's icon follows the page: the server's mark, lit while work is running.
   $effect(() => {
-    const href = brandAsset(theme.isDark, working, true)
+    const href = brandAsset(theme.isDark, working, true, theme.scheme)
     for (const link of document.querySelectorAll<HTMLLinkElement>('link[rel~="icon"]')) link.href = href
   })
 
@@ -150,7 +152,7 @@
 <div class="mx-auto max-w-300 px-6 pb-8 max-sm:px-4 max-sm:pb-6">
   <header class="flex items-center justify-between gap-4 pb-4 pt-5">
     <div class="flex min-w-0 items-center gap-3">
-      <BrandCanvas {working} dark={theme.isDark} class="h-11 w-11 flex-none" />
+      <BrandCanvas {working} dark={theme.isDark} scheme={theme.scheme} class="h-11 w-11 flex-none" />
       <div class="min-w-0">
         <p class="text-title font-semibold leading-tight tracking-tight text-ink">Optimisarr</p>
         <p class="label mb-0 mt-0.5 whitespace-nowrap">Linux sidecar</p>
@@ -423,7 +425,15 @@
       </div>
 
       <footer class="flex flex-wrap items-center justify-between gap-x-6 gap-y-2 px-1 pt-2 text-xs text-ink-3">
-        <Toggle bind:checked={theme.enhanced} label="Colour-blind mode" />
+        <label class="flex flex-wrap items-center gap-2 text-sm font-medium text-ink-2">
+          {i18n.m.settings.colour_scheme}
+          <select class="input w-auto" bind:value={theme.scheme}>
+            {#each colourSchemes as scheme (scheme)}
+              <option value={scheme}>{i18n.m.settings[`scheme_${scheme}`]}</option>
+            {/each}
+          </select>
+        </label>
+        <Toggle bind:checked={theme.enhanced} label={i18n.m.settings.colour_blind_mode} />
         <span class="font-mono">{status.name} · v{status.version}</span>
         <span>This page is read-only apart from pairing. Pause, drain and scheduling live on the server.</span>
       </footer>

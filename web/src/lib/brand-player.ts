@@ -1,3 +1,4 @@
+import type { ColourScheme } from './theme'
 import { createActivityMotion } from './activity-motion'
 import { brandAsset } from './brand-style'
 
@@ -23,7 +24,8 @@ export function createBrandPlayer(canvas: HTMLCanvasElement, ctx: CanvasRenderin
   const reduced = matchMedia('(prefers-reduced-motion: reduce)')
   const motion = createActivityMotion()
   canvas.dataset.brandStyle = 'pulse'
-  let renderer: { render(dark: boolean, size: number): CanvasImageSource; destroy(): void } | undefined
+  let scheme: ColourScheme = 'pulse'
+  let renderer: ReturnType<typeof import('./media-icons').createMediaIconRenderer> | undefined
   let working = false,
     dark = true,
     visible = false,
@@ -64,7 +66,7 @@ export function createBrandPlayer(canvas: HTMLCanvasElement, ctx: CanvasRenderin
         elapsed -= dt
       }
       try {
-        source = renderer.render(dark, size)
+        source = renderer.render(motion, dark, size, scheme)
       } catch {
         renderer.destroy()
         renderer = undefined
@@ -91,7 +93,7 @@ export function createBrandPlayer(canvas: HTMLCanvasElement, ctx: CanvasRenderin
       paint()
       return
     }
-    const path = brandAsset(dark, working)
+    const path = brandAsset(dark, working, false, scheme)
     const request = ++pending
     if (stillPath !== path) {
       let nextStill: HTMLImageElement
@@ -114,8 +116,7 @@ export function createBrandPlayer(canvas: HTMLCanvasElement, ctx: CanvasRenderin
     try {
       const { createMediaIconRenderer } = await import('./media-icons')
       if (!available() || reduced.matches) return
-      const engine = createMediaIconRenderer()
-      renderer = { render: (dark, size) => engine.render(motion, dark, size), destroy: () => engine.destroy() }
+      renderer = createMediaIconRenderer()
       // Keep the renderer and motion through all activity and theme changes.
       paint()
     } catch {
@@ -159,10 +160,11 @@ export function createBrandPlayer(canvas: HTMLCanvasElement, ctx: CanvasRenderin
   document.addEventListener('visibilitychange', visibilityChanged)
   reduced.addEventListener('change', preferenceChanged)
   return {
-    update(nextWorking: boolean, nextDark: boolean) {
-      if (working === nextWorking && dark === nextDark && still) return
+    update(nextWorking: boolean, nextDark: boolean, nextScheme: ColourScheme) {
+      if (working === nextWorking && dark === nextDark && scheme === nextScheme && still) return
       working = nextWorking
       dark = nextDark
+      scheme = nextScheme
       void prepare()
     },
     destroy() {

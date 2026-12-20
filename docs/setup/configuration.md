@@ -16,15 +16,18 @@ Pulse moves while work is running and settles when it stops. With reduced motion
 enabled, the app uses still poses for idle and active work. Browser tabs always
 use still icons. Installed sidecars pick up the artwork when you update them.
 
-Violet marks actions such as **Save** and the current selection. A band of colour
-advances as a file encodes. Verification and successful results use violet, paused
-work uses gold and errors use raspberry. Look for the stage name and percentage beside the bar.
+Choose **Pulse** (violet), **Green** or **Blue** under **Settings → System → Appearance**.
+This browser remembers the colour scheme independently of light and dark mode.
+The Linux sidecar page has its own colour scheme selector in the footer.
+The icon, tab, actions such as **Save**, current selection, verification and successful
+results follow the chosen colours. A matching band advances as a file encodes.
+Paused work stays gold and errors stay raspberry. Look for the stage name and percentage beside the bar.
 
 On the dashboard, grey shows the space still used and the Pulse band shows
 the space reclaimed. A gold extension and a plus sign mean the file grew.
 In **Saved per day**, the height of each bar shows the saving. The dashed
 line marks the daily average, including quiet days. Tap a day to keep its
-figures on screen. Tap it again to return to the total. A filled violet dot
+figures on screen. Tap it again to return to the total. A filled dot
 means a machine is online. An empty ring means it is offline, and the app
 hides its old CPU and GPU readings. Select **Last problem** in the fleet
 list to read the full message from a worker.
