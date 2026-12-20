@@ -151,7 +151,17 @@ export const queue = { ...settings, canStart: true, blockedReason: null, manuall
     { lane: 'Evidence', active: 0, capacity: 2, waiting: 0, reason: null },
     { lane: 'Workers', active: 0, capacity: 2, waiting: 0, reason: null },
   ] }
-export const stats = { bytesSaved: 184e9, originalBytes: 320e9, optimisedBytes: 136e9, filesOptimised: 84, averageSavingPercent: 57.5, inQuarantine: 3, quarantineReclaimableBytes: 28e9, queued: 2, running: 1, readyToReplace: 1, failed: 1, libraries: 4, enabledLibraries: 4, discoveredFiles: 478 }
+export const stats = {
+  bytesSaved: 184e9, originalBytes: 320e9, optimisedBytes: 136e9, filesOptimised: 84, averageSavingPercent: 57.5,
+  inQuarantine: 3, quarantineReclaimableBytes: 28e9, queued: 2, running: 1, readyToReplace: 1, failed: 1,
+  libraries: 4, enabledLibraries: 4, discoveredFiles: 478,
+  byLibrary: [
+    { libraryId: 1, libraryName: 'Documentary films', mediaType: 'Film', bytesSaved: 112e9, originalBytes: 192e9, optimisedBytes: 80e9, filesOptimised: 32 },
+    { libraryId: 2, libraryName: 'Nature series', mediaType: 'Tv', bytesSaved: 54e9, originalBytes: 96e9, optimisedBytes: 42e9, filesOptimised: 38 },
+    { libraryId: 4, libraryName: 'Landscape studies', mediaType: 'Photo', bytesSaved: 12e9, originalBytes: 22e9, optimisedBytes: 10e9, filesOptimised: 9 },
+    { libraryId: 3, libraryName: 'Field recordings', mediaType: 'Music', bytesSaved: 6e9, originalBytes: 10e9, optimisedBytes: 4e9, filesOptimised: 5 },
+  ],
+}
 export const watcher = { id: 1, name: 'Living room media', type: 'Jellyfin', baseUrl: 'https://media.example.com', hasToken: true, enabled: true, refreshOnReplace: true, showViewerNames: true, createdAt: when, updatedAt: when }
 export const playbackQueue = { ...queue, canStart: false, runningJobs: 0, workloadLanes: queue.workloadLanes.map(lane=>({...lane,active:0,waiting:lane.lane==='Video'?3:0,reason:null})), blockedReason: 'Paused while Living room media is active (3 streams).', playbackHolds: [
   { watcher: watcher.name, kind: 'Movie', title: 'Lumen Coast', year: 2026, artworkUrl: '/api/playback/1/artwork', user: 'Taylor', device: 'Living room TV', paused: false },

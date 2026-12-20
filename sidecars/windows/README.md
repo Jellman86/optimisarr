@@ -33,13 +33,17 @@ tests/                          Core and local pipe tests.
 `Optimisarr.Sidecar.Service` hosts the worker; `Optimisarr.Sidecar.Tray` provides the compact
 monitor anchored to the notification-area screen. Preferences and diagnostics stay inside the panel.
 The active card shows a small frame from the worker's downloaded source while the activity panel
-is open; Processing details keeps each preview with its own job. Sampling is best-effort and never
+is open (up to 32 KiB, including during quality measurement and verification) and renders a subtle
+frosted box-art backdrop from `GET /api/workers/leases/{leaseId}/artwork` with a live-frame
+fallback (omitted under reduced transparency or Windows High Contrast); Processing details keeps
+each preview with its own job. Sampling is best-effort and never
 changes an encode. Standalone audio shows a bounded source spectrogram; unsupported previews keep a labelled fallback.
 Changing pages or expanding **Processing details** keeps the rounded panel inside that screen’s
 working area. It dismisses on focus loss or Escape and is not an always-on-top window.
-The tray, panel, executable and Start shortcut share the main application’s Pulse icon.
-When working, the tray selects pre-rendered frames of the Pulse wave from the web
-renderer; the bundled static icon remains the idle and reduced-motion frame. Regenerate both
+The tray, panel, executable and Start shortcut share the main application’s Pulse icon and follow
+the server's synced colour scheme (**Pulse**, **Green**, or **Blue**) as well as light/dark mode.
+When working, the tray and monitor header logo animate using pre-rendered frames of the Pulse wave
+from the web renderer; the bundled static icon remains the idle and reduced-motion frame. Regenerate both
 themes' native atlases with `npm run brand:assets`
 from `web/` after changing the icon artwork.
 The tray is optional: closing it leaves work running. See [installer notes](installer/README.md)
@@ -61,7 +65,7 @@ example server addresses. No copyrighted media material is used.
 See the [sidecar screenshot gallery](../../docs/usage/screenshots.md#windows-tray) for idle,
 light appearance, preferences and audio fallback views, and [capture provenance](../../docs/images/README.md#sidecar-captures).
 
-<img src="../../docs/images/optimisarr-sidecar-windows-encoding.png" width="390" alt="Dark Windows Compact Monitor showing a fabricated Prism Field encoding job and resource readings">
+<img src="../../docs/images/optimisarr-sidecar-windows-encoding.png" width="390" alt="Dark Windows Compact Monitor showing a fabricated Prism Field encoding job with frosted preview backdrop and resource readings">
 
 <img src="../../docs/images/optimisarr-sidecar-windows-two-jobs.png" width="390" alt="Expanded Windows Processing details showing two separate fabricated job previews">
 
@@ -409,8 +413,10 @@ v3.2.1 toolchain; upstream score logs can still label that archive `3.2.0`.
 ## Job logs
 
 Protocol 17 sidecars automatically record their own steps, failures, and (at **Verbose** or when a
-command fails) FFmpeg/ffprobe commands and output for each job they hold. Lines are spooled to disk
+command fails) FFmpeg/ffprobe commands and output for each job they hold, and also stream on-device
+operational logs (`POST /api/workers/log`) to the main server. Lines are spooled to disk
 under `%ProgramData%\Optimisarr\Sidecar\job-logs` (capped at 10 MB per job), filtered for
 credentials, sent in numbered batches while the job runs, and retried after a lost connection or
-restart for up to 24 hours after the lease ends. Open any job's log from the Optimisarr web app.
+restart for up to 24 hours after the lease ends. Open any job's log from Queue, or open this
+machine's operational log from **Settings → Remote workers** or **Settings → System → Logging**.
 See the [troubleshooting guide](../../docs/troubleshooting/diagnostics.md#job-logs-and-server-logs).

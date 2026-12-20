@@ -66,14 +66,15 @@ try {
   if(path==='/hubs/jobs/negotiate') return json(route,{negotiateVersion:1,connectionId:'documentation',connectionToken:'documentation',availableTransports:[{transport:'WebSockets',transferFormats:['Text']}]})
   if(!path.startsWith('/api/'))return route.continue()
   if(path.endsWith('/thumbnail'))return route.fulfill({contentType:'image/svg+xml',body:f.artwork(path.split('/')[3])})
+  if(/^\/api\/media\/\d+\/frames\/\d+$/.test(path))return route.fulfill({contentType:'image/svg+xml',body:f.artwork(path.split('/')[3],true)})
   if(path.endsWith('/artwork'))return route.fulfill({contentType:'image/svg+xml',body:f.artwork(path.split('/')[3])})
   if(path==='/api/auth/status')return json(route,{required:false})
   if(path==='/api/setup')return json(route,{version:1,completedStep:5,currentStep:5,stepCount:5,completed:true})
   if(path==='/api/health')return json(route,{status:'healthy',service:'optimisarr',version:f.applicationVersion})
   if(path==='/api/settings')return json(route,f.settings)
   if(path==='/api/settings/logging')return json(route,f.loggingSettings)
-  if(/^\/api\/(jobs\/\d+\/log|logs\/server)\/entries$/.test(path))return json(route,f.jobLog)
-  if(path==='/api/settings/appearance')return json(route,{brandStyle:'pulse'})
+  if(/^\/api\/(jobs\/\d+\/log|logs\/server|workers\/\d+\/log)\/entries$/.test(path))return json(route,f.jobLog)
+  if(path==='/api/settings/appearance')return json(route,{brandStyle:'pulse',colourScheme:'pulse'})
   if(path==='/api/results')return json(route,f.results)
   if(path==='/api/results/daily')return json(route,f.dailyResults)
   if(path==='/api/settings/cleanup')return json(route,{retentionDays:14,dryRunMode:true,failedOutputCount:1,failedOutputBytes:2e9,quarantinedOriginalCount:0,quarantinedOriginalBytes:0,planToken:'documentation',totalCount:1,totalBytes:2e9})
@@ -124,7 +125,7 @@ try {
   if(path===`/api/calibration/${sessionId}`)return route.request().method()==='DELETE'?route.fulfill({status:204}):json(route,comparison())
   unexpected.add(path);return route.fulfill({status:404,contentType:'application/json',body:'{}'})
  })
- await context.routeWebSocket('**/hubs/jobs?*',socket=>{socket.onMessage(message=>{if(String(message).includes('"protocol"')){socket.send('{}\u001e');for(let i=0;i<60;i++)socket.send(JSON.stringify({type:1,target:'systemMetrics',arguments:[{cpuPercent:34+Math.sin(i/6)*8,gpuSupported:true,gpuPercent:68+Math.sin(i/8)*11,gpuEngine:'Intel video engine'}]})+'\u001e');if(queueStatus.runningJobs>0)socket.send(JSON.stringify({type:1,target:'jobProgress',arguments:[{jobId:1,progress:.68,fps:124,speed:4.2,etaSeconds:320}]})+'\u001e')}})})
+ await context.routeWebSocket('**/hubs/jobs?*',socket=>{let timer;socket.onClose(()=>clearInterval(timer));socket.onMessage(message=>{if(String(message).includes('"protocol"')){socket.send('{}\u001e');const sendProgress=()=>{if(queueStatus.runningJobs>0)socket.send(JSON.stringify({type:1,target:'jobProgress',arguments:[{jobId:1,progress:.68,fps:124,speed:4.2,etaSeconds:320}]})+'\u001e')};for(let i=0;i<60;i++)socket.send(JSON.stringify({type:1,target:'systemMetrics',arguments:[{cpuPercent:34+Math.sin(i/6)*8,gpuSupported:true,gpuPercent:68+Math.sin(i/8)*11,gpuEngine:'Intel video engine'}]})+'\u001e');sendProgress();clearInterval(timer);timer=setInterval(sendProgress,200)}})})
  const page=await context.newPage(),errors=[]
  await page.clock.setFixedTime(new Date('2026-09-17T12:00:30Z'))
  page.on('pageerror',error=>errors.push(error.message))
@@ -137,9 +138,10 @@ try {
   captured.push(`optimisarr-${name}-${scheme}.png`);console.log(`Captured ${name} (${scheme})`)
  }
  async function aliases(source,names){for(const name of names){await copyFile(resolve(output,`optimisarr-${source}-${scheme}.png`),resolve(output,`optimisarr-${name}-${scheme}.png`));captured.push(`optimisarr-${name}-${scheme}.png`)}}
- await go('/');await expect(page.getByRole('heading',{name:'Dashboard',exact:true})).toBeVisible();await shot('dashboard',null);await shot('dashboard-main');await aliases('dashboard-main',['dashboard-savings'])
+ await go('/');await expect(page.getByRole('heading',{name:'Dashboard',exact:true})).toBeVisible();const dashHeight=await page.locator('main').evaluate(main=>main.scrollHeight+window.innerHeight-main.clientHeight);await page.setViewportSize({width:1440,height:Math.max(dashHeight,1000)});await page.waitForTimeout(200);await shot('dashboard',null);await shot('dashboard-main');await aliases('dashboard-main',['dashboard-savings'])
  const activePanel='section[aria-labelledby="in-flight-heading"]'
  await shot('progress',activePanel)
+ await page.setViewportSize({width:1440,height:1000})
  await go('/settings/system')
  const contrast=page.getByRole('checkbox',{name:'Colour-blind mode'})
  await contrast.check()
@@ -169,7 +171,7 @@ try {
  await page.setViewportSize({width:390,height:1000});await shot('queue-mobile',null);await page.setViewportSize({width:1440,height:1000})
  await page.route('**/api/libraries',route=>json(route,f.libraries.map(library=>library.id===1?{...library,autoEnqueueEnabled:true,autoReplace:true}:library)))
  await go('/schedule');await expect(page.getByRole('region',{name:'Auto-optimise windows'})).toBeVisible();await shot('schedule');await page.unroute('**/api/libraries')
- await go('/quarantine');await shot('quarantine',null);await shot('quarantine-main');await page.setViewportSize({width:1440,height:1500});await go('/quarantine/1');await expect(page.locator('[data-quarantine-review]')).toBeVisible();await expect.poll(()=>page.locator('video').evaluateAll(videos=>videos.every(v=>v.readyState>=2))).toBe(true);await page.getByRole('button',{name:'Play both',exact:true}).click();await page.waitForTimeout(250);await page.getByRole('button',{name:'Pause both',exact:true}).click();await expect.poll(()=>page.locator('video').evaluateAll(videos=>videos.every(v=>!v.seeking))).toBe(true);await shot('quarantine-review');await page.getByRole('heading',{name:'Verification',exact:true}).scrollIntoViewIfNeeded();await shot('quarantine-verification','section:has(> div > #quarantine-verification)');await page.setViewportSize({width:1440,height:1000})
+ await go('/quarantine');await shot('quarantine',null);await shot('quarantine-main');await page.setViewportSize({width:1440,height:1720});await go('/quarantine/1');await expect(page.locator('[data-quarantine-review]')).toBeVisible();await expect.poll(()=>page.locator('video').evaluateAll(videos=>videos.every(v=>v.readyState>=2))).toBe(true);await page.getByRole('button',{name:'Play both',exact:true}).click();await page.waitForTimeout(250);await page.getByRole('button',{name:'Pause both',exact:true}).click();await expect.poll(()=>page.locator('video').evaluateAll(videos=>videos.every(v=>!v.seeking))).toBe(true);await shot('quarantine-review');await page.getByRole('heading',{name:'Verification',exact:true}).scrollIntoViewIfNeeded();await shot('quarantine-verification','section:has(> div > #quarantine-verification)');await page.setViewportSize({width:1440,height:1000})
  await go('/settings');await shot('settings')
  for(const [room,name]of[['encoding','settings-general'],['files','settings-files'],['media-servers','settings-connections'],['download-managers','settings-downloads'],['notifications','settings-notifications'],['workers','settings-workers'],['system','settings-system']]){await go('/settings/'+room);await expect(page.getByRole('navigation',{name:'Breadcrumb'})).toBeVisible();if(room==='encoding')await page.locator('.workload-details summary').click();await shot(name)}
  await go('/settings/system');await page.getByRole('heading',{name:'Tools',exact:true}).scrollIntoViewIfNeeded();await shot('settings-tools','[data-config-section]:has(h2:text-is("Tools"))');await aliases('settings-tools',['tools']);await page.getByRole('heading',{name:'Hardware acceleration',exact:true}).scrollIntoViewIfNeeded();await page.locator('#global-hardware').evaluate(el=>el.scrollIntoView({block:'start'}));await page.waitForTimeout(100);const hardwareBounds=await page.locator('#global-hardware').boundingBox(),encoderBounds=await page.locator('#global-encoders').boundingBox();await page.screenshot({path:resolve(output,`optimisarr-settings-hardware-${scheme}.png`),clip:{x:hardwareBounds.x,y:hardwareBounds.y,width:hardwareBounds.width,height:encoderBounds.y+encoderBounds.height-hardwareBounds.y},animations:'disabled'});captured.push(`optimisarr-settings-hardware-${scheme}.png`)
@@ -192,7 +194,13 @@ try {
  specialJob=f.soundtrackJob;await page.route('**/api/jobs?*',route=>json(route,[f.soundtrackJob]));await page.route('**/api/jobs',route=>json(route,[f.soundtrackJob]));
  await page.setViewportSize({width:1440,height:1900});await go(`/queue/${f.soundtrackJob.id}`);await page.reload();await expect(page.locator('main .page-pending')).toHaveCount(0,{timeout:15_000});
  await expect(page.locator('[aria-label="Soundtrack quality report"]')).toContainText('Director commentary');
- await shot('soundtrack-report','[aria-label="Soundtrack quality report"]');specialJob=null;await page.setViewportSize({width:1440,height:1000});
+ await shot('soundtrack-report','[aria-label="Soundtrack quality report"]');
+ specialJob={...f.jobs[4],id:45,savedElsewhereOutput:true,mediaKind:'Video',sourceSizeBytes:f.files[4].sizeBytes,outputSizeBytes:3_040_000_000};await page.route('**/api/jobs?*',route=>json(route,[specialJob]));await page.route('**/api/jobs',route=>json(route,[specialJob]));
+ await page.setViewportSize({width:1440,height:1000});await go(`/queue/${specialJob.id}`);await page.reload();await expect(page.locator('main .page-pending')).toHaveCount(0,{timeout:15_000});
+ await expect(page.locator('[data-job-compare]')).toBeVisible();await expect.poll(()=>page.locator('[data-job-compare] video').evaluateAll(videos=>videos.every(v=>v.readyState>=2))).toBe(true);
+ await page.locator('[data-job-compare]').getByRole('button',{name:'Play both',exact:true}).click();await page.waitForTimeout(250);await page.locator('[data-job-compare]').getByRole('button',{name:'Pause both',exact:true}).click();await expect.poll(()=>page.locator('[data-job-compare] video').evaluateAll(videos=>videos.every(v=>!v.seeking))).toBe(true);
+ await shot('job-compare','[data-job-compare]');
+ specialJob=null;
  await page.route('**/api/libraries',route=>json(route,f.libraries.map(library=>library.id===1?{...library,
    soundtrackQualityReportingEnabled:true,soundtrackQualityGateEnabled:true,maximumSoundtrackQualityDistance:0.005}:library)));
  await go('/libraries/1/configure/audio');await expect(page.locator('#lib-soundtrack-quality-limit')).toHaveValue('0.005');
@@ -230,7 +238,7 @@ try {
   command:'cd web && node scripts/capture-docs.mjs',applicationVersion:f.applicationVersion,capturedOn:new Date().toISOString().slice(0,10),
   uiRevision:execFileSync('git',['rev-parse','HEAD'],{cwd:web,encoding:'utf8'}).trim(),
   uiWorkingTreeModified:execFileSync('git',['status','--porcelain','--','web/src','web/scripts'],{cwd:resolve(web,'..'),encoding:'utf8'}).trim().length>0,
-  viewport:{width:1440,height:1000},libraryViewport:{width:2048,height:1167},mobileViewport:{width:390,height:1000},reviewViewport:{width:1440,height:1500},qualityViewport:{width:1440,height:1250},
+  viewport:{width:1440,height:1000},libraryViewport:{width:2048,height:1167},mobileViewport:{width:390,height:1000},reviewViewport:{width:1440,height:1720},qualityViewport:{width:1440,height:1250},
   schemes,
   images:captured,
   sha256:Object.fromEntries(await Promise.all(captured.map(async file=>[file,createHash('sha256').update(await readFile(resolve(output,file))).digest('hex')]))),

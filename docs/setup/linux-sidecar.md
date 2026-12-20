@@ -128,8 +128,10 @@ memory is separate from RAM working-file storage.
 The worker page shows connection state, source codec/resolution/duration/audio, poster and small
 live preview frames, encoding progress/speed/time left, current stages and recent results. It
 also shows proved encoders/decoders, VMAF capabilities, filesystem type and remaining scratch
-space. Older servers may omit the extra media facts. Frames are generated only while a viewer
-polls and are discarded when the job ends.
+space, plus footer controls for **Colour scheme** (synced with the server's **Pulse**, **Green**,
+or **Blue** choice unless changed locally) and **Colour-blind mode**. Older servers may omit the extra media facts. Frames are generated only while a viewer
+polls and are discarded when the job ends. On-device operational logs stream to the main server
+and can be opened from **Settings → Remote workers** or **Settings → System → Logging**.
 
 CPU is host-wide. Intel/AMD DRM GPU readings cover the worker's child processes; AMD/NVIDIA
 may use device-wide counters as a fallback. Missing telemetry stays blank and short jobs may
@@ -179,7 +181,7 @@ behind an authenticated reverse proxy. `OPTIMISARR_ADMIN_TOKEN` does not add aut
 this page. The page polls HTTP endpoints; it does not need the main app's SignalR WebSocket.
 
 A proxy in front of the **main server** must allow worker API traffic without interactive login:
-`/api/workers/pair`, `/api/workers/heartbeat`, `/api/workers/claim` and
+`/api/workers/pair`, `/api/workers/heartbeat`, `/api/workers/claim`, `/api/workers/log` and
 `/api/workers/leases/...`. Pairing uses its one-time code; subsequent calls carry the worker's
 own bearer credential. Preserve `Authorization`, range requests and resumable upload headers,
 allow PATCH uploads of at least 8 MiB, and allow long media transfers. Keep the other worker

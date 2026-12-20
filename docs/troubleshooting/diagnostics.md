@@ -33,9 +33,15 @@ No copyrighted material is used.
 Every job writes its own readable log file from the moment it is queued, across every attempt on
 this server and on protocol 17 sidecars, with nothing to switch on first.
 
-- Open a job from **Queue** (or use **Open log** on a failed job or row menu) to view its log,
+- Open a job from **Queue** (or use **Open log** on a failed job, row menu, or a Quarantine
+  review page's **Job log** card) to view its log,
   switch between **All** and **Problems**, search, follow a running job live, **Copy** all matching
   lines, or **Download** as plain text or JSON (`.jsonl`).
+- **Sidecar operational logs**: paired Linux, Windows, and macOS sidecars stream their on-device
+  operational logs (startup, pairing, capability probes, and runtime events) to the main server
+  (`POST /api/workers/log`), stored with automatic rotation, deduplication, secret filtering, and
+  retention alongside the server log. View, filter, search, copy, or download any worker's log from
+  **Settings → Remote workers** (**Open log**) or **Settings → System → Logging → Worker logs**.
 - Turn on **Hide file names** before copying or downloading to replace the job's paths, file names,
   and title and omit FFmpeg file tag lines. The switch applies to the screen, **Copy**, and
   **Download** together, so what you share matches what you see. Still read the log through before

@@ -27,8 +27,9 @@ and sidecar versions are read from project metadata.
 
 The script uses English, a fixed documentation clock, and reduced motion, and captures every image in
 the dark appearance (`-dark.png`). `--scheme=light` or `--scheme=both` also captures the light one
-(`-light.png`) when a page needs it. The standard viewport is 1440 × 1000; the Quarantine review uses 1440 × 1500 to show both the comparison
-and decision controls, the quality lab uses 1440 × 1250, Find duplicates uses 1440 × 3200,
+(`-light.png`) when a page needs it. The standard viewport is 1440 × 1000 (expanding vertically for the
+full Desktop Dashboard bento); the Quarantine review uses 1440 × 1720 to show the comparison,
+verification checks, Job log card, and decision controls together, the quality lab uses 1440 × 1250, Find duplicates uses 1440 × 3200,
 library configuration uses 2048 × 1167, the soundtrack report uses 1440 × 1900, and the mobile Queue uses 390 × 1000.
 Focused dialogs/cards are captured without unrelated surrounding UI. Some stable filenames remain
 aliases for the same current capture so existing documentation links continue to work.
@@ -37,11 +38,11 @@ aliases for the same current capture so existing documentation links continue to
 
 | Area | Captures |
 |---|---|
-| Dashboard | Full application, main area, savings overview |
+| Dashboard | Full application, main area, savings overview with per-library breakdown |
 | Libraries | Library cards, overview summary, Which files, Video, Audio & subtitles, Checks, Schedule & replace with placement, candidates, exclusions |
 | Inventory | Full application, main table, artwork-led media dialog |
-| Queue | README hero, main view, working-job card, job dialog, mobile view, playback holds with and without viewer names |
-| Quarantine | History list, full review with synthetic media players, focused verification report |
+| Queue | README hero, main view with search/library/sort controls, working-job card, job dialog, save-elsewhere comparison panel, mobile view, playback holds with and without viewer names |
+| Quarantine | History list, full review with synthetic media players and Job log card, focused verification report |
 | Settings | Overview and all seven rooms, tools, hardware/encoders, backup card, viewer-privacy edit and saved state |
 | Schedule | Schedule controls and playback holds |
 | Personal quality check | Source selection, video comparison, image comparison |

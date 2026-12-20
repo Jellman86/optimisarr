@@ -15,12 +15,13 @@ The server keeps authority over replacement and quarantine; workers return candi
 
 | Explore | What it shows |
 |---|---|
-| [Dashboard](../images/optimisarr-dashboard-dark.png) | Lifetime savings, recent results and service health. |
-| [Phone dashboard](../images/optimisarr-dashboard-mobile-dark.png) | Last finished file, worker load and daily savings while the queue is idle. |
+| [Dashboard](../images/optimisarr-dashboard-dark.png) | Telemetry bento with **Total space saved** (Originals vs Now and per-library breakdown), **Fleet** CPU/GPU meters, lead **In flight** card, **Saved per day**, **Recent results**, and **Needs you** capsules. |
+| [Phone dashboard](../images/optimisarr-dashboard-mobile-dark.png) | Stacked single-column phone dashboard with **Last finished**, **Fleet**, and **Saved per day** while the queue is idle. |
 | [Libraries](../images/optimisarr-libraries-dark.png) | Media paths, presets and workflow controls. |
 | [Inventory](../images/optimisarr-inventory-dark.png) | Discovered files and their media facts. |
-| [Quarantine review](../images/optimisarr-quarantine-review-dark.png) | Original/candidate comparison and verification before a decision. |
-| [Remote worker settings](../images/optimisarr-settings-workers-dark.png) | Pairing, capabilities and server-side worker controls. |
+| [Job details comparison](../images/optimisarr-job-compare-dark.png) | Side-by-side **Compare files** panel on a completed save-elsewhere job. |
+| [Quarantine review](../images/optimisarr-quarantine-review-dark.png) | Original/candidate comparison, verification checks, and **Job log** card before a decision. |
+| [Remote worker settings](../images/optimisarr-settings-workers-dark.png) | Pairing, capabilities, **Open log**, and server-side worker controls. |
 | [Personal quality check](../images/optimisarr-personal-quality-video-dark.png) | Anonymous candidates compared with the marked reference. |
 
 See [the user workflow](workflow.md) for the steps behind these screens.
@@ -55,7 +56,7 @@ the screenshot manifests.
 
 | Working, dark | Working, light |
 |---|---|
-| <img src="../images/optimisarr-sidecar-macos-encoding.png" width="390" alt="Dark Mac Compact Monitor encoding the fabricated Prism Field clip with stage and resource readings"> | <img src="../images/optimisarr-sidecar-macos-light-encoding.png" width="390" alt="Light Mac Compact Monitor showing the same fabricated encode"> |
+| <img src="../images/optimisarr-sidecar-macos-encoding.png" width="390" alt="Dark Mac Compact Monitor encoding the fabricated Prism Field clip with animated Pulse header logo, frosted preview backdrop, stage and resource readings"> | <img src="../images/optimisarr-sidecar-macos-light-encoding.png" width="390" alt="Light Mac Compact Monitor showing the same fabricated encode"> |
 
 | Processing details | Preferences |
 |---|---|
@@ -82,7 +83,7 @@ See the [Mac installation guide](../../sidecars/macos/README.md).
 
 | Working, dark | Working, light |
 |---|---|
-| <img src="../images/optimisarr-sidecar-windows-encoding.png" width="390" alt="Dark Windows Compact Monitor encoding the fabricated Prism Field clip with CPU and GPU load"> | <img src="../images/optimisarr-sidecar-windows-light-encoding.png" width="390" alt="Light Windows Compact Monitor showing the same fabricated encode"> |
+| <img src="../images/optimisarr-sidecar-windows-encoding.png" width="390" alt="Dark Windows Compact Monitor encoding the fabricated Prism Field clip with frosted preview backdrop, CPU and GPU load"> | <img src="../images/optimisarr-sidecar-windows-light-encoding.png" width="390" alt="Light Windows Compact Monitor showing the same fabricated encode"> |
 
 | Two jobs in Processing details | Preferences |
 |---|---|
