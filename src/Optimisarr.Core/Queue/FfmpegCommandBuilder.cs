@@ -115,6 +115,12 @@ public sealed record TranscodeSpec(
     public bool RegeneratePresentationTimestamps { get; init; } = true;
 
     /// <summary>
+    /// Zero-based stream-group index of the primary Tile Grid when the source image is a tiled
+    /// still container (such as an Apple HEIC), or null for ordinary single-stream images.
+    /// </summary>
+    public int? ImageTileGridGroupIndex { get; init; }
+
+    /// <summary>
     /// The longest run of frames between keyframes a video re-encode may produce, or null for the
     /// encoder's own default. Counted at the rate the encode produces (see <see cref="KeyframeInterval"/>).
     /// </summary>
@@ -838,16 +844,33 @@ public static class FfmpegCommandBuilder
         args.Add("-map_metadata");
         args.Add("0");
 
-        // Take just the primary picture stream (an animated GIF is one multi-frame stream),
-        // ignoring any embedded thumbnail.
-        args.Add("-map");
-        args.Add("0:v:0");
-
-        // An optional downscale runs before the encoder; the resolver builds the scale expression.
-        if (!string.IsNullOrWhiteSpace(spec.ImageScaleFilter))
+        if (spec.ImageTileGridGroupIndex is { } tileGridIndex)
         {
-            args.Add("-vf");
-            args.Add(spec.ImageScaleFilter);
+            // Tiled still containers (such as Apple HEIC) store the full image as a Tile Grid stream
+            // group; -map 0:v:0 would select only the first tile (e.g. 512x512) and silently crop the
+            // photo. Routing the group through -filter_complex stitches every tile, applies its
+            // clean-aperture crop and Display Matrix rotation, and chains any downscale cleanly.
+            var filter = string.IsNullOrWhiteSpace(spec.ImageScaleFilter)
+                ? $"[0:g:{tileGridIndex}]null[outv]"
+                : $"[0:g:{tileGridIndex}]{spec.ImageScaleFilter}[outv]";
+            args.Add("-filter_complex");
+            args.Add(filter);
+            args.Add("-map");
+            args.Add("[outv]");
+        }
+        else
+        {
+            // Take just the primary picture stream (an animated GIF is one multi-frame stream),
+            // ignoring any embedded thumbnail.
+            args.Add("-map");
+            args.Add("0:v:0");
+
+            // An optional downscale runs before the encoder; the resolver builds the scale expression.
+            if (!string.IsNullOrWhiteSpace(spec.ImageScaleFilter))
+            {
+                args.Add("-vf");
+                args.Add(spec.ImageScaleFilter);
+            }
         }
 
         args.Add("-c:v");

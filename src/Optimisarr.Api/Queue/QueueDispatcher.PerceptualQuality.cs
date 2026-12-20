@@ -175,7 +175,8 @@ public sealed partial class QueueDispatcher
                         var run = await RunFfmpegAsync(jobId, path, arguments, image ? null : windows[index].DurationSeconds,
                             null, false, cancellation, maxCandidateBytes: 128L * 1024 * 1024,
                             progressMap: progress => AdaptiveQualityProgress.Map(candidateIndex,
-                                index, count, AdaptiveQualityPhase.Encoding, progress));
+                                index, count, AdaptiveQualityPhase.Encoding, progress),
+                            ffmpegOverride: image ? transcodeOptions.EffectiveImageFfmpeg : null);
                         if (run.ExitCode != 0 || !File.Exists(path) || new FileInfo(path).Length <= 0)
                             return new PerceptualSearchProbe(value, bytes, PerceptualSearchMeasurement.Unavailable(run.Error ?? "Sample encoding failed."));
                         if (image) await imageMarker.CopyMetadataAsync(work.Original.Path, path, cancellation);

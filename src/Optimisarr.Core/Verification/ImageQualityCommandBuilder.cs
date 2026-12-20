@@ -3,7 +3,8 @@ namespace Optimisarr.Core.Verification;
 public sealed record ImageQualityMeasurementContext(
     int ReferenceWidth,
     int ReferenceHeight,
-    bool ReferenceMayHaveAlpha);
+    bool ReferenceMayHaveAlpha,
+    int? ReferenceTileGridGroupIndex = null);
 
 public sealed record ImageQualityCommand(
     IReadOnlyList<string> Arguments,
@@ -29,9 +30,12 @@ public static class ImageQualityCommandBuilder
             $"scale={context.ReferenceWidth}:{context.ReferenceHeight}:" +
             "flags=bicubic:in_range=auto:out_range=full," +
             $"format={pixelFormat}";
+        var referenceInput = context.ReferenceTileGridGroupIndex is { } groupIndex
+            ? $"1:g:{groupIndex}"
+            : "1:v";
         var filter =
             $"[0:v]settb=AVTB,setpts=PTS-STARTPTS,{normalise}[dist];" +
-            $"[1:v]settb=AVTB,setpts=PTS-STARTPTS,{normalise}[ref];" +
+            $"[{referenceInput}]settb=AVTB,setpts=PTS-STARTPTS,{normalise}[ref];" +
             $"[dist][ref]ssim=stats_file={FfmpegFilterOptionPath.Escape(logPath)}:shortest=1:repeatlast=0";
 
         IReadOnlyList<string> arguments =

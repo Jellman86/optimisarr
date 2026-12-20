@@ -46,11 +46,20 @@ var transcodeFfmpeg = MediaToolCommands.ResolveFfmpeg(
     Environment.GetEnvironmentVariable("OPTIMISARR_FFMPEG"));
 var ffprobe = MediaToolCommands.ResolveFfprobe(
     Environment.GetEnvironmentVariable("OPTIMISARR_FFPROBE"), transcodeFfmpeg);
-builder.Services.AddSingleton(new TranscodeOptions(transcodeFfmpeg));
+// VMAF/loudness/image-SSIM measurement needs an ffmpeg built with libvmaf, which may be a
+// different binary from the transcoding ffmpeg (e.g. jellyfin-ffmpeg). Point it via
+// OPTIMISARR_FFMPEG_VMAF; falls back to "ffmpeg" on PATH. Still-image encoding also prefers it
+// when configured because newer static builds decode HEIF Tile Grids natively without relying on
+// hardware encoders.
+var vmafFfmpeg = Environment.GetEnvironmentVariable("OPTIMISARR_FFMPEG_VMAF");
+var vmafFfprobe = Environment.GetEnvironmentVariable("OPTIMISARR_FFPROBE_VMAF");
+var cudaVmafFfmpeg = Environment.GetEnvironmentVariable("OPTIMISARR_FFMPEG_VMAF_CUDA");
+var imageFfmpeg = string.IsNullOrWhiteSpace(vmafFfmpeg) ? transcodeFfmpeg : vmafFfmpeg;
+builder.Services.AddSingleton(new TranscodeOptions(transcodeFfmpeg, imageFfmpeg));
 builder.Services.AddSingleton(new HardwareCapabilityService(transcodeFfmpeg));
 builder.Services.AddSingleton<LibraryScanner>();
 builder.Services.AddSingleton<Optimisarr.Api.Workers.WorkerPairingService>();
-var mediaProbe = new MediaProbeService(ffprobe);
+var mediaProbe = new MediaProbeService(ffprobe, vmafFfprobe);
 builder.Services.AddSingleton(mediaProbe);
 builder.Services.AddSingleton<IMediaProbeService>(mediaProbe);
 builder.Services.AddSingleton(new SubtitleTimelineProbe(ffprobe));
@@ -69,12 +78,6 @@ builder.Services.AddSingleton<ISourceTimelinePreflight>(
     new SourceTimelinePreflight(mediaProbe, timestampIntegrity, ffprobe));
 builder.Services.AddSingleton(new ReferenceFrameAlignmentProbe(ffprobe));
 builder.Services.AddSingleton<ISourceWindowBytesProbe>(new SourceWindowBytesProbe(ffprobe));
-// VMAF/loudness measurement needs an ffmpeg built with libvmaf, which may be a
-// different binary from the transcoding ffmpeg (e.g. jellyfin-ffmpeg). Point it via
-// OPTIMISARR_FFMPEG_VMAF; falls back to "ffmpeg" on PATH. A purpose-built CUDA variant may be
-// supplied separately; QualityScoreService checks its filter and falls back to this CPU binary.
-var vmafFfmpeg = Environment.GetEnvironmentVariable("OPTIMISARR_FFMPEG_VMAF");
-var cudaVmafFfmpeg = Environment.GetEnvironmentVariable("OPTIMISARR_FFMPEG_VMAF_CUDA");
 builder.Services.AddSingleton(new ToolDetectionService(transcodeFfmpeg, vmafFfmpeg, ffprobe, cudaVmafFfmpeg));
 builder.Services.AddSingleton<IRequiredToolsGate, RequiredToolsGate>();
 builder.Services.AddSingleton(new QualityScoreService(vmafFfmpeg, cudaVmafFfmpeg));
@@ -94,7 +97,7 @@ builder.Services.AddSingleton(_ =>
     var service = File.Exists(metric) ? new ImagePerceptualQualityService(metric) : null;
     return new ImagePerceptualObservationService(service is null ? null : service.MeasureAsync);
 });
-builder.Services.AddSingleton(new ImageComparisonReferenceService(transcodeFfmpeg));
+builder.Services.AddSingleton(new ImageComparisonReferenceService(imageFfmpeg));
 // The portable image marker is written/read with exiftool (ffmpeg's still encoders drop
 // -metadata). Point at a specific binary via OPTIMISARR_EXIFTOOL; falls back to "exiftool" on PATH.
 builder.Services.AddSingleton(new ImageMarkerService(Environment.GetEnvironmentVariable("OPTIMISARR_EXIFTOOL")));

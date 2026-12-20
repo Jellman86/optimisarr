@@ -1210,7 +1210,8 @@ public sealed partial class QueueDispatcher(
                     hardwareEncoder,
                     cancellationToken,
                     maxCandidateBytes: maxCandidateBytes,
-                    minCandidateBytes: minCandidateBytes);
+                    minCandidateBytes: minCandidateBytes,
+                    ffmpegOverride: spec.Kind == MediaKind.Image ? transcodeOptions.EffectiveImageFfmpeg : null);
             }
 
             // Hardware decode and hardware tone-map support vary by source, driver, and FFmpeg
@@ -1252,7 +1253,8 @@ public sealed partial class QueueDispatcher(
                     hardwareEncoder,
                     cancellationToken,
                     maxCandidateBytes: maxCandidateBytes,
-                    minCandidateBytes: minCandidateBytes);
+                    minCandidateBytes: minCandidateBytes,
+                    ffmpegOverride: spec.Kind == MediaKind.Image ? transcodeOptions.EffectiveImageFfmpeg : null);
             }
 
             // QSV stops at the same frame every time on a source whose picture times jump, so the
@@ -1535,7 +1537,8 @@ public sealed partial class QueueDispatcher(
                 var reference = await imageReference.CreateAsync(
                     work.Original.Path,
                     referencePath,
-                    cancellationToken);
+                    cancellationToken,
+                    work.Spec.ImageTileGridGroupIndex);
                 if (!reference.Created)
                 {
                     throw new InvalidOperationException(
@@ -2373,6 +2376,18 @@ public sealed partial class QueueDispatcher(
                 // Scott's bundle), so calibration must encode the complete preset output.
                 VideoOnly = false
             };
+        }
+
+        // Tiled still containers (such as Apple HEIC) require routing their primary Tile Grid
+        // stream group through -filter_complex rather than -map 0:v:0 (which only reads one tile).
+        if (spec.Kind == MediaKind.Image)
+        {
+            freshSourceProbe ??= await scope.ServiceProvider.GetRequiredService<IMediaProbeService>()
+                .ProbeAsync(media.Path, cancellationToken);
+            if (freshSourceProbe.Success && freshSourceProbe.TileGridStreamGroupIndex is { } tileGridIndex)
+            {
+                spec = spec with { ImageTileGridGroupIndex = tileGridIndex };
+            }
         }
 
         // Inventory has no frame-rate field. Model selection needs a fresh rate even for MKV
@@ -3383,7 +3398,8 @@ public sealed partial class QueueDispatcher(
         bool reportProgress = true,
         Func<double, double>? progressMap = null,
         long? maxCandidateBytes = null,
-        long? minCandidateBytes = null)
+        long? minCandidateBytes = null,
+        string? ffmpegOverride = null)
     {
         // Every attempt must recreate the directory: rejecting a candidate prunes its empty
         // parent. Reserve it before creation so another job's cleanup cannot remove it while
@@ -3392,7 +3408,7 @@ public sealed partial class QueueDispatcher(
         using var process = new Process();
         process.StartInfo = new ProcessStartInfo
         {
-            FileName = transcodeOptions.Ffmpeg,
+            FileName = string.IsNullOrWhiteSpace(ffmpegOverride) ? transcodeOptions.Ffmpeg : ffmpegOverride,
             RedirectStandardOutput = true,
             RedirectStandardError = true,
             UseShellExecute = false,
@@ -4907,7 +4923,10 @@ public sealed partial class QueueDispatcher(
 }
 
 /// <summary>The ffmpeg binary used for transcoding (see OPTIMISARR_FFMPEG).</summary>
-public sealed record TranscodeOptions(string Ffmpeg);
+public sealed record TranscodeOptions(string Ffmpeg, string? ImageFfmpeg = null)
+{
+    public string EffectiveImageFfmpeg => string.IsNullOrWhiteSpace(ImageFfmpeg) ? Ffmpeg : ImageFfmpeg;
+}
 
 public sealed record QueueDispatchStatus(
     bool CanStart,

@@ -13,7 +13,8 @@ public sealed class ImageComparisonReferenceService(string? ffmpegCommand = null
     public async Task<ImageComparisonReferenceResult> CreateAsync(
         string inputPath,
         string outputPath,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        int? tileGridGroupIndex = null)
     {
         if (!File.Exists(inputPath))
         {
@@ -34,7 +35,7 @@ public sealed class ImageComparisonReferenceService(string? ffmpegCommand = null
                     CreateNoWindow = true
                 }
             };
-            foreach (var argument in BuildArguments(inputPath, outputPath))
+            foreach (var argument in BuildArguments(inputPath, outputPath, tileGridGroupIndex))
             {
                 process.StartInfo.ArgumentList.Add(argument);
             }
@@ -70,8 +71,11 @@ public sealed class ImageComparisonReferenceService(string? ffmpegCommand = null
         }
     }
 
-    public static IReadOnlyList<string> BuildArguments(string inputPath, string outputPath) =>
-        ["-nostdin", "-hide_banner", "-y", "-i", inputPath, "-map", "0:v:0", "-frames:v", "1", "-c:v", "png", outputPath];
+    public static IReadOnlyList<string> BuildArguments(
+        string inputPath, string outputPath, int? tileGridGroupIndex = null) =>
+        tileGridGroupIndex is { } groupIndex
+            ? ["-nostdin", "-hide_banner", "-y", "-i", inputPath, "-filter_complex", $"[0:g:{groupIndex}]null[outv]", "-map", "[outv]", "-frames:v", "1", "-c:v", "png", outputPath]
+            : ["-nostdin", "-hide_banner", "-y", "-i", inputPath, "-map", "0:v:0", "-frames:v", "1", "-c:v", "png", outputPath];
 
     private static void KillQuietly(Process process)
     {

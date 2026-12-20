@@ -30,15 +30,26 @@ public static class MediaThumbnail
     /// <paramref name="height"/> pixels tall with an even, aspect-preserving width. One frame, so an
     /// animated source yields its first frame rather than a stream.
     /// </summary>
-    public static IReadOnlyList<string> ImageThumbnailArguments(string sourcePath, int height) =>
-    [
-        "-hide_banner", "-loglevel", "error",
-        "-i", sourcePath,
-        "-frames:v", "1",
-        "-vf", $"scale=-2:{height}",
-        "-q:v", "5",
-        "-f", "image2pipe", "-vcodec", "mjpeg", "pipe:1"
-    ];
+    public static IReadOnlyList<string> ImageThumbnailArguments(
+        string sourcePath, int height, int? tileGridGroupIndex = null) =>
+        tileGridGroupIndex is { } groupIndex
+            ? [
+                "-hide_banner", "-loglevel", "error",
+                "-i", sourcePath,
+                "-filter_complex", $"[0:g:{groupIndex}]scale=-2:{height}[outv]",
+                "-map", "[outv]",
+                "-frames:v", "1",
+                "-q:v", "5",
+                "-f", "image2pipe", "-vcodec", "mjpeg", "pipe:1"
+            ]
+            : [
+                "-hide_banner", "-loglevel", "error",
+                "-i", sourcePath,
+                "-frames:v", "1",
+                "-vf", $"scale=-2:{height}",
+                "-q:v", "5",
+                "-f", "image2pipe", "-vcodec", "mjpeg", "pipe:1"
+            ];
 
     /// <summary>
     /// Scales an image supplied on stdin to at most <paramref name="maxHeight"/> pixels tall while

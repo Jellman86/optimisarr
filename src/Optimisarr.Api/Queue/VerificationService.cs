@@ -322,7 +322,8 @@ public sealed class VerificationService(
                     new ImageQualityMeasurementContext(
                         originalProbe.Width ?? 0,
                         originalProbe.Height ?? 0,
-                        Optimisarr.Core.Rules.ImageSafety.MayContainAlpha(originalProbe.PixelFormat)),
+                        Optimisarr.Core.Rules.ImageSafety.MayContainAlpha(originalProbe.PixelFormat),
+                        originalProbe.TileGridStreamGroupIndex),
                     cancellationToken)
                 : null;
 

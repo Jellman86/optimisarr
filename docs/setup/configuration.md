@@ -152,7 +152,8 @@ at startup and beside the setting. Removing the variable restores the last saved
 | `OPTIMISARR_EXPERIMENTAL_REMOTE_WORKERS` | `true` | Set `false` to disable remote workers for this deployment (locks the web switch). |
 | `OPTIMISARR_FFMPEG` | bundled | Override the production FFmpeg executable path. |
 | `OPTIMISARR_FFPROBE` | paired | Override the ffprobe executable path. |
-| `OPTIMISARR_FFMPEG_VMAF` | bundled | Override the FFmpeg executable used for `libvmaf`, loudness, and image SSIM. |
+| `OPTIMISARR_FFMPEG_VMAF` | bundled | Override the FFmpeg executable used for `libvmaf`, loudness, image SSIM, and still-image encoding. |
+| `OPTIMISARR_FFPROBE_VMAF` | bundled | Override the ffprobe executable paired with `OPTIMISARR_FFMPEG_VMAF` for HEIF Tile Grid orientation probing. |
 | `OPTIMISARR_FFMPEG_VMAF_CUDA` | unset | Optional CUDA-capable VMAF FFmpeg path. |
 | `OPTIMISARR_EXIFTOOL` | `exiftool` | Override the ExifTool executable path for image metadata checks. |
 | `OPTIMISARR_AUDIO_QUALITY` | bundled | Override the native audio perceptual metric executable path. |
