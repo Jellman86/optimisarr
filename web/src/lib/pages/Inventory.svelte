@@ -1,6 +1,6 @@
 <script lang="ts">
-  import { onDestroy, tick } from 'svelte'
-  import { api, type InventoryCounts, type InventoryFilter, type InventoryRow, type InventorySort, type Library, type MediaFile, type MediaProbeBatch } from '../api'
+  import { onDestroy, untrack } from 'svelte'
+  import { api, ApiError, type InventoryCounts, type InventoryFilter, type InventoryRow, type InventorySort, type Library, type MediaFile, type MediaProbeBatch } from '../api'
   import { formatSize } from '../format'
   import { i18n, plural, t } from '../i18n/i18n.svelte'
   import Banner from '../components/Banner.svelte'
@@ -10,13 +10,15 @@
   import DataTable, { type SortState } from '../components/DataTable.svelte'
   import FilterBar, { type FilterItem } from '../components/FilterBar.svelte'
   import Icon from '../components/Icon.svelte'
-  import InventoryDetail from '../components/InventoryDetail.svelte'
+  import FileDetails from '../components/FileDetails.svelte'
   import OkMark from '../components/OkMark.svelte'
   import PreviewCompare from '../components/PreviewCompare.svelte'
   import SelectionCheckbox from '../components/SelectionCheckbox.svelte'
   import SelectionToolbar from '../components/SelectionToolbar.svelte'
   import Thumbnail from '../components/Thumbnail.svelte'
+  import { followDetailPage } from '../detail-page.svelte'
   import { createSelection } from '../selection.svelte'
+  import { router } from '../stores/ui.svelte'
 
   let libraries = $state<Library[]>([])
   let rows = $state<InventoryRow[]>([])
@@ -35,10 +37,21 @@
   let sort = $state<InventorySort | null>(null)
   let page = $state(1)
   const pageSize = 50
-  let selected = $state<InventoryRow | null>(null)
-  let retriedFileId = $state<number | null>(null)
+  // A file's details are its own page. They share this component with the list, so the list keeps
+  // its filters, its page and its selection while a file is open.
+  const selectedId = $derived(Number(router.path.match(/^\/inventory\/(\d+)$/)?.[1]) || null)
+  let opened = $state<InventoryRow | null>(null)
+  const selected = $derived(opened?.file.id === selectedId ? opened : null)
+  let openedLoading = $state(false)
+  let openedError = $state<string | null>(null)
+  let openedRequest = 0
+  let detailHeading: HTMLHeadingElement | undefined = $state()
+  const detailPage = followDetailPage({
+    openId: () => selectedId,
+    heading: () => detailHeading,
+    opener: id => document.getElementById(`inventory-file-${id}`),
+  })
   let previewing = $state<MediaFile | null>(null)
-  let previewSource = $state<InventoryRow | null>(null)
   let error = $state<string | null>(null)
   let libraryError = $state<string | null>(null)
   let probeError = $state<string | null>(null)
@@ -63,6 +76,18 @@
   let bulkOutcomeTitle = $derived(bulkOutcomeKind === 'exclude' ? i18n.m.shared.batch_exclude : i18n.m.inventory.batch_reprobe_result)
 
   $effect(() => { void loadLibraries() })
+  $effect(() => {
+    const id = selectedId
+    untrack(() => {
+      openedRequest++
+      opened = rows.find(row => row.file.id === id) ?? null
+      openedError = null
+      openedLoading = false
+      probeError = null
+      probeMessage = null
+      if (id !== null && !opened) void loadOpened(id)
+    })
+  })
   $effect(() => { void loadInventory(selectedLibrary, show, page, search, interlaced, sort) })
   onDestroy(() => { disposed = true; requestId++; clearTimeout(searchTimer) })
 
@@ -71,6 +96,24 @@
   async function loadLibraries() {
     try { libraries = await api.libraries() }
     catch (err) { if (!disposed) libraryError = err instanceof Error ? err.message : i18n.m.inventory.error_load_libraries }
+  }
+
+  // A file opened from a link may be on another page of the list, or hidden by its filters, so it is
+  // read by itself.
+  async function loadOpened(id: number) {
+    const request = ++openedRequest
+    openedLoading = opened === null
+    openedError = null
+    try {
+      const row = await api.inventoryFile(id)
+      if (request === openedRequest && !disposed) opened = row
+    } catch (err) {
+      if (request !== openedRequest || disposed) return
+      if (err instanceof ApiError && err.status === 404) opened = null
+      else openedError = err instanceof Error ? err.message : i18n.m.inventory.error_load
+    } finally {
+      if (request === openedRequest && !disposed) openedLoading = false
+    }
   }
 
   async function loadInventory(library: number | 'all', filter: InventoryFilter, pageNumber: number, query: string, interlacedOnly: boolean, order: InventorySort | null) {
@@ -86,8 +129,11 @@
       rows = result.items
       total = result.total
       counts = result.counts
-      // A file just tried again can leave the Skipped filter; its details stay open to say it was queued.
-      if (selected) selected = result.items.find(row => row.file.id === selected?.file.id) ?? (selected.file.id === retriedFileId ? selected : null)
+      if (selectedId !== null && opened) {
+        const row = result.items.find(item => item.file.id === selectedId)
+        if (row) opened = row
+        else void loadOpened(selectedId)
+      }
     } catch (err) {
       if (request === requestId && !disposed) error = err instanceof Error ? err.message : i18n.m.inventory.error_load
     } finally {
@@ -102,7 +148,7 @@
     probeMessage = null
     try {
       const updated = await api.probe(file.id)
-      if (selected?.file.id === file.id) selected = { ...selected, file: updated }
+      if (opened?.file.id === file.id) opened = { ...opened, file: updated }
       if (disposed) return
       await reload()
       if (!disposed) {
@@ -237,15 +283,14 @@
     const value = (event.currentTarget as HTMLSelectElement).value
     selectedLibrary = value === 'all' ? 'all' : Number(value)
     page = 1
-    selected = null
     // Another library shows different files, so the picks made under the old one are dropped.
     selection.clear()
   }
-  function selectFilter(value: InventoryFilter) { show = value; page = 1; selected = null; selection.clear() }
+  function selectFilter(value: InventoryFilter) { show = value; page = 1; selection.clear() }
 
   // A new search or order shows a different set of rows, so it starts from the first page and
   // drops the picks made among the old rows.
-  function startOver() { page = 1; selected = null; selection.clear() }
+  function startOver() { page = 1; selection.clear() }
   function toggleInterlaced() { interlaced = !interlaced; startOver() }
   function applySearch(value: string) {
     clearTimeout(searchTimer)
@@ -289,26 +334,7 @@
     sort = next ? (`${column}_${next}` as InventorySort) : null
     startOver()
   }
-  function selectRow(row: InventoryRow) { selected = row; retriedFileId = null; probeError = null; probeMessage = null }
-  async function closeDetails() {
-    const id = selected?.file.id
-    selected = null
-    retriedFileId = null
-    await tick()
-    if (id !== undefined) document.getElementById(`inventory-file-${id}`)?.focus()
-  }
-  function startPreview() {
-    if (!selected) return
-    previewSource = selected
-    previewing = selected.file
-    selected = null
-  }
-  function closePreview() {
-    previewing = null
-    if (!selected && previewSource) selected = rows.find(row => row.file.id === previewSource?.file.id) ?? null
-    previewSource = null
-  }
-  function goToPage(next: number) { page = Math.max(1, Math.min(next, pageCount)); selected = null; selection.clear() }
+  function goToPage(next: number) { page = Math.max(1, Math.min(next, pageCount)); selection.clear() }
   let pageCount = $derived(Math.max(1, Math.ceil(total / pageSize)))
   let pageStart = $derived((Math.min(page, pageCount) - 1) * pageSize)
   let filters: FilterItem<InventoryFilter>[] = $derived([
@@ -319,6 +345,12 @@
   ])
 </script>
 
+{#if selectedId !== null}
+  {#key selectedId}
+    <FileDetails row={selected} loading={openedLoading} libraryName={selected ? libraryName(selected.file) : ''} probing={probingId === selectedId} message={probeMessage} error={probeError ?? openedError} bind:headingEl={detailHeading}
+      onprobe={() => { if (selected) void probe(selected.file) }} onpreview={() => (previewing = selected?.file ?? null)} onretried={() => void reload()} />
+  {/key}
+{:else}
 <!-- A container, so the table drops its Format column by the room it has rather than by the
      window: beside an open sidebar a tablet leaves it phone-width. -->
 <div class="@container inventory-layout">
@@ -329,8 +361,8 @@
   </PageHeader>
   {#if libraryError}<Banner kind="error" class="mb-4">{libraryError}</Banner>{/if}
   {#if error}<Banner kind="error" class="mb-4">{error}<button class="btn ml-3" onclick={reload}>{i18n.m.setup.retry}</button></Banner>{/if}
-  {#if probeError && !selected}<Banner kind="error" class="mb-4">{probeError}</Banner>{/if}
-  {#if probeMessage && !selected}<p class="callout tone-ok mb-4" role="status">{probeMessage}</p>{/if}
+  {#if probeError}<Banner kind="error" class="mb-4">{probeError}</Banner>{/if}
+  {#if probeMessage}<p class="callout tone-ok mb-4" role="status">{probeMessage}</p>{/if}
   <div class="inventory-toolbar">
     <div class="flex min-w-0 flex-wrap items-center gap-1">
       <FilterBar label={i18n.m.inventory.filter_label} items={filters} value={show} onselect={selectFilter} />
@@ -380,12 +412,12 @@
       </tr>
     {/snippet}
     {#each rows as row (row.file.id)}{@const file = row.file}
-      <tr class:selected-row={selected?.file.id === file.id}>
+      <tr>
         <td class="selection-column"><SelectionCheckbox checked={selection.isSelected(file.id)} label={t(i18n.m.selection.select_row, { name: fileName(file.relativePath) })} onchange={(extend) => toggleRowSelection(file.id, extend)} /></td>
-        <td class="data-table-primary"><button id={`inventory-file-${file.id}`} data-row-primary class="group flex w-full min-w-0 items-center gap-2.5 rounded-md text-left focus-ring max-sm:min-h-(--control-lg) sm:gap-3.5" onclick={() => selectRow(row)}>
+        <td class="data-table-primary"><a id={`inventory-file-${file.id}`} href={`#/inventory/${file.id}`} data-row-primary class="group flex w-full min-w-0 items-center gap-2.5 rounded-md text-left focus-ring max-sm:min-h-(--control-lg) sm:gap-3.5" onclick={() => detailPage.remember(file.id)}>
           <Thumbnail mediaFileId={file.id} size="xs" />
           <span class="min-w-0"><span class="line-clamp-2 text-label font-medium text-ink group-hover:text-accent sm:line-clamp-1">{fileName(file.relativePath)}</span><span class="mt-1 block text-micro text-ink-3">{libraryName(file)}{#if file.mediaKind && file.mediaKind !== 'Unknown'}{` · ${file.mediaKind}`}{/if}</span></span>
-        </button></td>
+        </a></td>
         <td class="whitespace-nowrap tabular-nums max-sm:text-caption">{formatSize(file.sizeBytes)}</td>
         <td class="hidden sm:@min-[36rem]:table-cell"><span>{file.mediaKind === 'Audio' ? file.audioCodecs ?? '—' : file.videoCodec ?? '—'}</span><span class="mt-1 block text-micro text-ink-3">{file.width && file.height ? `${file.width} × ${file.height}` : file.container ?? '—'}</span></td>
         <td><span class="inventory-verdict" class:verdict-eligible={row.eligible === true} class:verdict-unprobed={row.eligible === null}>{#if row.eligible === true}<OkMark class="h-3 w-3 text-accent" />{/if}<span class="min-w-0">{row.eligible === null ? i18n.m.inventory.badge_unprobed : row.eligible ? i18n.m.inventory.badge_eligible : i18n.m.inventory.badge_skipped}</span></span>{#if row.eligible === false && row.reason}<span class="mt-1 line-clamp-2 text-micro text-ink-4 sm:line-clamp-1" title={row.reason}>{row.reason}</span>{/if}</td>
@@ -407,20 +439,16 @@
     {/snippet}
   </DataTable>
 </div>
+{/if}
 
 {#snippet pagination()}
   <span>{t(i18n.m.inventory.range, { start: (pageStart + 1).toLocaleString(), end: Math.min(pageStart + pageSize, total).toLocaleString(), total: total.toLocaleString() })}</span>
   <div class="data-table-pages"><button class="btn btn-ghost btn-icon" onclick={() => goToPage(page - 1)} disabled={page <= 1 || loading} aria-label={i18n.m.inventory.prev_page}><Icon name="arrow-left" /></button><span>{t(i18n.m.inventory.page_of, { page: Math.min(page, pageCount), count: pageCount })}</span><button class="btn btn-ghost btn-icon" onclick={() => goToPage(page + 1)} disabled={page >= pageCount || loading} aria-label={i18n.m.inventory.next_page}><Icon name="arrow-right" /></button></div>
 {/snippet}
 
-{#if selected}
-  {#key selected.file.id}
-    <InventoryDetail row={selected} libraryName={libraryName(selected.file)} probing={probingId === selected.file.id} error={probeError} onclose={closeDetails} onprobe={() => { if (selected) void probe(selected.file) }} onpreview={startPreview} onretried={() => { retriedFileId = selected?.file.id ?? null; void reload() }} />
-  {/key}
-{/if}
 {#if previewing}
   {#key previewing.id}
-    <PreviewCompare mediaFileId={previewing.id} mediaKind={previewing.mediaKind ?? 'Video'} relativePath={previewing.relativePath} onClose={closePreview} />
+    <PreviewCompare mediaFileId={previewing.id} mediaKind={previewing.mediaKind ?? 'Video'} relativePath={previewing.relativePath} onClose={() => (previewing = null)} />
   {/key}
 {/if}
 

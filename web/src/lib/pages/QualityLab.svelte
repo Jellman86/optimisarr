@@ -16,6 +16,7 @@
   import { activity } from '../stores/activity.svelte'
   import { router } from '../stores/ui.svelte'
   import Banner from '../components/Banner.svelte'
+  import Breadcrumbs from '../components/Breadcrumbs.svelte'
   import PageHeader from '../components/PageHeader.svelte'
   import Icon from '../components/Icon.svelte'
   import OkMark from '../components/OkMark.svelte'
@@ -657,15 +658,15 @@
        so the page it lands on says the same. A separate eyebrow would only repeat it. -->
   <PageHeader
     title={i18n.m.calibration.eyebrow}
-    subtitle={`${library?.name ? `${library.name} · ` : ''}${i18n.m.calibration.lab_intro}`}
+    subtitle={i18n.m.calibration.lab_intro}
     actionsAlign="end"
     actions={session?.status === 'Comparing' ? sortedProgress : undefined}
   >
     {#snippet eyebrow()}
-      <button class="btn btn-ghost -ml-3" onclick={() => router.go(`/libraries/${libraryId}/configure`)}>
-        <Icon name="arrow-left" class="h-4 w-4" />
-        {i18n.m.calibration.back_to_library}
-      </button>
+      <Breadcrumbs current={i18n.m.calibration.eyebrow} trail={[
+        { label: i18n.m.nav.libraries, href: '#/libraries' },
+        { label: library?.name ?? i18n.m.inventory.library_label, href: `#/libraries/${libraryId}/configure` },
+      ]} />
     {/snippet}
   </PageHeader>
   {#snippet sortedProgress()}

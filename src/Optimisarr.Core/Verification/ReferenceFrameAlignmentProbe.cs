@@ -1,3 +1,4 @@
+using Optimisarr.Core.Tools;
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Globalization;
@@ -96,6 +97,7 @@ public sealed class ReferenceFrameAlignmentProbe
                 CreateNoWindow = true
             };
 
+            using var trace = ToolTrace.Start(process.StartInfo);
             process.Start();
             var stdoutTask = process.StandardOutput.ReadToEndAsync(cancellationToken);
             var stderrTask = process.StandardError.ReadToEndAsync(cancellationToken);
@@ -110,7 +112,7 @@ public sealed class ReferenceFrameAlignmentProbe
             }
 
             var stdout = await stdoutTask;
-            await stderrTask;
+            trace.Completed(process.ExitCode, await stderrTask);
             return process.ExitCode == 0 ? stdout : null;
         }
         catch (Exception exception) when (

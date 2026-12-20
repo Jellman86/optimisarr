@@ -126,7 +126,7 @@ test('the status bar names the state, and the job list says what is being worked
   await expect(page.locator('.status-strip-label')).toHaveText('Encoding')
   await expect(main.getByText('Harborlight S02E07', { exact: true })).toBeVisible()
   await expect(main.getByText('hevc_qsv')).toBeVisible()
-  await expect(main.getByText('68%')).toBeVisible()
+  await expect(main.getByText('68%', { exact: true })).toBeVisible()
   // The enum name is read out in words rather than printed as PascalCase.
   await expect(main.getByText('Adaptive VMAF')).toBeVisible()
 })
@@ -341,7 +341,7 @@ test('the fleet lists this server alone when remote workers are switched off', a
   await expect(page.getByRole('region', { name: 'Fleet' }).locator('.load-meter')).toHaveCount(0)
 })
 
-test('a paired worker appears beside this server, and its last objection is shown', async ({ page }) => {
+test('a paired worker appears beside this server, with what it is doing, and its last problem behind the Issues button', async ({ page }) => {
   await mockDashboard(page, {
     workersAvailable: true,
     workers: [
@@ -367,7 +367,7 @@ test('a paired worker appears beside this server, and its last objection is show
         online: true,
         drainRequestedAt: null,
         heldLeases: 1,
-        activeJobs: [],
+        activeJobs: [{ jobId: 4, relativePath: 'Film (2009)/Film (2009).mkv', stage: 'Encoding', progress: 0.424 }],
         lastProblem: 'worker does not advertise libopus',
         lastProblemAt: '2026-09-15T10:00:00Z',
       },
@@ -377,20 +377,27 @@ test('a paired worker appears beside this server, and its last objection is show
   await page.goto('/#/')
 
   await expect(page.getByText("Scott's MacBook Air")).toBeVisible()
-  const problem = page.locator('details').filter({ hasText: 'Last problem' })
-  await expect(problem.locator('summary')).toContainText('worker does not advertise libopus')
-  await problem.locator('summary').click()
-  await expect(problem.locator('p')).toHaveText('worker does not advertise libopus')
-  await expect(problem.locator('p')).toBeVisible()
-  // One held lease is "1 job", not "1 jobs".
-  await expect(page.getByText('1 job · 0.1.4')).toBeVisible()
-  // A machine that reports no accelerator is drawn as reporting nothing, never as idle.
-  await expect(page.getByText('GPU not reported').first()).toBeVisible()
-  // This server counts itself in the tally above the list.
-  await expect(page.getByText('2 of 2 reporting')).toBeVisible()
+  const fleet = page.getByRole('region', { name: 'Fleet' })
+  // The row says what the machine is doing; what went wrong waits behind one button.
+  await expect(fleet).not.toContainText('worker does not advertise libopus')
   const load = page.getByRole('listitem').filter({ hasText: "Scott's MacBook Air" })
+  await expect(load.getByRole('img', { name: 'macOS' })).toBeVisible()
+  await expect(load.locator('[data-fleet-doing]')).toHaveText('Now encoding 42% · Film (2009)')
+  // This server counts itself in the tally above the list.
+  await expect(fleet.getByText('2 of 2 online')).toBeVisible()
+  // A machine that reports no accelerator is drawn as reporting nothing, never as idle.
   await expect(load.locator('.load-meter > span')).toHaveCount(1)
   await expect(load.locator('.load-meter > span')).toHaveAttribute('style', /41%/)
+
+  await fleet.getByRole('button', { name: '1 issue' }).click()
+  const issues = page.getByRole('dialog', { name: 'Fleet issues' })
+  await expect(issues.getByRole('listitem')).toHaveCount(1)
+  await expect(issues).toContainText("Scott's MacBook Air")
+  await expect(issues).toContainText('worker does not advertise libopus')
+  await expect(issues.getByRole('link', { name: 'Open worker settings' })).toHaveAttribute('href', '#/settings/workers')
+  await page.keyboard.press('Escape')
+  await expect(issues).toHaveCount(0)
+  await expect(fleet.getByRole('button', { name: '1 issue' })).toBeFocused()
 })
 
 test('resetting the lifetime total asks first, and the bindable confirm reaches the rail', async ({ page }) => {
@@ -1242,13 +1249,16 @@ test('the fleet names its columns and shows this server’s free work space', as
   const fleet = page.locator('.area-fleet')
   const columns = fleet.locator('[data-fleet-columns]')
   await expect(columns).toBeVisible()
-  await expect(columns).toHaveText(/Machine\s*Load\s*Free space/)
+  await expect(columns).toHaveText(/Machine\s*CPU\s*GPU\s*Free space/)
   // QUEUE_CLEAR reports 3,171,405,266,944 bytes free on the work disk.
   const local = fleet.getByRole('listitem').first()
   await expect(local).toContainText('This server')
   await expect(local.getByText('2.9 TB', { exact: true })).toBeVisible()
 
-  await fleet.getByRole('button', { name: 'Pair one →' }).click()
+  await expect(local.locator('[data-fleet-doing]')).toHaveText('Idle')
+  // Nothing has gone wrong, so there is no Issues button to press.
+  await expect(fleet.locator('[data-fleet-issues]')).toHaveCount(0)
+  await fleet.getByRole('link', { name: 'Pair one →' }).click()
   await expect(page).toHaveURL(/#\/settings\/workers$/)
 })
 
@@ -1451,7 +1461,7 @@ test.describe('phone dashboard interactions', () => {
     })
     await page.goto('/#/')
     const fleet = page.getByRole('region', { name: 'Fleet' })
-    await expect(fleet.getByText('2 of 3 reporting')).toBeVisible()
+    await expect(fleet.getByText('2 of 3 online')).toBeVisible()
     await expect(fleet.locator('.fleet-online')).toHaveCount(2)
     const offline = fleet.getByRole('listitem').filter({ hasText: 'Office' })
     await expect(offline).toContainText('Offline')

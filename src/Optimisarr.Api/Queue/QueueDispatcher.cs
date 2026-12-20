@@ -4,10 +4,10 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using Microsoft.AspNetCore.SignalR;
 using Microsoft.EntityFrameworkCore;
+using Optimisarr.Api.Logging;
 using Optimisarr.Api.Library;
 using Optimisarr.Api.Deduplication;
 using Optimisarr.Api.Diagnostics;
-using Optimisarr.Core.Diagnostics;
 using Optimisarr.Api.Realtime;
 using Optimisarr.Api.Replacement;
 using Optimisarr.Api.Workers;
@@ -47,11 +47,11 @@ public sealed partial class QueueDispatcher(
     ActiveEncodeRegistry encodes,
     FileOperationClaims claims,
     PerceptualResourceAdmission perceptualResources,
+    JobLogStore jobLogs,
     ILogger<QueueDispatcher> logger) : BackgroundService
 {
     private readonly LocalCapacityBackoff _nativeCapacityHolds = new(TimeProvider.System);
     internal bool IsLocallyHeldForCapacity(int jobId, int attempt) => _nativeCapacityHolds.IsHeld(jobId, attempt);
-    private readonly DiagnosticSchedulingCapture _diagnosticScheduling = new();
     private static readonly TimeSpan PollInterval = TimeSpan.FromSeconds(3);
     private const int MaxAttempts = 3;
 
@@ -439,8 +439,6 @@ public sealed partial class QueueDispatcher(
         var policy = EvaluateDispatchPolicy(settings, activity, hasActivityBypass);
         if (!policy.CanStart)
         {
-            await CaptureSchedulingAsync(DiagnosticSchedulingSnapshot.Create(false, pauseManager.IsPaused,
-                activity.Active && !hasActivityBypass, queued.Count, null, null, null, remoteWorkersOn, aWorkerCouldTakeWork), stoppingToken);
             logger.LogDebug("Queue dispatch paused: {Reason}", policy.BlockedReason);
             return;
         }
@@ -501,9 +499,6 @@ public sealed partial class QueueDispatcher(
         var toStart = JobScheduler.SelectJobsByWorkload(runnable, running, limits,
             mediaServicesActive: activity.Active, lastStartedLibraryId: _lastStartedLibraryId,
             lastStartedVideoClass: _lastStartedVideoClass);
-
-        await CaptureSchedulingAsync(DiagnosticSchedulingSnapshot.Create(true, false, false, queued.Count,
-            withinWindow.Count, runnable.Count, toStart.Count, remoteWorkersOn, aWorkerCouldTakeWork), stoppingToken);
 
         // Say why nothing started, when something plainly could have.
         //
@@ -589,7 +584,7 @@ public sealed partial class QueueDispatcher(
         {
             await using var scope = scopeFactory.CreateAsyncScope();
             var db = scope.ServiceProvider.GetRequiredService<OptimisarrDbContext>();
-            await using var write = await db.BeginDiagnosticWriteAsync(cancellationToken);
+            await using var write = await db.BeginWriteAsync(cancellationToken);
             var job = await db.Jobs.FirstOrDefaultAsync(j => j.Id == jobId, cancellationToken);
             if (job is null || job.Status != JobStatus.Queued)
             {
@@ -663,7 +658,7 @@ public sealed partial class QueueDispatcher(
         {
             await using var scope = scopeFactory.CreateAsyncScope();
             var db = scope.ServiceProvider.GetRequiredService<OptimisarrDbContext>();
-            await using var write = await db.BeginDiagnosticWriteAsync(cancellationToken);
+            await using var write = await db.BeginWriteAsync(cancellationToken);
             var job = await db.Jobs.FirstOrDefaultAsync(j => j.Id == jobId, cancellationToken);
             if (job is null || job.Status != JobStatus.AwaitingVerification)
             {
@@ -698,6 +693,7 @@ public sealed partial class QueueDispatcher(
     /// </summary>
     internal async Task VerifyDeliveredAsync(int jobId, int executionAttempt, CancellationToken cancellationToken)
     {
+        using var jobLog = jobLogs.EnterJob(jobId);
         try
         {
             string? candidatePath;
@@ -1039,6 +1035,7 @@ public sealed partial class QueueDispatcher(
 
     internal async Task RunJobAsync(int jobId, int executionAttempt, CancellationToken cancellationToken)
     {
+        using var jobLog = jobLogs.EnterJob(jobId);
         var nativeReservations = new List<IDisposable>();
         try
         {
@@ -1230,7 +1227,7 @@ public sealed partial class QueueDispatcher(
                     "Job {JobId}: hardware decode or tone mapping failed; retrying with the software path. ffmpeg: {Error}",
                     jobId, run.Error);
                 if (!await RetryAfterCleanupAsync(jobId, executionAttempt, spec.OutputPath, _ => { }, cancellationToken,
-                    rejectedProcessLog: run.Log, rejectedError: FfmpegErrorInterpreter.Explain(run.Error) ?? run.Error)) return;
+                    rejectedError: FfmpegErrorInterpreter.Explain(run.Error) ?? run.Error)) return;
                 arguments = softwareArguments;
                 preparedWork = preparedWork with
                 {
@@ -1649,6 +1646,7 @@ public sealed partial class QueueDispatcher(
         bool forceStrictVerification = false,
         string? vmafModel = null)
     {
+        using var jobLog = jobLogs.EnterJob(jobId);
         JobWork? prepared;
         try
         {
@@ -1864,7 +1862,7 @@ public sealed partial class QueueDispatcher(
     {
         await using var scope = scopeFactory.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<OptimisarrDbContext>();
-        await using (var write = await db.BeginDiagnosticWriteAsync(cancellationToken))
+        await using (var write = await db.BeginWriteAsync(cancellationToken))
         {
             var job = await db.Jobs.FirstOrDefaultAsync(job => job.Id == jobId && job.Status == JobStatus.Queued, cancellationToken);
             if (job is null) return;
@@ -3405,6 +3403,7 @@ public sealed partial class QueueDispatcher(
             process.StartInfo.ArgumentList.Add(argument);
         }
 
+        using var trace = ToolTrace.Start(process.StartInfo);
         process.Start();
 
         // Make this ffmpeg visible to the metrics broadcaster so it can read the process's GPU
@@ -3425,7 +3424,7 @@ public sealed partial class QueueDispatcher(
             progressMap,
             stallMonitor,
             cancellationToken);
-        var stderrTask = ReadStderrAsync(process, cancellationToken);
+        var stderrTask = ReadStderrAsync(process, trace, cancellationToken);
 
         EncodeWaitResult? stopped = null;
         try
@@ -3451,6 +3450,8 @@ public sealed partial class QueueDispatcher(
 
         await progressTask;
         var stderr = await stderrTask;
+        // Stopped on purpose: the reason is recorded as the job's, not as FFmpeg failing.
+        if (stopped is null) trace.Completed(process.ExitCode);
         if (stopped?.BudgetExceededAtBytes is { } observed)
         {
             return new FfmpegRun(-1,
@@ -3668,6 +3669,7 @@ public sealed partial class QueueDispatcher(
     // identical copies of something harmless. The full log keeps every copy.
     private static async Task<FfmpegStderr> ReadStderrAsync(
         Process process,
+        ToolRun trace,
         CancellationToken cancellationToken)
     {
         var tail = new Queue<string>();
@@ -3678,6 +3680,7 @@ public sealed partial class QueueDispatcher(
         while ((line = await process.StandardError.ReadLineAsync(cancellationToken)) is not null)
         {
             log.Append(line);
+            trace.Line(line);
             if (!seen.Add(line))
             {
                 continue;
@@ -3702,13 +3705,13 @@ public sealed partial class QueueDispatcher(
         var error = FfmpegErrorInterpreter.Explain(run.Error)
             ?? run.Error
             ?? $"ffmpeg exited with code {run.ExitCode}";
-        if (await FailStoppedOutputAsync(jobId, executionAttempt, outputPath, error, run.Log, run.SizeGateFailed))
+        if (await FailStoppedOutputAsync(jobId, executionAttempt, outputPath, error, run.SizeGateFailed))
             await NotifyJobFailedAsync(jobId, error);
     }
 
     internal Task<bool> FailStoppedOutputAsync(int jobId, int executionAttempt, string outputPath,
-        string error, string? processLog, bool sizeGateFailed) =>
-        CompleteAsync(jobId, JobStatus.Failed, error: error, processLog: processLog,
+        string error, bool sizeGateFailed) =>
+        CompleteAsync(jobId, JobStatus.Failed, error: error,
             immediateAutoExclusion: sizeGateFailed ? ImmediateAutoExclusionReason.SizeSaving : ImmediateAutoExclusionReason.None,
             executionAttempt: executionAttempt, discardStoppedOutput: true, expectedOutputPath: outputPath);
 
@@ -3761,7 +3764,6 @@ public sealed partial class QueueDispatcher(
         JobStatus status,
         double? progress = null,
         string? error = null,
-        string? processLog = null,
         ImmediateAutoExclusionReason immediateAutoExclusion = ImmediateAutoExclusionReason.None,
         int? executionAttempt = null,
         bool discardStoppedOutput = false,
@@ -3773,7 +3775,7 @@ public sealed partial class QueueDispatcher(
         {
             await using var scope = scopeFactory.CreateAsyncScope();
             var db = scope.ServiceProvider.GetRequiredService<OptimisarrDbContext>();
-            await using var write = await db.BeginDiagnosticWriteAsync();
+            await using var write = await db.BeginWriteAsync();
             var job = await db.Jobs.FirstOrDefaultAsync(j => j.Id == jobId, CancellationToken.None);
             if (job is null || executionAttempt is { } expected && (job.ExecutionAttempt != expected
                     || job.Status is not (JobStatus.Probing or JobStatus.Transcoding or JobStatus.Verifying or JobStatus.Cancelled))
@@ -3794,10 +3796,6 @@ public sealed partial class QueueDispatcher(
             if (error is not null)
             {
                 job.ErrorMessage = error;
-            }
-            if (processLog is not null)
-            {
-                job.ProcessLog = processLog;
             }
             // Classify and store the reason once, the moment it fails, so the diagnostics summary can
             // group in the database and the class is stable even if the message is later edited.
@@ -4245,7 +4243,7 @@ public sealed partial class QueueDispatcher(
         if (!await RetryAfterCleanupAsync(jobId, executionAttempt, outputPath, job =>
             JobAttemptHistory.RequeueWithoutIntelQsv(job, workerName: null, processLog, DateTimeOffset.UtcNow),
             CancellationToken.None,
-            rejectedProcessLog: processLog, rejectedError: FfmpegErrorInterpreter.Explain(error) ?? error)) return;
+            rejectedError: FfmpegErrorInterpreter.Explain(error) ?? error)) return;
         await NotifyAsync();
         Wake();
     }
@@ -4381,7 +4379,7 @@ public sealed partial class QueueDispatcher(
 
     private async Task<bool> RetryAfterCleanupAsync(int jobId, int executionAttempt, string outputPath,
         Action<Job> prepareRetry, CancellationToken token,
-        string? rejectedProcessLog = null, string? rejectedError = null)
+        string? rejectedError = null)
     {
         await _dbLock.WaitAsync(token);
         RuntimeCleanupResult result;
@@ -4389,9 +4387,9 @@ public sealed partial class QueueDispatcher(
         {
             await using var scope = scopeFactory.CreateAsyncScope();
             var db = scope.ServiceProvider.GetRequiredService<OptimisarrDbContext>();
-            await using var write = await db.BeginDiagnosticWriteAsync(token);
+            await using var write = await db.BeginWriteAsync(token);
             result = await RuntimeOutputCleanup.TryRetryAsync(db, claims, jobId, executionAttempt,
-                outputPath, _workRoot, IsWorkDirectoryReserved, prepareRetry, token, rejectedProcessLog, rejectedError,
+                outputPath, _workRoot, IsWorkDirectoryReserved, prepareRetry, token, rejectedError,
                 _running.ContainsKey);
             await write.CommitAsync(token);
         }
@@ -4686,12 +4684,6 @@ public sealed partial class QueueDispatcher(
         await using var scope = scopeFactory.CreateAsyncScope();
         var settings = scope.ServiceProvider.GetRequiredService<SettingsStore>();
         return await settings.GetQueueSettingsAsync(cancellationToken);
-    }
-
-    private async Task CaptureSchedulingAsync(DiagnosticSchedulingSnapshot snapshot, CancellationToken token)
-    {
-        await using var scope = scopeFactory.CreateAsyncScope();
-        await _diagnosticScheduling.RecordAsync(scope.ServiceProvider.GetRequiredService<OptimisarrDbContext>(), snapshot, DateTimeOffset.UtcNow, token);
     }
 
     private DispatchDecision EvaluateDispatchPolicy(

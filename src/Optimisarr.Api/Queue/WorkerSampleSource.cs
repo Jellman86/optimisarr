@@ -59,7 +59,7 @@ internal sealed class WorkerSampleSource(
             await using var scope = scopes.CreateAsyncScope();
             var db = scope.ServiceProvider.GetRequiredService<OptimisarrDbContext>();
             IDisposable held;
-            await using (var write = await db.BeginDiagnosticWriteAsync(token))
+            await using (var write = await db.BeginWriteAsync(token))
             {
                 held = await FileMutationGuard.TryAcquireAsync(db, claims, job.MediaFileId, [source, root], token)
                     ?? throw new InvalidOperationException("Sample preparation is waiting for another file operation.");

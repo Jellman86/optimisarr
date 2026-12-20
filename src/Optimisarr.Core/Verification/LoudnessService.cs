@@ -1,3 +1,4 @@
+using Optimisarr.Core.Tools;
 using System.Diagnostics;
 
 namespace Optimisarr.Core.Verification;
@@ -73,6 +74,7 @@ public sealed class LoudnessService(string? ffmpegCommand = null)
                 CreateNoWindow = true
             };
 
+            using var trace = ToolTrace.Start(process.StartInfo);
             process.Start();
 
             var stdoutTask = process.StandardOutput.ReadToEndAsync(cancellationToken);
@@ -94,6 +96,7 @@ public sealed class LoudnessService(string? ffmpegCommand = null)
             await stdoutTask;
             stderr = await stderrTask;
             exitCode = process.ExitCode;
+            trace.Completed(exitCode, stderr);
         }
         catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException)
         {

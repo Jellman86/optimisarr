@@ -59,7 +59,7 @@ public sealed class PreviewService(
     /// <summary>Queues a fresh preview for a file, replacing any earlier preview of it.</summary>
     public async Task<int?> CreateAsync(int mediaFileId, CancellationToken cancellationToken)
     {
-        await using var write = await db.BeginDiagnosticWriteAsync(cancellationToken);
+        await using var write = await db.BeginWriteAsync(cancellationToken);
         var media = await db.MediaFiles
             .Include(file => file.Library)
             .FirstOrDefaultAsync(file => file.Id == mediaFileId, cancellationToken);
@@ -164,7 +164,7 @@ public sealed class PreviewService(
     /// </summary>
     public async Task<bool> DeleteAsync(int jobId, CancellationToken cancellationToken)
     {
-        await using var write = await db.BeginDiagnosticWriteAsync(cancellationToken);
+        await using var write = await db.BeginWriteAsync(cancellationToken);
         var job = await db.Jobs.FirstOrDefaultAsync(
             j => j.Id == jobId && j.Type == JobType.Preview, cancellationToken);
         if (job is null)

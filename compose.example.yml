@@ -15,7 +15,11 @@ services:
       OPTIMISARR_CONFIG_DIR: "${OPTIMISARR_CONFIG_DIR:-/config}"
       OPTIMISARR_WORK_DIR: "${OPTIMISARR_WORK_DIR:-/data/.optimisarr/work}"
       OPTIMISARR_TRASH_DIR: "${OPTIMISARR_TRASH_DIR:-/data/.optimisarr/trash}"
-      Logging__LogLevel__Default: "${OPTIMISARR_LOG_LEVEL:-Information}"
+      # Optional logging overrides (each locks its setting in Settings -> System -> Logging):
+      # OPTIMISARR_LOG_LEVEL: "Normal"    # Normal or Verbose
+      # OPTIMISARR_LOG_DIR: "/config/logs"
+      # OPTIMISARR_LOG_KEEP_DAYS: "90"    # 1-3650, or 0 to keep until the job is deleted
+      # OPTIMISARR_LOG_MAX_MB: "500"      # 50-102400 (50 MB to 100 GB)
     volumes:
       - ./config:/config
       # Mount one common parent. Libraries, work, and quarantine below /data can then use

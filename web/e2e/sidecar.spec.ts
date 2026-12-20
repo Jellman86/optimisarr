@@ -158,18 +158,6 @@ test('audio work shows a source spectrogram with an honest verification label', 
   await noHorizontalScroll(page)
 })
 
-test('local diagnostics can be exported without a server connection', async ({ page }) => {
-  await serve(page, { ...status, state: 'Disconnected' })
-  await page.route('**/api/sidecar/diagnostics', route => route.fulfill({
-    contentType: 'application/json', headers: { 'content-disposition': 'attachment; filename="optimisarr-sidecar-diagnostics.json"' },
-    body: '{"schemaVersion":1,"entries":[]}',
-  }))
-  await page.goto('/sidecar.html')
-  const download = page.waitForEvent('download')
-  await page.getByRole('link', { name: 'Export local diagnostics', exact: true }).click()
-  expect((await download).suggestedFilename()).toBe('optimisarr-sidecar-diagnostics.json')
-})
-
 test('the sidecar shares the app strip, panel headers, stages and ok marks', async ({ page }) => {
   await page.route('**/api/sidecar/status', route => route.fulfill({ json: { ...status, state: 'Working', jobs: [job],
     recent: [{ jobId: 7, title: 'Delivered clip', delivered: true, finishedAt: new Date().toISOString() },

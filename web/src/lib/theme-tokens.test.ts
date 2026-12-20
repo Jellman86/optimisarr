@@ -292,11 +292,26 @@ test('transitions take their durations from the motion tokens', () => {
   assert.deepEqual(offenders, [], `raw durations found; use var(--motion-fast|base|slow) or motionMs():\n${offenders.join('\n')}`)
 })
 
+test('every word on a working card stays readable over any film still', () => {
+  const css = readFileSync(join(root, 'app.css'), 'utf8')
+  for (const [name, selector] of [['light', /^:root\s*\{/m], ['dark', /^html\.dark\b/m]] as const) {
+    const tokens = colours(css, selector)
+    // The tint is laid over the picture, so the two extremes a picture can be bound the rest.
+    for (const picture of ['#000000', '#ffffff']) {
+      const surface = over(tokens['film-tint'], picture)
+      for (const ink of ['ink', 'ink-2', 'ink-3', 'ink-4', 'accent', 'warn']) {
+        const ratio = contrast(tokens[ink], surface)
+        assert.ok(ratio >= 4.5, `${name}: --${ink} over a ${picture} still is ${ratio.toFixed(2)}:1`)
+      }
+    }
+  }
+})
+
 const budgets = {
   'arbitrary font sizes (text-[…px|rem])': { budget: 0, count: countArbitraryFontSizes },
   'stroked edges (border-line)': { budget: 0, count: countStrokedEdges },
   'per-control height overrides (min-h-11)': { budget: 0, count: countMinH11Overrides },
-  'lines of page-scoped CSS (<style>)': { budget: 564, count: countStyleLines },
+  'lines of page-scoped CSS (<style>)': { budget: 506, count: countStyleLines },
 }
 
 for (const [drift, { budget, count }] of Object.entries(budgets)) {

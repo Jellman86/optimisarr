@@ -4,6 +4,7 @@ using Optimisarr.Core.Queue;
 using Optimisarr.Core.Verification;
 using Microsoft.EntityFrameworkCore;
 using Optimisarr.Api.Library;
+using Optimisarr.Api.Logging;
 using Optimisarr.Core.Library;
 using Optimisarr.Api.Deduplication;
 using Optimisarr.Api.Queue;
@@ -90,6 +91,7 @@ public sealed class ReplacementService
     private readonly NotificationService? _notifications;
     private readonly LifetimeStatsStore _lifetime;
     private readonly ReplacementCoordinator _coordinator;
+    private readonly JobLogStore? _jobLogs;
 
     public ReplacementService(
         OptimisarrDbContext db,
@@ -99,10 +101,11 @@ public sealed class ReplacementService
         LibraryRefreshService refresh,
         NotificationService notifications,
         ReplacementCoordinator coordinator,
+        JobLogStore jobLogs,
         ILogger<ReplacementService> logger)
         : this(db, inventory, settings, TrashPaths.Resolve(environment), logger,
             refresh: refresh, notifications: notifications, workRoot: WorkPaths.Resolve(environment),
-            coordinator: coordinator)
+            coordinator: coordinator, jobLogs: jobLogs)
     {
     }
 
@@ -122,9 +125,11 @@ public sealed class ReplacementService
         NotificationService? notifications = null,
         string? workRoot = null,
         Func<string, string, FileMoveResult>? moveFile = null,
-        ReplacementCoordinator? coordinator = null)
+        ReplacementCoordinator? coordinator = null,
+        JobLogStore? jobLogs = null)
     {
         _db = db;
+        _jobLogs = jobLogs;
         _inventory = inventory;
         _settings = settings;
         _trashRoot = trashRoot;
@@ -191,8 +196,16 @@ public sealed class ReplacementService
     public Task<ReplacementActionResult> ReplaceAutomaticallyAsync(int jobId, CancellationToken cancellationToken) =>
         ReplaceGuardedAsync(jobId, ReplaceRequest.Automatic, cancellationToken);
 
-    public Task<ReplacementActionResult> ReplaceAsync(int jobId, CancellationToken cancellationToken) =>
-        ReplaceGuardedAsync(jobId, ReplaceRequest.Manual, cancellationToken);
+    public async Task<ReplacementActionResult> ReplaceAsync(int jobId, CancellationToken cancellationToken) =>
+        Report(jobId, "not replaced", await ReplaceGuardedAsync(jobId, ReplaceRequest.Manual, cancellationToken));
+
+    /// <summary>Says why something a person asked for did not happen. Automatic replacement reports its own.</summary>
+    private ReplacementActionResult Report(int jobId, string refused, ReplacementActionResult result)
+    {
+        if (result.Kind is not (ReplacementResultKind.Success or ReplacementResultKind.AlreadyCompleted or ReplacementResultKind.NotFound))
+            _logger.LogWarning("Job {JobId}: {Refused}. {Reason}", jobId, refused, result.Message);
+        return result;
+    }
 
     /// <summary>
     /// Replaces the original with a failed job's output whose only fault is a picture-quality score
@@ -201,8 +214,8 @@ public sealed class ReplacementService
     /// <paramref name="executionAttempt"/> is the attempt the person saw, so a job retried in the
     /// meantime is refused rather than accepted on someone else's evidence.
     /// </summary>
-    public Task<ReplacementActionResult> AcceptBelowTargetAsync(int jobId, int executionAttempt, CancellationToken cancellationToken) =>
-        ReplaceGuardedAsync(jobId, ReplaceRequest.BelowTarget(executionAttempt), cancellationToken);
+    public async Task<ReplacementActionResult> AcceptBelowTargetAsync(int jobId, int executionAttempt, CancellationToken cancellationToken) =>
+        Report(jobId, "not replaced", await ReplaceGuardedAsync(jobId, ReplaceRequest.BelowTarget(executionAttempt), cancellationToken));
 
     private sealed record ReplaceRequest(bool IsAutomatic, int? AcceptedAttempt)
     {
@@ -234,6 +247,7 @@ public sealed class ReplacementService
                 $"A replacement or rollback for job {jobId} or its source is already in progress.");
         }
 
+        using var jobLog = _jobLogs?.EnterJob(jobId);
         try
         {
             if (await DedupeJournalStore.IsReservedAsync(_db, fileKeys, cancellationToken))
@@ -284,7 +298,7 @@ public sealed class ReplacementService
         var now = DateTimeOffset.UtcNow;
         // Make manual refusal retryable too. A concurrent cancel or newer attempt must not be
         // overwritten, and historical quality measurements remain alongside the failed gate.
-        await using var write = await _db.BeginDiagnosticWriteAsync(token);
+        await using var write = await _db.BeginWriteAsync(token);
         var written = await _db.Jobs.Where(row => row.Id == job.Id && row.Status == JobStatus.ReadyToReplace
                 && row.ExecutionAttempt == job.ExecutionAttempt)
             .ExecuteUpdateAsync(setters => setters
@@ -301,7 +315,7 @@ public sealed class ReplacementService
         await _db.Entry(job).ReloadAsync(token);
         if (written == 0)
             return ReplacementActionResult.Invalid("The job changed during the replacement check. No replacement was made.");
-        await DiagnosticEventCapture.AppendJobTransitionAsync(_db, job, JobStatus.ReadyToReplace, now, token);
+        _db.RecordJobTransition(job, JobStatus.ReadyToReplace);
         if (countFailure) await QueueDispatcher.ApplyFailureTrackingAsync(_db, job, JobStatus.Failed);
         await _db.SaveChangesAsync(token);
         await write.CommitAsync(token);
@@ -312,7 +326,7 @@ public sealed class ReplacementService
         Job job, string message, CancellationToken token)
     {
         var now = DateTimeOffset.UtcNow;
-        await using var write = await _db.BeginDiagnosticWriteAsync(token);
+        await using var write = await _db.BeginWriteAsync(token);
         // Keep VerificationPassed intact: verification gates passed, and the failure is that the
         // work file vanished rather than a verification gate failing. Every readiness check requires
         // Status == ReadyToReplace && VerificationPassed == true, so Status = Failed stops reuse.
@@ -330,7 +344,7 @@ public sealed class ReplacementService
         await _db.Entry(job).ReloadAsync(token);
         if (written == 0)
             return ReplacementActionResult.Failed(message, permanent: true);
-        await DiagnosticEventCapture.AppendJobTransitionAsync(_db, job, JobStatus.ReadyToReplace, now, token);
+        _db.RecordJobTransition(job, JobStatus.ReadyToReplace);
         await _db.SaveChangesAsync(token);
         await write.CommitAsync(token);
         return ReplacementActionResult.Failed(message, permanent: true, failureAlreadyRecorded: true);
@@ -626,7 +640,7 @@ public sealed class ReplacementService
 
         // Mark the acceptance in the same write as the rollback record, and only if the job is still the
         // failed attempt the person looked at: a retry or another acceptance in between wins.
-        await using var intent = await _db.BeginDiagnosticWriteAsync(cancellationToken);
+        await using var intent = await _db.BeginWriteAsync(cancellationToken);
         if (request.AcceptedAttempt is { } attempt)
         {
             var acceptedAt = DateTimeOffset.UtcNow;
@@ -637,6 +651,7 @@ public sealed class ReplacementService
             if (marked == 0)
                 return ReplacementActionResult.Invalid("The job changed while it was being accepted. No replacement was made.");
             await _db.Entry(job).ReloadAsync(cancellationToken);
+            _logger.LogInformation("Job {JobId}: a person accepted this file although its picture quality is below the library's target", job.Id);
         }
 
         var replacement = new ReplacementEntity
@@ -657,7 +672,7 @@ public sealed class ReplacementService
         await _db.SaveChangesAsync(cancellationToken);
         await intent.CommitAsync(cancellationToken);
 
-        DiagnosticWriteScope finalization;
+        WriteScope finalization;
         var staged = stageOutput ? StagingPathFor(plan.FinalPath, job.Id) : null;
         try
         {
@@ -904,11 +919,12 @@ public sealed class ReplacementService
                 $"A replacement or rollback for job {replacement.JobId} is already in progress.");
         }
 
+        using var jobLog = _jobLogs?.EnterJob(replacement.JobId);
         try
         {
             if (await DedupeJournalStore.IsReservedAsync(_db, fileKeys, cancellationToken))
                 return ReplacementActionResult.Deferred("An unresolved exact-copy action reserves this source or destination. Resolve its journal before rollback.");
-            return await RollbackCoreAsync(replacement, cancellationToken);
+            return Report(replacement.JobId, "not rolled back", await RollbackCoreAsync(replacement, cancellationToken));
         }
         finally
         {
@@ -1528,10 +1544,10 @@ public sealed class ReplacementService
     /// Holding the reservation across the history check and save prevents a new job from being attached
     /// to the duplicate just before it is removed. A row with history keeps its ownership.
     /// </summary>
-    private async Task<DiagnosticWriteScope?> TryBeginInventoryClaimAsync(
+    private async Task<WriteScope?> TryBeginInventoryClaimAsync(
         int mediaFileId, string path, CancellationToken cancellationToken)
     {
-        var write = await _db.BeginDiagnosticWriteAsync(cancellationToken);
+        var write = await _db.BeginWriteAsync(cancellationToken);
         try
         {
             if (!await IsInventoryPathOwnedByAnotherRecordAsync(mediaFileId, path, cancellationToken))
@@ -1553,7 +1569,7 @@ public sealed class ReplacementService
         return null;
     }
 
-    private async Task CommitInventoryClaimAsync(DiagnosticWriteScope write, CancellationToken cancellationToken)
+    private async Task CommitInventoryClaimAsync(WriteScope write, CancellationToken cancellationToken)
     {
         await _db.SaveChangesAsync(acceptAllChangesOnSuccess: false, cancellationToken);
         await write.CommitAsync(cancellationToken);

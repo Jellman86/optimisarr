@@ -857,4 +857,61 @@ public sealed class MigrationTests : IDisposable
         Assert.Null(connection.WebhookLastReceivedAt);
         Assert.Null(connection.WebhookLastOutcome);
     }
+
+    [Fact]
+    public async Task Clear_diagnostic_captures_migration_deletes_saved_rows_and_leaves_tables_compatible_with_previous_release()
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(_dbPath)!);
+        var options = new DbContextOptionsBuilder<OptimisarrDbContext>().UseSqlite($"Data Source={_dbPath};Pooling=False").Options;
+        await using var db = new OptimisarrDbContext(options);
+        var migrator = db.Database.GetService<Microsoft.EntityFrameworkCore.Migrations.IMigrator>();
+        await migrator.MigrateAsync("20261202042125_AddMediaFileMp4TagRefusal");
+
+        var sessionId = Guid.NewGuid();
+        var now = new DateTimeOffset(2026, 12, 18, 12, 0, 0, TimeSpan.Zero);
+        db.DiagnosticCaptureSessions.Add(new DiagnosticCaptureSession
+        {
+            Id = sessionId, StartedAt = now, ExpiresAt = now.AddHours(1),
+            HasFailure = true, EventsStored = 1, BytesStored = 64
+        });
+        db.DiagnosticWorkerReceipts.Add(new DiagnosticWorkerReceipt
+        {
+            SessionId = sessionId, WorkerId = 1, LastUploadAt = now, DroppedEvents = 0
+        });
+        db.DiagnosticEvents.Add(new DiagnosticEvent
+        {
+            SessionId = sessionId, Source = "Server", OccurredAt = now, ReceivedAt = now,
+            JobId = 42, Attempt = 1, ReasonCode = "Failure.Verification", CurrentStatus = "Failed"
+        });
+        await db.SaveChangesAsync();
+
+        await migrator.MigrateAsync();
+        await migrator.MigrateAsync();
+        db.ChangeTracker.Clear();
+
+        Assert.Empty(await db.DiagnosticCaptureSessions.AsNoTracking().ToListAsync());
+        Assert.Empty(await db.DiagnosticWorkerReceipts.AsNoTracking().ToListAsync());
+        Assert.Empty(await db.DiagnosticEvents.AsNoTracking().ToListAsync());
+
+        // Previous release (0.2.30) queries these tables on every worker check-in; verify the schema
+        // stays intact and readable/writable if an operator rolls back one version.
+        var rollbackSession = Guid.NewGuid();
+        db.DiagnosticCaptureSessions.Add(new DiagnosticCaptureSession
+        {
+            Id = rollbackSession, StartedAt = now, ExpiresAt = now.AddHours(1)
+        });
+        db.DiagnosticWorkerReceipts.Add(new DiagnosticWorkerReceipt
+        {
+            SessionId = rollbackSession, WorkerId = 2, LastUploadAt = now
+        });
+        db.DiagnosticEvents.Add(new DiagnosticEvent
+        {
+            SessionId = rollbackSession, Source = "Server", OccurredAt = now, ReceivedAt = now,
+            JobId = 99, Attempt = 1, ReasonCode = "Job.StatusChanged", CurrentStatus = "Queued"
+        });
+        await db.SaveChangesAsync();
+        Assert.Single(await db.DiagnosticCaptureSessions.AsNoTracking().ToListAsync());
+        Assert.Single(await db.DiagnosticWorkerReceipts.AsNoTracking().ToListAsync());
+        Assert.Single(await db.DiagnosticEvents.AsNoTracking().ToListAsync());
+    }
 }

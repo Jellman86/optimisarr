@@ -1,3 +1,4 @@
+using Optimisarr.Core.Tools;
 using System.Diagnostics;
 
 namespace Optimisarr.Core.Verification;
@@ -133,6 +134,7 @@ public sealed class TimestampIntegrityCheck
         try
         {
             using var process = CreateProcess(_ffprobe, FramePairing.CountArguments(path));
+            using var trace = ToolTrace.Start(process.StartInfo);
             process.Start();
             using var readers = new CancellationTokenSource();
             var outputTask = process.StandardOutput.ReadToEndAsync(readers.Token);
@@ -142,6 +144,7 @@ public sealed class TimestampIntegrityCheck
             {
                 await process.WaitForExitAsync(cancellationToken).ConfigureAwait(false);
                 await Task.WhenAll(outputTask, errorTask).WaitAsync(cancellationToken).ConfigureAwait(false);
+                trace.Completed(process.ExitCode);
                 return process.ExitCode == 0 ? FramePairing.ParseCount(await outputTask.ConfigureAwait(false)) : null;
             }
             catch (OperationCanceledException)
@@ -177,6 +180,7 @@ public sealed class TimestampIntegrityCheck
         try
         {
             using var process = CreateProcess(ffmpeg, arguments);
+            using var trace = ToolTrace.Start(process.StartInfo);
             process.Start();
             using var stalled = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             using var readers = new CancellationTokenSource();
@@ -208,6 +212,7 @@ public sealed class TimestampIntegrityCheck
                 count = await progressTask.ConfigureAwait(false);
                 hasStderr = await stderrTask.ConfigureAwait(false);
                 exitCode = process.ExitCode;
+                trace.Completed(exitCode);
             }
             catch (OperationCanceledException)
             {
@@ -357,6 +362,7 @@ public sealed class TimestampIntegrityCheck
             foreach (var argument in Arguments(path, streamSpecifier, generateMissingPts))
                 process.StartInfo.ArgumentList.Add(argument);
 
+            using var trace = ToolTrace.Start(process.StartInfo);
             process.Start();
 
             var stderrTask = process.StandardError.ReadToEndAsync(cancellationToken);
@@ -372,8 +378,8 @@ public sealed class TimestampIntegrityCheck
                 throw;
             }
 
-            await stderrTask;
             exitCode = process.ExitCode;
+            trace.Completed(exitCode, await stderrTask);
         }
         catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException)
         {

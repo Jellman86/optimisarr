@@ -3,6 +3,7 @@ using System.Text.Json;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.SignalR;
 using Microsoft.EntityFrameworkCore;
+using Optimisarr.Api.Logging;
 using Optimisarr.Api.Library;
 using Optimisarr.Api.Queue;
 using Optimisarr.Api.Realtime;
@@ -179,7 +180,7 @@ internal sealed record QualityEvidenceAcceptedDto(
     double? VmafMin,
     int? FrameCount);
 
-internal sealed record LeaseRenewedDto(Guid LeaseId, DateTimeOffset ExpiresUtc);
+internal sealed record LeaseRenewedDto(Guid LeaseId, DateTimeOffset ExpiresUtc, string? LogLevel = null);
 
 /// <summary>
 /// What a worker may say about a job when it renews. Both optional: an older sidecar renews with
@@ -709,6 +710,7 @@ internal static class WorkerLeaseEndpoints
             RenewRequest? request,
             HttpRequest http,
             SettingsStore settings,
+            LoggingSettings logging,
             OptimisarrDbContext db,
             IHubContext<JobsHub> hub,
             CancellationToken cancellationToken) =>
@@ -754,7 +756,7 @@ internal static class WorkerLeaseEndpoints
                         }
                     }
                 },
-                lease => Results.Ok(new LeaseRenewedDto(lease.Id, lease.ExpiresUtc)),
+                lease => Results.Ok(new LeaseRenewedDto(lease.Id, lease.ExpiresUtc, logging.Current.Level.Value.ToString())),
                 renewing => WorkerEndpoints.RecordLoad(
                     renewing, request?.CpuBusyFraction, request?.GpuBusyFraction));
 
@@ -1000,6 +1002,7 @@ internal static class WorkerLeaseEndpoints
             HttpRequest http,
             SettingsStore settings,
             OptimisarrDbContext db,
+            JobLogStore logStore,
             CancellationToken cancellationToken) =>
         {
             if (await WorkerGate.RefusedAsync(settings, cancellationToken) is { } refused)
@@ -1054,7 +1057,7 @@ internal static class WorkerLeaseEndpoints
             if (!string.Equals(lease.Job?.SourceSha256, request.SourceSha256, StringComparison.OrdinalIgnoreCase))
             {
                 WorkerProblems.Record(worker,
-                    $"Its quality evidence for {relativePath} was measured against a different source and was refused.",
+                    $"Its quality evidence for {WorkerProblems.FileOf(relativePath, lease.JobId)} was measured against a different source and was refused.",
                     now);
                 await db.SaveChangesAsync(cancellationToken);
                 return ApiErrors.Conflict("worker.quality.sourceMismatch",
@@ -1081,22 +1084,16 @@ internal static class WorkerLeaseEndpoints
                     pooled.Error ?? "The returned logs produced no usable score.");
             }
 
-            // Keep bounded per-window summaries, not the potentially huge per-frame JSON logs.
-            // These are diagnostic facts only; verification still consumes validated lease evidence.
-            lease.Job!.ProcessLog = JsonSerializer.Serialize(new
-            {
-                kind = "WorkerQuality", worker = worker.Name, leaseId = lease.Id,
-                sourceSha256 = request.SourceSha256, candidateSha256 = request.CandidateSha256,
-                model = contract.Model, sampling = contract.Sampling,
-                windows = windows.Select(window => window.Scores),
-                timestampCommands = contract.Commands,
-                framePairedCommands = contract.FramePairedCommands,
-                pairing = "Selected by worker; legacy reports do not identify the selected mode."
-            }, EvidenceJson);
             lease.QualityScoresJson = JsonSerializer.Serialize(pooled.Scores, EvidenceJson);
             lease.QualitySourceSha256 = request.SourceSha256;
             lease.QualityCandidateSha256 = request.CandidateSha256;
             await db.SaveChangesAsync(cancellationToken);
+
+            logStore.Append(lease.JobId, new(
+                DateTimeOffset.UtcNow, lease.ExecutionAttempt, worker.Name,
+                Optimisarr.Core.Logging.JobLogLevel.Info, Optimisarr.Core.Logging.JobLogKind.Result,
+                "worker.quality",
+                $"{worker.Name} measured VMAF harmonic {pooled.Scores.VmafHarmonicMean:0.0}, min {pooled.Scores.VmafMin:0.0} across {pooled.Scores.FrameCount} frames"));
 
             return Results.Ok(new QualityEvidenceAcceptedDto(
                 lease.Id,
@@ -1127,12 +1124,6 @@ internal static class WorkerLeaseEndpoints
                 {
                     var now = DateTimeOffset.UtcNow;
                     stored.SizeBudgetExceededAtBytes = request.ObservedBytes;
-                    job.ProcessLog = JsonSerializer.Serialize(new
-                    {
-                        kind = "SizeBudgetExceeded", leaseId = stored.Id,
-                        maximumBytes = stored.MaxCandidateBytes, observedBytes = request.ObservedBytes,
-                        arguments = job.FfmpegArguments
-                    }, EvidenceJson);
                     job.Status = JobStatus.Failed;
                     job.ErrorMessage = $"Size saving: candidate grew to {request.ObservedBytes:n0} bytes, exceeding this attempt's byte budget.";
                     job.FailureCategory = FailureCategory.SizeSaving;
@@ -1463,11 +1454,7 @@ internal static class WorkerLeaseEndpoints
             // reason — so the operator is told instead, on the worker's own card.
             if (lease.Worker is { } holder)
             {
-                WorkerProblems.Record(
-                    holder,
-                    $"Its lease on {lease.Job?.MediaFile?.RelativePath ?? $"job {lease.JobId}"} lapsed "
-                    + $"after {WorkerLiveness.OfflineAfter.TotalMinutes:0} minutes of silence; the job went back to the queue.",
-                    now);
+                WorkerProblems.Record(holder, WorkerProblems.WentQuiet(lease.Job?.MediaFile?.RelativePath, lease.JobId), now);
             }
 
             // Only a job still sitting in Leased is ours to hand back. One that moved on — because

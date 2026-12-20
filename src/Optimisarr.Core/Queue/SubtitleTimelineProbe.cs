@@ -1,3 +1,4 @@
+using Optimisarr.Core.Tools;
 using System.Diagnostics;
 
 namespace Optimisarr.Core.Queue;
@@ -20,6 +21,7 @@ public sealed class SubtitleTimelineProbe(string ffprobe)
         foreach (var argument in new[] { "-v", "error", "-select_streams", "s", "-show_entries",
                      "packet=stream_index,pts_time,duration_time", "-of", "csv=p=0", path })
             process.StartInfo.ArgumentList.Add(argument);
+        using var trace = ToolTrace.Start(process.StartInfo);
         process.Start();
         using var stop = cancellationToken.Register(() =>
         {
@@ -40,7 +42,7 @@ public sealed class SubtitleTimelineProbe(string ffprobe)
                 return true;
             }
             await process.WaitForExitAsync(cancellationToken);
-            await errors;
+            trace.Completed(process.ExitCode, await errors);
             if (process.ExitCode != 0)
                 throw new InvalidOperationException("Source subtitle timing could not be probed safely before encoding.");
             return scan.RequiresMatroska;

@@ -666,8 +666,6 @@ public sealed class ReplacementServiceTests : IDisposable
             row.VerifiedOutputSha256 = null;
             await db.SaveChangesAsync();
         }
-        await using (var captureDb = new OptimisarrDbContext(_options))
-            await new Optimisarr.Api.Diagnostics.DiagnosticCaptureStore(captureDb).StartAsync(1, null, false, DateTimeOffset.UtcNow, default);
         var result = await ReplaceAsync(id);
         Assert.Equal(ReplacementResultKind.Failed, result.Kind);
         Assert.True(result.Permanent);
@@ -679,8 +677,6 @@ public sealed class ReplacementServiceTests : IDisposable
             Assert.False(failed.VerificationPassed);
             Assert.Contains("File identity", failed.VerificationReportJson);
             Assert.Contains("Decode health", failed.VerificationReportJson);
-            Assert.Equal("Failure.Verification", (await db.DiagnosticEvents.SingleAsync()).ReasonCode);
-            Assert.True((await db.DiagnosticCaptureSessions.SingleAsync()).HasFailure);
         }
         Assert.Equal("ORIGINAL", File.ReadAllText(original));
         Assert.Equal("VERIFIED", File.ReadAllText(output));

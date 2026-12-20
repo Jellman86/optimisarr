@@ -406,18 +406,11 @@ measurement; NVENC can encode while complete v1 scoring runs on the same worker'
 filter listing does not prove the missing upstream v1 feature extractors. Use the bundled pinned
 v3.2.1 toolchain; upstream score logs can still label that archive `3.2.0`.
 
-## Diagnostic capture and local export
+## Job logs
 
-Enhanced capture is off by default and requires an explicit session in the server’s
-**Settings → System → Diagnostic capture**. Protocol 10 sidecars mirror structured job,
-stage, transfer and tool-identity records during that session. Loss of server contact
-stops recording within 90 seconds; restarting a sidecar never reactivates capture by itself.
-
-Use **Export local diagnostics… (administrator)** in the tray menu to recover retained records while the server is unavailable.
-The local journal is bounded to 2,048 records, 1 MiB and seven days. It excludes pairing
-credentials, arbitrary process output and media payloads. See the
-[diagnostic guide](../../docs/troubleshooting/diagnostics.md#collect-diagnostic-evidence)
-for collection, retention and sharing boundaries.
-
-Local diagnostic export requests administrator access because the service journal shares the
-protected worker data directory. Cancelling that Windows prompt leaves the worker running.
+Protocol 17 sidecars automatically record their own steps, failures, and (at **Verbose** or when a
+command fails) FFmpeg/ffprobe commands and output for each job they hold. Lines are spooled to disk
+under `%ProgramData%\Optimisarr\Sidecar\job-logs` (capped at 10 MB per job), filtered for
+credentials, sent in numbered batches while the job runs, and retried after a lost connection or
+restart for up to 24 hours after the lease ends. Open any job's log from the Optimisarr web app.
+See the [troubleshooting guide](../../docs/troubleshooting/diagnostics.md#job-logs-and-server-logs).

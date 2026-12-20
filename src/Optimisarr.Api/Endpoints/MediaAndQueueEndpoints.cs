@@ -239,6 +239,16 @@ internal static class MediaAndQueueEndpoints
         })
         .WithName("GetInventory");
 
+        // One inventory row, for the file's own page: it can be opened from a link when the list that
+        // holds it is on another page or filtered differently.
+        app.MapGet("/api/inventory/{id:int}", async (int id, InventoryQueries inventory, CancellationToken cancellationToken) =>
+            await inventory.FindAsync(id, cancellationToken) is { } row
+                ? Results.Ok(row)
+                : ApiErrors.NotFound("media.notFound", $"No media file with id {id}.", new { id }))
+        .WithName("GetInventoryFile")
+        .Produces<InventoryRow>()
+        .Produces<ApiError>(StatusCodes.Status404NotFound);
+
         // Phase 3: enqueue a library's eligible candidates as transcode jobs.
         app.MapPost("/api/libraries/{id:int}/enqueue", async (
             int id,
@@ -465,21 +475,6 @@ internal static class MediaAndQueueEndpoints
         .WithName("JobFailureSummary")
         .Produces<IReadOnlyList<FailureGroupDto>>();
 
-        // The captured ffmpeg log (non-progress stderr) for a failed job, as plain text, so the full reason
-        // is available from the API without container access. 404 when the job is unknown or has no log
-        // (only failed transcodes capture one).
-        app.MapGet("/api/jobs/{id:int}/log", async (int id, OptimisarrDbContext db, CancellationToken cancellationToken) =>
-        {
-            var log = await db.Jobs
-                .AsNoTracking()
-                .Where(job => job.Id == id && job.Status == JobStatus.Failed)
-                .Select(job => job.ProcessLog)
-                .FirstOrDefaultAsync(cancellationToken);
-
-            return string.IsNullOrEmpty(log) ? Results.NotFound() : Results.Text(log, "text/plain");
-        })
-        .WithName("JobLog");
-
         // Backdrop artwork for a job's title, proxied from the first connected media server. 404 when
         // there's no server, no match, or the file isn't film/TV — the hero just shows no background then.
         app.MapGet("/api/jobs/{id:int}/artwork", async (
@@ -519,6 +514,32 @@ internal static class MediaAndQueueEndpoints
             return Results.File(result.Value.Bytes, result.Value.ContentType);
         })
         .WithName("MediaThumbnail");
+
+        // A still from one tenth of a film (step 0 to 9), shown behind the job working on it. 404 for
+        // anything else, and the UI then uses the poster.
+        app.MapGet("/api/media/{id:int}/frames/{step:int}", async (
+            int id,
+            int step,
+            ArtworkService artwork,
+            HttpContext context,
+            CancellationToken cancellationToken) =>
+        {
+            var frame = await artwork.GetFrameAsync(id, step, cancellationToken);
+            if (frame is null)
+            {
+                return Results.NotFound();
+            }
+
+            var etag = $"\"{Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(frame.Value.Bytes).AsSpan(0, 8))}\"";
+            context.Response.Headers.ETag = etag;
+            context.Response.Headers.CacheControl = "private, no-cache";
+            if (string.Equals(context.Request.Headers.IfNoneMatch.ToString(), etag, StringComparison.Ordinal))
+            {
+                return Results.StatusCode(StatusCodes.Status304NotModified);
+            }
+            return Results.File(frame.Value.Bytes, frame.Value.ContentType);
+        })
+        .WithName("MediaFrame");
 
         app.MapGet("/api/playback/{key}/artwork", async (
             string key, ArtworkService artwork, ActivityMonitor activityMonitor,

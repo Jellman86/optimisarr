@@ -9,7 +9,6 @@
   import Sidebar from './lib/components/Sidebar.svelte'
   import BrandMark from './lib/components/BrandMark.svelte'
   import Icon from './lib/components/Icon.svelte'
-  import DiagnosticCaptureBanner from './lib/components/DiagnosticCaptureBanner.svelte'
   import PagePending from './lib/components/PagePending.svelte'
   import StatusStrip from './lib/components/StatusStrip.svelte'
   import ShortcutsDialog from './lib/components/ShortcutsDialog.svelte'
@@ -76,7 +75,9 @@
   let pageKey = $derived.by(() => {
     const path = router.path
     if (path.startsWith('/settings') || path.startsWith('/tools')) return '/settings'
-    if (path === '/queue' || path === '/queue/failures') return '/queue'
+    // A list and the page for one of its items share a component, so the list keeps its place.
+    if (path === '/queue' || path.startsWith('/queue/')) return '/queue'
+    if (path === '/inventory' || /^\/inventory\/\d+$/.test(path)) return '/inventory'
     if (path === '/quarantine' || path.startsWith('/quarantine/')) return '/quarantine'
     const libraryEditor = path.match(/^\/libraries\/(?:new|\d+\/configure)(?:\/|$)/)
     if (libraryEditor) return libraryEditor[0].replace(/\/$/, '')
@@ -409,7 +410,6 @@
     >
       <div class="page-frame py-4 sm:py-6 lg:py-8">
         <StatusStrip />
-        <DiagnosticCaptureBanner />
         {#key pageKey}
           {#if Page}
             <Page />

@@ -29,8 +29,6 @@ async function mockApp(page: Page) {
     if (path === '/api/health') return json(route, { status: 'healthy', service: 'optimisarr', version: 'audit' })
     if (path === '/api/settings') return json(route, fixtures.settings)
     if (path === '/api/settings/appearance') return json(route, { brandStyle: 'pulse' })
-    if (path === '/api/diagnostics/capture') return json(route, null)
-    if (path === '/api/diagnostics/captures') return json(route, [])
     if (path === '/api/settings/cleanup') return json(route, {
       retentionDays: 14, dryRunMode: true, failedOutputCount: 1, failedOutputBytes: 2e9,
       quarantinedOriginalCount: 0, quarantinedOriginalBytes: 0, planToken: 'layout-audit',
@@ -186,23 +184,18 @@ test('j, k and x walk and select Inventory rows, and Enter opens the focused one
   await expect(boxes.nth(0)).toBeChecked()
 
   await page.keyboard.press('Enter')
-  const detail = page.getByRole('dialog')
+  const detail = page.locator('[data-file-details]')
   await expect(detail).toBeVisible()
-  // Nothing behind an open dialog answers a shortcut.
-  await page.keyboard.press('g')
-  await page.keyboard.press('q')
-  await page.keyboard.press('j')
-  await page.keyboard.press('?')
-  expect(await hashOf(page)).toBe('#/inventory')
-  await expect(page.getByRole('dialog')).toHaveCount(1)
-  await page.keyboard.press('Escape')
+  expect(await hashOf(page)).toMatch(/^#\/inventory\/\d+$/)
+  await page.goBack()
   await expect(detail).toHaveCount(0)
   await expect(openers.nth(1)).toBeFocused()
 
   // Enter on a row's checkbox opens that row instead of doing nothing.
   await boxes.nth(2).focus()
   await page.keyboard.press('Enter')
-  await expect(page.getByRole('dialog')).toBeVisible()
+  await expect(page.locator('[data-file-details]')).toBeVisible()
+  await page.goBack()
   await expect(boxes.nth(2)).not.toBeChecked()
 })
 
@@ -216,9 +209,9 @@ test('j and Enter open a Queue job, and the last row stops k and j at the ends',
   await page.keyboard.press('j')
   await expect(openers.nth(count - 1)).toBeFocused()
   await page.keyboard.press('Enter')
-  await expect(page.locator('#queue-job-dialog')).toBeVisible()
-  await page.keyboard.press('Escape')
-  await expect(page.locator('#queue-job-dialog')).toHaveCount(0)
+  await expect(page.locator('[data-job-details]')).toBeVisible()
+  await page.goBack()
+  await expect(page.locator('[data-job-details]')).toHaveCount(0)
   await expect(openers.nth(count - 1)).toBeFocused()
 })
 
@@ -296,8 +289,9 @@ test('Ctrl+K swaps the shortcuts sheet for Quick Jump but never interrupts anoth
   await page.keyboard.press('Escape')
   await expect(page.locator('#quick-jump-dialog')).toHaveCount(0)
 
-  await page.locator('[data-keyboard-list] [data-row-primary]').first().click()
-  await expect(page.getByRole('dialog')).toBeVisible()
+  await page.goto('/#/queue/2')
+  await page.locator('[data-job-log]').getByRole('button', { name: 'Open log' }).click()
+  await expect(page.locator('[data-log-dialog]')).toBeVisible()
   await page.keyboard.press('ControlOrMeta+k')
   await expect(page.locator('#quick-jump-dialog')).toHaveCount(0)
 })

@@ -45,7 +45,7 @@ internal static partial class WorkerResultEndpoints
             var evidence = JsonSerializer.Serialize(request, options);
             // Compare-and-set in the database: overlapping retries must not overwrite the first
             // report, even when both requests read the lease before either saves it.
-            await using var write = await db.BeginDiagnosticWriteAsync(cancellationToken);
+            await using var write = await db.BeginWriteAsync(cancellationToken);
             var written = await db.JobLeases
                 .Where(row => row.Id == lease.Id && row.State == LeaseState.Held && row.VerificationEvidenceJson == null)
                 .ExecuteUpdateAsync(setters => setters.SetProperty(row => row.VerificationEvidenceJson, evidence), cancellationToken);
@@ -55,12 +55,6 @@ internal static partial class WorkerResultEndpoints
                     .Select(row => row.VerificationEvidenceJson).SingleAsync(cancellationToken);
                 if (previous != evidence)
                     return ApiErrors.Conflict("worker.verification.alreadyRecorded", "Different evidence is already recorded or the lease has ended.");
-            }
-            else
-            {
-                await db.Entry(lease).ReloadAsync(cancellationToken);
-                await DiagnosticEventCapture.AppendLeaseAsync(db, lease, DateTimeOffset.UtcNow, cancellationToken);
-                await db.SaveChangesAsync(cancellationToken);
             }
             await write.CommitAsync(cancellationToken);
             return Results.Ok(new { leaseId });
@@ -361,7 +355,7 @@ internal static partial class WorkerResultEndpoints
         if (!string.Equals(job.SourceSha256, claimedSource, StringComparison.OrdinalIgnoreCase))
         {
             WorkerProblems.Record(worker,
-                $"Its candidate for {job.MediaFile!.RelativePath} was encoded from a different source and was refused.",
+                $"Its candidate for {WorkerProblems.FileOf(job.MediaFile!.RelativePath, job.Id)} was encoded from a different source and was refused.",
                 DateTimeOffset.UtcNow);
             return ApiErrors.Conflict("worker.result.sourceMismatch",
                 "That candidate was encoded from a different source than this job's.");
@@ -444,7 +438,7 @@ internal static partial class WorkerResultEndpoints
             // could end up replacing an original with a broken file.
             var removed = TryDelete(stagingPath);
             WorkerProblems.Record(current.Worker!,
-                $"Its candidate for {job.MediaFile!.RelativePath} did not match the hash it declared and was refused.",
+                $"Its candidate for {WorkerProblems.FileOf(job.MediaFile!.RelativePath, job.Id)} did not match the hash it declared and was refused.",
                 DateTimeOffset.UtcNow);
             if (removed) ClearUpload(currentLease);
             await db.SaveChangesAsync(cancellationToken);

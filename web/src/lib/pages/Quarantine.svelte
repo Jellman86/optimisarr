@@ -1,10 +1,12 @@
 <script lang="ts">
-  import { tick } from 'svelte'
   import { api, type QuarantinedDuplicates, type Replacement, type ReplacementDetail, type VerificationCheck, type VerificationReport } from '../api'
   import { formatAbsoluteDateTime, formatDateTime, formatSize, formatSizeChangeBytes } from '../format'
   import { i18n, t, plural } from '../i18n/i18n.svelte'
   import { router } from '../stores/ui.svelte'
   import Banner from '../components/Banner.svelte'
+  import { followDetailPage } from '../detail-page.svelte'
+  import Breadcrumbs from '../components/Breadcrumbs.svelte'
+  import DetailHeader from '../components/DetailHeader.svelte'
   import PageHeader from '../components/PageHeader.svelte'
   import TableSkeleton from '../components/TableSkeleton.svelte'
   import DataTable from '../components/DataTable.svelte'
@@ -19,7 +21,6 @@
   import ImagePerceptualReport from '../components/ImagePerceptualReport.svelte'
   import PerceptualSearchReport from '../components/PerceptualSearchReport.svelte'
   import MediaCompare from '../components/MediaCompare.svelte'
-  import PosterGlow from '../components/PosterGlow.svelte'
 
   let replacements = $state<Replacement[]>([])
   let duplicates = $state<QuarantinedDuplicates[]>([])
@@ -43,10 +44,6 @@
   let listRequest = 0
   let heading: HTMLHeadingElement | undefined = $state()
   let tableScrollEl: HTMLDivElement | undefined = $state()
-  let returnId: number | null = null
-  let listScrollTop = 0
-  let mainScrollTop = 0
-  let wasReviewOpen = false
   const selected = $derived(detail?.id === selectedId ? detail : null)
   const fileName = (path: string) => path.split(/[\\/]/).pop() || path
 
@@ -60,31 +57,13 @@
     if (id !== null) void loadDetail(id)
     return () => { detailRequest++ }
   })
-  $effect(() => {
-    const open = reviewOpen
-    const id = selectedId
-    const restore = wasReviewOpen && !open
-    wasReviewOpen = open
-    void tick().then(() => {
-      if (open !== reviewOpen || id !== selectedId) return
-      if (open) {
-        heading?.focus({ preventScroll: true })
-        document.querySelector('main')?.scrollTo({ top: 0 })
-      } else if (restore) {
-        if (tableScrollEl) tableScrollEl.scrollTop = listScrollTop
-        document.querySelector('main')?.scrollTo({ top: mainScrollTop })
-        const target = (returnId !== null ? document.getElementById(`replacement-${returnId}`) : null)
-          ?? document.querySelector<HTMLElement>('main [data-page-heading]')
-        target?.focus({ preventScroll: true })
-      }
-    })
+  const detailPage = followDetailPage({
+    openId: () => reviewOpen ? selectedId ?? 0 : null,
+    heading: () => heading,
+    opener: id => document.getElementById(`replacement-${id}`),
+    scroller: () => tableScrollEl,
   })
 
-  function rememberList(id: number) {
-    returnId = id
-    listScrollTop = tableScrollEl?.scrollTop ?? 0
-    mainScrollTop = document.querySelector('main')?.scrollTop ?? 0
-  }
   async function load() {
     const request = ++listRequest
     try {
@@ -107,8 +86,6 @@
       const result = await api.replacement(id)
       if (request !== detailRequest) return
       detail = result
-      await tick()
-      if (request === detailRequest) heading?.focus({ preventScroll: true })
     } catch (err) {
       if (request === detailRequest) detailError = err instanceof Error ? err.message : i18n.m.quarantine.error_comparison
     } finally {
@@ -235,24 +212,8 @@
 {#if error && !reviewOpen}<Banner kind="error" class="mb-4">{error}</Banner>{/if}
 {#if reviewOpen}
   <div data-quarantine-review class="space-y-5">
-    <nav class="flex flex-wrap items-center gap-2 text-sm text-ink-3" aria-label={i18n.m.libraryWorkflow.breadcrumb}>
-      <a class="focus-ring hit-target rounded px-1 hover:text-accent" href="#/quarantine">{i18n.m.nav.quarantine}</a>
-      <span aria-hidden="true">/</span><span aria-current="page" class="text-ink">{i18n.m.quarantine.review_title}</span>
-    </nav>
-    <header class="card relative flex items-center gap-5 overflow-hidden p-5 sm:p-6">
-      {#if selected}<PosterGlow mediaFileId={selected.mediaFileId} />{/if}
-      {#if selected || detailLoading}<div class="relative"><Thumbnail mediaFileId={selected?.mediaFileId} size="lg" /></div>{/if}
-      <div class="relative min-w-0 flex-1">
-        <h1 class="page-title break-words outline-none" tabindex="-1" data-page-heading bind:this={heading}>{selected ? fileName(selected.finalPath) : i18n.m.quarantine.review_title}</h1>
-        {#if selected}
-          <div class="mt-3 flex flex-wrap items-center gap-3 text-xs text-ink-3">
-            <span class="inline-flex items-center gap-4"><span class="badge {selected.status === 'Replaced' ? 'tone-ok' : 'tone-neutral'}">{selected.status === 'Replaced' ? i18n.m.quarantine.status_replaced : selected.status === 'Purged' ? i18n.m.quarantine.status_purged : i18n.m.quarantine.status_rolled_back}</span>{#if selected.status === 'Purged'}<InfoTip label={t(i18n.m.common.about_information, { label: i18n.m.quarantine.status_purged })} text={i18n.m.quarantine.status_purged_title} />{/if}</span>
-            <time datetime={selected.replacedAt} title={formatAbsoluteDateTime(selected.replacedAt, i18n.locale)}>{formatDateTime(selected.replacedAt, new Date(), i18n.locale)}</time>
-            {#if selected.crossFilesystem}<span class="inline-flex items-center gap-4"><span class="badge tone-warn">{i18n.m.quarantine.copied}</span><InfoTip label={t(i18n.m.common.about_information, { label: i18n.m.quarantine.copied })} text={i18n.m.quarantine.copied_title} /></span>{/if}
-          </div>
-        {/if}
-      </div>
-    </header>
+    <Breadcrumbs trail={[{ label: i18n.m.nav.quarantine, href: '#/quarantine' }]} current={i18n.m.quarantine.review_title} />
+    <DetailHeader title={selected ? fileName(selected.finalPath) : i18n.m.quarantine.review_title} mediaFileId={selected?.mediaFileId} pending={detailLoading} meta={selected ? reviewMeta : undefined} bind:headingEl={heading} />
     {#if detailLoading}
       <div class="card page-pending p-8 text-ink-3" role="status">{i18n.m.quarantine.loading_comparison}</div>
     {:else if detailError}
@@ -424,7 +385,7 @@
           <div class="flex items-center gap-3">
           <Thumbnail mediaFileId={r.mediaFileId} alt="" />
           <div class="min-w-0">
-          <a id={`replacement-${r.id}`} data-row-primary class="focus-ring flex hit-target items-center gap-2 rounded text-sm font-medium text-ink hover:text-accent max-sm:text-label max-sm:after:absolute max-sm:after:inset-0" href={`#/quarantine/${r.id}`} onclick={() => rememberList(r.id)}><span class="min-w-0 truncate" title={r.finalPath}>{fileName(r.finalPath)}</span><Icon name="arrow-right" class="h-4 w-4 shrink-0 text-ink-3" /></a>
+          <a id={`replacement-${r.id}`} data-row-primary class="focus-ring flex hit-target items-center gap-2 rounded text-sm font-medium text-ink hover:text-accent max-sm:text-label max-sm:after:absolute max-sm:after:inset-0" href={`#/quarantine/${r.id}`} onclick={() => detailPage.remember(r.id)}><span class="min-w-0 truncate" title={r.finalPath}>{fileName(r.finalPath)}</span><Icon name="arrow-right" class="h-4 w-4 shrink-0 text-ink-3" /></a>
           {#if r.status === 'Purged'}
             <div class="text-caption text-ink-3">{i18n.m.quarantine.original_purged}</div>
           {:else if r.status === 'Replaced'}
@@ -448,3 +409,11 @@
 
 
 {/if}
+
+{#snippet reviewMeta()}
+  {#if selected}
+    <span class="inline-flex items-center gap-4"><span class="badge {selected.status === 'Replaced' ? 'tone-ok' : 'tone-neutral'}">{selected.status === 'Replaced' ? i18n.m.quarantine.status_replaced : selected.status === 'Purged' ? i18n.m.quarantine.status_purged : i18n.m.quarantine.status_rolled_back}</span>{#if selected.status === 'Purged'}<InfoTip label={t(i18n.m.common.about_information, { label: i18n.m.quarantine.status_purged })} text={i18n.m.quarantine.status_purged_title} />{/if}</span>
+    <time datetime={selected.replacedAt} title={formatAbsoluteDateTime(selected.replacedAt, i18n.locale)}>{formatDateTime(selected.replacedAt, new Date(), i18n.locale)}</time>
+    {#if selected.crossFilesystem}<span class="inline-flex items-center gap-4"><span class="badge tone-warn">{i18n.m.quarantine.copied}</span><InfoTip label={t(i18n.m.common.about_information, { label: i18n.m.quarantine.copied })} text={i18n.m.quarantine.copied_title} /></span>{/if}
+  {/if}
+{/snippet}

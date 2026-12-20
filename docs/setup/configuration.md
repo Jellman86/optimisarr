@@ -132,6 +132,39 @@ curl -H "Authorization: Bearer change-this-long-random-token" \
 checks and startup detection. If the token is not set, Optimisarr behaves as it
 did before and logs a warning at startup.
 
+## Logging and server environment variables
+
+Configure job and server logs under **Settings → System → Logging** (or override any setting with
+its environment variable). When a valid environment variable is set, its setting stays visible in
+Settings as locked and names the variable that set it. An invalid variable is ignored with a warning
+at startup and beside the setting. Removing the variable restores the last saved setting.
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `OPTIMISARR_CONFIG_DIR` | `/config` | Folder for `optimisarr.db` and the default `logs/` subfolder. |
+| `OPTIMISARR_WORK_DIR` | `/work` | Temporary transcode scratch folder (keep inside `/data` for atomic moves). |
+| `OPTIMISARR_TRASH_DIR` | `/trash` | Quarantine folder for rollback originals (keep inside `/data` for atomic moves). |
+| `OPTIMISARR_LOG_LEVEL` | `Normal` | Job and server log detail: `Normal` or `Verbose`. Locks the web setting when set. |
+| `OPTIMISARR_LOG_DIR` | `<config>/logs` | Folder for `jobs/` and `server/` log files. Cannot overlap a library, work, or quarantine folder. Locks the web setting when set. |
+| `OPTIMISARR_LOG_KEEP_DAYS` | `90` | Days to retain finished job logs (`1` to `3650`, or `0` to keep until the job is deleted). Locks the web setting when set. |
+| `OPTIMISARR_LOG_MAX_MB` | `500` | Maximum total disk budget for job logs in megabytes (`50` to `102400`, i.e. 50 MB to 100 GB). Locks the web setting when set. |
+| `OPTIMISARR_ADMIN_TOKEN` | unset | Optional bearer token protecting the admin UI and `/api` routes. |
+| `OPTIMISARR_EXPERIMENTAL_REMOTE_WORKERS` | `true` | Set `false` to disable remote workers for this deployment (locks the web switch). |
+| `OPTIMISARR_FFMPEG` | bundled | Override the production FFmpeg executable path. |
+| `OPTIMISARR_FFPROBE` | paired | Override the ffprobe executable path. |
+| `OPTIMISARR_FFMPEG_VMAF` | bundled | Override the FFmpeg executable used for `libvmaf`, loudness, and image SSIM. |
+| `OPTIMISARR_FFMPEG_VMAF_CUDA` | unset | Optional CUDA-capable VMAF FFmpeg path. |
+| `OPTIMISARR_EXIFTOOL` | `exiftool` | Override the ExifTool executable path for image metadata checks. |
+| `OPTIMISARR_AUDIO_QUALITY` | bundled | Override the native audio perceptual metric executable path. |
+| `OPTIMISARR_IMAGE_QUALITY` | bundled | Override the native image perceptual metric executable path. |
+| `OPTIMISARR_VMAF_SHADOW_SERVER` | unset | Set `1` to enable bounded paired v0/v1 VMAF shadow comparisons on the server. |
+| `ASPNETCORE_URLS` | `http://0.0.0.0:8787` | Listen address and port inside the container. |
+| `PUID`, `PGID`, `UMASK`, `TZ` | `1000`, `1000`, `002`, `UTC` | Container process ownership, file mode mask, and timezone. |
+
+Settings backups include the log level and both retention settings, but not the log folder, which
+belongs to one machine. See [Troubleshooting](../troubleshooting/diagnostics.md#job-logs-and-server-logs)
+for details on log viewing, hiding file names, retention, and worker log delivery.
+
 ## Remote workers
 
 Windows, macOS and Linux sidecars can encode video, measure VMAF, and perform the full

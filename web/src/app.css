@@ -40,6 +40,8 @@
 :root {
   /* Surfaces. A cool window grey that a white group can separate from without a border. */
   --ground: #e7e9ee;
+  /* Laid over a film still behind a card. Strong enough that text passes over any picture. */
+  --film-tint: rgba(255, 255, 255, 0.89);
   --panel: #ffffff;
   --panel-hi: #ffffff;
   --raised: #f1f2f5;
@@ -136,6 +138,7 @@ html.dark,
 .scheme-dark {
   /* Elevation in the dark is a lighter fill, not a shadow: a shadow has nothing to fall on. */
   --ground: #161618;
+  --film-tint: rgba(12, 12, 14, 0.86);
   --panel: #232326;
   --panel-hi: #26262a;
   --raised: #2e2e32;
@@ -311,6 +314,8 @@ html.dark,
   --motion-fast: 120ms;
   --motion-base: 180ms;
   --motion-slow: 300ms;
+  /* One picture giving way to another behind a card: slow enough not to draw the eye. */
+  --motion-scene: 1500ms;
   --motion-ease-standard: cubic-bezier(0.2, 0, 0, 1);
   --motion-ease-enter: cubic-bezier(0, 0, 0.2, 1);
   --motion-ease-exit: cubic-bezier(0.4, 0, 1, 1);
@@ -320,6 +325,7 @@ html.dark,
     --motion-fast: 0s;
     --motion-base: 0s;
     --motion-slow: 0s;
+    --motion-scene: 0s;
   }
 }
 
@@ -1155,9 +1161,6 @@ p {
   .data-table tbody tr:hover td {
     background: var(--lit);
   }
-  .data-table tbody tr.selected-row td {
-    background: var(--accent-soft);
-  }
   .data-table-compact th,
   .data-table-compact td {
     @apply py-2;
@@ -1289,14 +1292,11 @@ p {
     .data-table tbody tr + tr {
       border-top: 1px solid var(--divide-soft);
     }
-    .data-table tbody tr:is(:hover, .selected-row) td {
+    .data-table tbody tr:hover td {
       background: none;
     }
     .data-table tbody tr:hover {
       background: var(--lit);
-    }
-    .data-table tbody tr.selected-row {
-      background: var(--accent-soft);
     }
   }
 
@@ -1317,6 +1317,32 @@ p {
   }
   [data-size-change='saved'] .ok-mark {
     color: var(--accent);
+  }
+  /* A film still behind the card working on it: clear of the poster, and tinted under the text. */
+  .film-backdrop {
+    @apply pointer-events-none absolute inset-0 -z-10 overflow-hidden rounded-[inherit];
+    mask-image: linear-gradient(90deg, transparent, #000 45%);
+  }
+  .film-backdrop img {
+    @apply absolute inset-0 size-full object-cover;
+    object-position: 50% 30%;
+    /* Softened a little, so grain and fine detail do not compete with the words over them. */
+    filter: blur(1.5px);
+    transform: scale(1.02);
+  }
+  .film-backdrop .film-artwork {
+    filter: blur(40px);
+    transform: scale(1.3);
+  }
+  .film-backdrop::after {
+    content: '';
+    @apply absolute inset-0;
+    background: var(--film-tint);
+  }
+  @media (prefers-reduced-transparency: reduce), (prefers-contrast: more), (forced-colors: active) {
+    .film-backdrop {
+      display: none;
+    }
   }
   .fleet-dot {
     @apply size-2 flex-none rounded-full;
@@ -1383,7 +1409,7 @@ p {
   }
   /* Use a second cue for selections and urgency without changing target sizes.
      Inset strokes leave the keyboard focus ring outside the control. */
-  .enhanced :is(.choice-selected, [role="option"][aria-selected="true"], .data-table tr.selected-row) {
+  .enhanced :is(.choice-selected, [role="option"][aria-selected="true"]) {
     box-shadow: inset 0 0 0 2px currentColor;
   }
   .enhanced :is(.badge, .chip, .nav-badge):is(.tone-warn, .tone-bad) {
@@ -1464,7 +1490,7 @@ p {
 }
 
 @media (forced-colors: active) {
-  :is([role="option"][aria-selected="true"], .filter-toggle[aria-pressed="true"], .choice-selected, .nav-button-active, .filter-pill-on, .segment-on, .data-table tr.selected-row) {
+  :is([role="option"][aria-selected="true"], .filter-toggle[aria-pressed="true"], .choice-selected, .nav-button-active, .filter-pill-on, .segment-on) {
     outline: 2px solid Highlight;
     outline-offset: -3px;
   }

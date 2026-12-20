@@ -78,6 +78,31 @@ public sealed class InventoryQueriesTests : IDisposable
         Assert.Equal(7, page.Counts.Eligible);
     }
 
+    [Fact]
+    public async Task FindAsync_pairs_one_file_with_the_verdict_the_list_gives_it()
+    {
+        int skipped, unprobed;
+        await using (var db = new OptimisarrDbContext(_options))
+        {
+            var library = new Library { Name = "Films", Path = "/data/films", RuleProfile = RuleProfile.ConservativeHevc };
+            db.Libraries.Add(library);
+            await db.SaveChangesAsync();
+            var second = Probed(library.Id, "b-skipped.mkv", "hevc");
+            var third = new MediaFile { LibraryId = library.Id, Path = "/data/films/c.mkv", RelativePath = "c.mkv", SizeBytes = 1, Status = MediaFileStatus.Discovered };
+            db.MediaFiles.AddRange(Probed(library.Id, "a-eligible.mkv", "h264"), second, third);
+            await db.SaveChangesAsync();
+            (skipped, unprobed) = (second.Id, third.Id);
+        }
+
+        await using var readDb = new OptimisarrDbContext(_options);
+        var inventory = new InventoryQueries(readDb, new CandidateService(readDb));
+        var listed = await inventory.QueryAsync(null, InventoryFilter.Skipped, null, 1, 0, InventorySort.Default, interlacedOnly: false, default);
+
+        Assert.Equal(Assert.Single(listed.Items), await inventory.FindAsync(skipped, default));
+        Assert.Null((await inventory.FindAsync(unprobed, default))!.Eligible);
+        Assert.Null(await inventory.FindAsync(9999, default));
+    }
+
     [Theory]
     [InlineData(InventorySort.NameAscending, new[] { "a-eligible.mkv", "B-skipped.mkv", "c-unprobed.mkv", "d-eligible.mkv" })]
     [InlineData(InventorySort.NameDescending, new[] { "d-eligible.mkv", "c-unprobed.mkv", "B-skipped.mkv", "a-eligible.mkv" })]

@@ -1,3 +1,4 @@
+using Optimisarr.Core.Tools;
 using System.Diagnostics;
 
 namespace Optimisarr.Core.Verification;
@@ -51,6 +52,7 @@ public sealed class DecodeHealthCheck
             };
 
             foreach (var argument in BuildArguments(path)) process.StartInfo.ArgumentList.Add(argument);
+            using var trace = ToolTrace.Start(process.StartInfo);
             process.Start();
             using var stalled = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             stalled.CancelAfter(DecodeProgressTimeout);
@@ -74,6 +76,7 @@ public sealed class DecodeHealthCheck
                     $"FFmpeg made no decode progress for {DecodeProgressTimeout.TotalMinutes:0} minutes; verification stopped to protect the host.");
             }
             exitCode = process.ExitCode;
+            trace.Completed(exitCode, integrity.ErrorCount == 0 ? null : $"{integrity.ErrorCount} decode errors reported");
         }
         catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException)
         {

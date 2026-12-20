@@ -10,6 +10,7 @@
   import { codecName, summariseLibrary, trackSavingMinimum, vmafLevelName } from '../library-summary'
   import { router } from '../stores/ui.svelte'
   import Banner from '../components/Banner.svelte'
+  import Breadcrumbs from '../components/Breadcrumbs.svelte'
   import PageHeader from '../components/PageHeader.svelte'
   import Icon from '../components/Icon.svelte'
   import PreviewCompare from '../components/PreviewCompare.svelte'
@@ -153,11 +154,7 @@
 
 <PageHeader title={i18n.m.onePlan.title} subtitle={t(i18n.m.onePlan.subtitle, { library: libraryName })}>
   {#snippet eyebrow()}
-    <nav class="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-ink-3" aria-label={i18n.m.libraryWorkflow.breadcrumb}>
-      <a class="focus-ring hit-target-square rounded px-1 hover:text-accent" href="#/inventory">{i18n.m.nav.inventory}</a>
-      <span aria-hidden="true">/</span>
-      <span aria-current="page" class="break-words text-ink">{title || i18n.m.onePlan.title}</span>
-    </nav>
+    <Breadcrumbs trail={[{ label: i18n.m.nav.inventory, href: '#/inventory' }, ...(title ? [{ label: title, href: `#/inventory/${mediaFileId}` }] : [])]} current={i18n.m.onePlan.title} />
   {/snippet}
 </PageHeader>
 

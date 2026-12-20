@@ -129,13 +129,14 @@ See [Linux container setup](../setup/linux-sidecar.md) and [worker placement and
 native-renderer limitations and repeatable commands. Dated review evidence is kept separately
 and retains its original screenshots.
 
-## Diagnostic capture
+## Job logs and logging settings
 
-Explicit consent, bounded retention, final collection and local recovery are described in the
-[diagnostic guide](../troubleshooting/diagnostics.md#collect-diagnostic-evidence).
+Every job writes its own readable log file, configurable in Settings unless locked by an
+environment variable. See the
+[troubleshooting guide](../troubleshooting/diagnostics.md#job-logs-and-server-logs).
 
-![Diagnostic capture controls before recording](../images/optimisarr-diagnostics-settings-dark.png)
+![Logging settings with level, folder, retention and size limits](../images/optimisarr-settings-logging-dark.png)
 
-![Recording diagnostics and retained-history controls](../images/optimisarr-diagnostics-recording-dark.png)
+![Job log viewer with attempts, filters, search and hide file names](../images/optimisarr-job-log-dark.png)
 
-![Diagnostic capture on a phone](../images/optimisarr-diagnostics-mobile-dark.png)
+![Job log viewer on a phone](../images/optimisarr-job-log-mobile-dark.png)

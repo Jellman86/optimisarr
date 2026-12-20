@@ -172,8 +172,6 @@
   // The server decides what counts as in progress and this page does not re-derive it. An
   // earlier attempt to infer it from startedAt/finishedAt disagreed with the server on real
   // data — it found one job where the server counted twenty-four.
-  let runningLocally = $derived(jobs.filter((job) => !job.workerName).length)
-
   // A decision waiting on a person outranks every figure on the page, so it leads when there is
   // one. When there is none, an empty "nothing is waiting" card is not the first thing to read.
   let needsAttention = $derived(
@@ -210,7 +208,7 @@
       <SavingsPanel {stats} {healthy} {healthDetail} bind:confirmingReset {resetting} onreset={resetSavings} />
     </div>
     <div class="area-inflight"><InFlightPanel {jobs} {queue} state={queueState} lastResult={results?.[0] ?? null} /></div>
-    <div class="area-fleet"><FleetPanel {workers} {workersAvailable} {runningLocally} localFreeBytes={queue?.freeDiskBytes ?? null} /></div>
+    <div class="area-fleet"><FleetPanel {workers} {workersAvailable} {jobs} localFreeBytes={queue?.freeDiskBytes ?? null} /></div>
     {#if !needsAttention}{@render needsYou()}{/if}
     <div class="area-chart"><SavedPerDayPanel days={dailySavings} unavailable={dailySavingsUnavailable} /></div>
     <div class="area-recent"><RecentResultsPanel {results} unavailable={resultsUnavailable} /></div>

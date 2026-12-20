@@ -22,6 +22,8 @@ using Optimisarr.Core.Queue;
 using Optimisarr.Core.Rules;
 using Optimisarr.Core.Settings;
 using Optimisarr.Core.SuperResolution;
+using Optimisarr.Api.Logging;
+using Optimisarr.Core.Logging;
 using Optimisarr.Core.Tools;
 using Optimisarr.Core.Verification;
 using Optimisarr.Core.Workers;
@@ -114,10 +116,19 @@ builder.Services.AddSingleton(_ =>
         Path.Combine(Path.GetTempPath(), "optimisarr-soundtrack-quality"));
     return new SoundtrackQualityObservationService(null, service is null ? null : service.MeasureTracksAsync);
 });
+builder.Services.AddSingleton(LoggingEnvironment.Read(Environment.GetEnvironmentVariable));
+builder.Services.AddSingleton<LoggingSettings>();
+builder.Services.AddSingleton(services => new LogSecrets(services.GetRequiredService<IServiceScopeFactory>(), adminToken));
+builder.Services.AddSingleton<JobLogStore>();
+builder.Services.AddSingleton<LogHousekeeping>();
+builder.Services.AddSingleton<IJobActivitySink, JobLogFeed>();
+builder.Services.AddSingleton<LogFileLoggerProvider>();
+builder.Services.AddSingleton<ILoggerProvider>(services => services.GetRequiredService<LogFileLoggerProvider>());
+// The provider decides for itself whether the level is Verbose; the container log keeps its own filter.
+builder.Logging.AddFilter<LogFileLoggerProvider>("Optimisarr", LogLevel.Debug);
+builder.Services.AddHostedService<LogHousekeepingWorker>();
 builder.Services.AddSingleton(RemoteWorkersFeature.FromEnvironment());
 builder.Services.AddScoped<SettingsStore>();
-builder.Services.AddScoped<DiagnosticCaptureStore>();
-builder.Services.AddScoped<SidecarDiagnosticStore>();
 builder.Services.AddScoped<ConfigPortabilityService>();
 builder.Services.AddSingleton<LibraryInventoryLocks>();
 builder.Services.AddScoped<LibraryInventoryService>();
@@ -209,6 +220,7 @@ builder.Services.AddHostedService<MediaProbeBatchWorker>();
 
 var configDirectory = ResolveConfigDirectory(builder.Environment);
 Directory.CreateDirectory(configDirectory);
+builder.Services.AddSingleton(LogPaths.Resolve(configDirectory, builder.Environment));
 
 var databasePath = Path.Combine(configDirectory, "optimisarr.db");
 var databaseExistedBeforeStartup = File.Exists(databasePath);
@@ -231,6 +243,7 @@ builder.Services.Configure<Microsoft.AspNetCore.ResponseCompression.GzipCompress
     options => options.Level = System.IO.Compression.CompressionLevel.Fastest);
 
 var app = builder.Build();
+app.Services.GetRequiredService<LogFileLoggerProvider>().WriteTo(app.Services.GetRequiredService<JobLogStore>());
 
 if (!AdminTokenAuth.Required(adminToken))
 {
@@ -245,7 +258,6 @@ using (var scope = app.Services.CreateScope())
     // is a no-op, so this is safe to run on every startup.
     var db = scope.ServiceProvider.GetRequiredService<OptimisarrDbContext>();
     await db.Database.MigrateAsync();
-    await scope.ServiceProvider.GetRequiredService<DiagnosticCaptureStore>().StopOnRestartAsync(DateTimeOffset.UtcNow, CancellationToken.None);
 
     var settings = scope.ServiceProvider.GetRequiredService<SettingsStore>();
     await settings.InitialiseSetupStateAsync(databaseExistedBeforeStartup, CancellationToken.None);
@@ -254,6 +266,8 @@ using (var scope = app.Services.CreateScope())
     // One-time: re-probe files left as Unknown by databases predating media-kind classification.
     await MediaKindBackfill.ResetUnknownProbedFilesAsync(db, CancellationToken.None);
     await JobSourceSizeBackfill.FillFromReportsAsync(db, CancellationToken.None);
+
+    await app.Services.GetRequiredService<LogHousekeeping>().StartAsync(CancellationToken.None);
 
     // Replacement and rollback intent is recorded before the first filesystem move. Reconcile any
     // interrupted operation before queue workers start so no job can race its own recovery.
@@ -323,7 +337,6 @@ app.Use(async (context, next) =>
         context.RequestAborted);
 });
 
-app.UseDiagnosticTransferCapture();
 app.Use(async (context, next) =>
 {
     try { await next(); }
@@ -340,8 +353,6 @@ app.MapHealthEndpoints(adminToken, configDirectory);
 
 app.MapSystemEndpoints();
 
-app.MapDiagnosticCaptureEndpoints();
-
 app.MapLibraryEndpoints();
 
 app.MapArrWebhookEndpoints();
@@ -349,6 +360,7 @@ app.MapArrWebhookEndpoints();
 app.MapCalibrationEndpoints();
 
 app.MapMediaAndQueueEndpoints();
+app.MapLoggingEndpoints();
 app.MapBatchEndpoints();
 app.MapExactDuplicateEndpoints();
 
@@ -359,6 +371,7 @@ app.MapReplacementEndpoints();
 app.MapWorkerEndpoints();
 
 app.MapWorkerLeaseEndpoints();
+app.MapWorkerLogEndpoints();
 
 app.MapWorkerPerceptualSearchEndpoints();
 

@@ -4,6 +4,7 @@ using Microsoft.AspNetCore.StaticFiles;
 using Microsoft.EntityFrameworkCore;
 using Optimisarr.Api.Diagnostics;
 using Optimisarr.Api.Library;
+using Optimisarr.Api.Logging;
 using Optimisarr.Api.Metrics;
 using Optimisarr.Api.Queue;
 using Optimisarr.Api.Realtime;
@@ -178,11 +179,18 @@ internal static class SettingsEndpoints
             ConfigSnapshot snapshot,
             ConfigPortabilityService portability,
             ActivityMonitor activity,
+            LogHousekeeping logHousekeeping,
+            LogSecrets logSecrets,
             CancellationToken cancellationToken) =>
         {
             var result = await portability.ImportAsync(snapshot, cancellationToken);
-            // An import can change watchers, their viewer setting included.
+            // An import can change watchers, logging level/retention/folder, and stored credentials.
             activity.Invalidate();
+            if (result.Applied)
+            {
+                await logHousekeeping.ApplySettingsAsync(CancellationToken.None);
+                await logSecrets.ReloadAsync(CancellationToken.None);
+            }
             return result.Applied
                 ? Results.Ok(result)
                 : ApiErrors.BadRequest("settings.import.invalid", "The config file is invalid.", details: result.Errors);

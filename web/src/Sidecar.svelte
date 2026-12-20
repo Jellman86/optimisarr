@@ -424,7 +424,6 @@
 
       <footer class="flex flex-wrap items-center justify-between gap-x-6 gap-y-2 px-1 pt-2 text-xs text-ink-3">
         <Toggle bind:checked={theme.enhanced} label="Colour-blind mode" />
-        <a class="btn btn-sm btn-ghost -ml-2.5" href="/api/sidecar/diagnostics" download="optimisarr-sidecar-diagnostics.json">Export local diagnostics</a>
         <span class="font-mono">{status.name} · v{status.version}</span>
         <span>This page is read-only apart from pairing. Pause, drain and scheduling live on the server.</span>
       </footer>

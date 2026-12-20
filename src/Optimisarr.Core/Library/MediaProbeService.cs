@@ -1,3 +1,4 @@
+using Optimisarr.Core.Tools;
 using System.Diagnostics;
 using System.Globalization;
 using System.Text.Json;
@@ -188,6 +189,7 @@ public sealed class MediaProbeService : IMediaProbeService
             foreach (var argument in ProbeArguments(path))
                 process.StartInfo.ArgumentList.Add(argument);
 
+            using var trace = ToolTrace.Start(process.StartInfo);
             process.Start();
 
             var stdoutTask = process.StandardOutput.ReadToEndAsync(cancellationToken);
@@ -197,6 +199,7 @@ public sealed class MediaProbeService : IMediaProbeService
             stdout = await stdoutTask;
             stderr = await stderrTask;
             exitCode = process.ExitCode;
+            trace.Completed(exitCode, stderr, stdout);
         }
         catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException)
         {

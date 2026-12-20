@@ -19,7 +19,7 @@ class Workers:
         self.env = {**{k: v for k, v in os.environ.items() if not k.startswith("OPTIMISARR_")}, "OPTIMISARR_FFMPEG": ffmpeg, "OPTIMISARR_FFPROBE": ffprobe,
                     "OPTIMISARR_WEB_ENABLED": "false",
                     "OPTIMISARR_ACCEPTANCE_SERVER": server,
-                    "OPTIMISARR_DIAGNOSTIC_DIR": str(self.root / "diagnostics"),
+                    "OPTIMISARR_JOB_LOG_DIR": str(self.root / "job-logs"),
                     "OPTIMISARR_SERVER": server,
                     "OPTIMISARR_CONFIG_DIR": str(self.root / "discovery-config"),
                     "OPTIMISARR_SIDECAR_WORK": str(self.scratch_root / "discovery"),
@@ -73,7 +73,7 @@ class Workers:
                "OPTIMISARR_ENCODER": encoder,
                "OPTIMISARR_CONFIG_DIR": str(self.root / (name + "-config")),
                "OPTIMISARR_SIDECAR_WORK": str(self.scratch_root / name),
-               "OPTIMISARR_DIAGNOSTIC_DIR": str(self.root / (name + "-diagnostics")),
+               "OPTIMISARR_JOB_LOG_DIR": str(self.root / (name + "-job-logs")),
                "OPTIMISARR_ACCEPTANCE_ENCODER": encoder,
                "OPTIMISARR_ACCEPTANCE_SCRATCH": str(self.scratch_root / name)}
         if port:

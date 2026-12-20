@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Http.Headers;
 using System.Security.Cryptography;
+using Optimisarr.Core.Logging;
 
 namespace Optimisarr.Sidecar.Core.Session;
 
@@ -16,7 +17,7 @@ namespace Optimisarr.Sidecar.Core.Session;
 /// corrupted transfer into a clear local failure rather than a delivery the server discards after
 /// the machine has already spent an hour on the encode.</para>
 /// </summary>
-public sealed class JobTransfer(HttpClient http, DiagnosticJournal? diagnostics = null)
+public sealed class JobTransfer(HttpClient http)
 {
     private const string SourceHashHeader = "X-Optimisarr-Source-Sha256";
     private const string CandidateHashHeader = "X-Optimisarr-Candidate-Sha256";
@@ -54,7 +55,6 @@ public sealed class JobTransfer(HttpClient http, DiagnosticJournal? diagnostics 
         using var response = await http.SendAsync(
             request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
 
-        diagnostics?.Record(leaseId, "Worker.TransferOffset", offset: already, httpStatus: (int)response.StatusCode);
         if (response.StatusCode == HttpStatusCode.RequestedRangeNotSatisfiable)
         {
             if (expectedBytes is { } complete && already != complete)
@@ -76,6 +76,7 @@ public sealed class JobTransfer(HttpClient http, DiagnosticJournal? diagnostics 
         // append its first bytes onto what is already here and produce a corrupt source.
         var appending = already > 0 && response.StatusCode == HttpStatusCode.PartialContent;
         var offset = appending ? already : 0;
+        if (appending) JobLogWriter.Say("transfer", $"Carrying on with the original from {LogText.Size(already)}");
         var declaredLength = response.Content.Headers.ContentLength;
         if (expectedBytes is { } assigned)
         {
@@ -112,7 +113,6 @@ public sealed class JobTransfer(HttpClient http, DiagnosticJournal? diagnostics 
                 throw new SidecarException("The source transfer ended before its assigned byte count arrived.", recoverable: false);
         }
 
-        diagnostics?.Record(leaseId, "Worker.TransferAcknowledged", offset: new FileInfo(destination).Length, httpStatus: (int)response.StatusCode);
         return DeclaredHash(response);
     }
 
@@ -141,6 +141,7 @@ public sealed class JobTransfer(HttpClient http, DiagnosticJournal? diagnostics 
 
         await using (var file = File.OpenRead(candidatePath))
         {
+            if (offset > 0) JobLogWriter.Say("transfer", $"Carrying on from the {LogText.Size(offset)} the server already has");
             file.Seek(offset, SeekOrigin.Begin);
             var buffer = new byte[ChunkBytes];
 
@@ -165,7 +166,6 @@ public sealed class JobTransfer(HttpClient http, DiagnosticJournal? diagnostics 
                         chunk.Headers.Add(OffsetHeader, offset.ToString());
 
                         using var response = await http.SendAsync(chunk, cancellationToken);
-                        diagnostics?.Record(leaseId, response.IsSuccessStatusCode ? "Worker.TransferAcknowledged" : "Worker.RequestFailed", offset: offset, httpStatus: (int)response.StatusCode);
                         if (!response.IsSuccessStatusCode && WorthAnotherAttempt(response.StatusCode))
                         {
                             throw new SidecarException(
@@ -210,7 +210,6 @@ public sealed class JobTransfer(HttpClient http, DiagnosticJournal? diagnostics 
                 complete.Headers.Add(CandidateHashHeader, candidateSha256);
 
                 using var finished = await http.SendAsync(complete, cancellationToken);
-                diagnostics?.Record(leaseId, finished.IsSuccessStatusCode ? "Worker.TransferAcknowledged" : "Worker.RequestFailed", offset: total, httpStatus: (int)finished.StatusCode);
                 if (finished.IsSuccessStatusCode)
                 {
                     return true;
@@ -243,7 +242,7 @@ public sealed class JobTransfer(HttpClient http, DiagnosticJournal? diagnostics 
     private static async Task<T> RetryingAsync<T>(
         Func<Task<T>> step, CancellationToken cancellationToken)
     {
-        while (true)
+        for (var waited = false; ; waited = true)
         {
             cancellationToken.ThrowIfCancellationRequested();
             try
@@ -252,10 +251,12 @@ public sealed class JobTransfer(HttpClient http, DiagnosticJournal? diagnostics 
             }
             catch (SidecarException problem) when (problem.Recoverable)
             {
+                SayWaiting(waited, problem.Message);
                 await Task.Delay(RetryPause, cancellationToken);
             }
-            catch (HttpRequestException)
+            catch (HttpRequestException problem)
             {
+                SayWaiting(waited, problem.Message);
                 // The server is not answering at all, which is what a restart looks like from here
                 // before the proxy starts returning 502s.
                 await Task.Delay(RetryPause, cancellationToken);
@@ -268,6 +269,12 @@ public sealed class JobTransfer(HttpClient http, DiagnosticJournal? diagnostics 
         }
     }
 
+    /// <summary>Once for each step that has to wait, not once for every try.</summary>
+    private static void SayWaiting(bool alreadySaid, string why)
+    {
+        if (!alreadySaid) JobLogWriter.Say("transfer", $"Sending was interrupted and will be tried again: {why}", JobLogLevel.Warning);
+    }
+
     private async Task<long> HeldBytesAsync(
         StoredPairing pairing, Guid leaseId, CancellationToken cancellationToken)
     {
@@ -277,7 +284,6 @@ public sealed class JobTransfer(HttpClient http, DiagnosticJournal? diagnostics 
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", pairing.Credential);
 
         using var response = await http.SendAsync(request, cancellationToken);
-        if (!response.IsSuccessStatusCode) diagnostics?.Record(leaseId, "Worker.RequestFailed", httpStatus: (int)response.StatusCode);
         if (response.StatusCode == HttpStatusCode.NotFound)
         {
             // An older server offers no resumable delivery at all, so it holds nothing and the
@@ -298,7 +304,6 @@ public sealed class JobTransfer(HttpClient http, DiagnosticJournal? diagnostics 
         var body = await response.Content.ReadAsStringAsync(cancellationToken);
         using var document = System.Text.Json.JsonDocument.Parse(body);
         var held = document.RootElement.TryGetProperty("bytes", out var bytes) ? bytes.GetInt64() : 0;
-        diagnostics?.Record(leaseId, "Worker.TransferOffset", offset: held, httpStatus: (int)response.StatusCode);
         return held;
     }
 

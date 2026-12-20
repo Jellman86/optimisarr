@@ -696,7 +696,7 @@ internal sealed class BlindCalibrationService(
 
         await using var scope = scopeFactory.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<OptimisarrDbContext>();
-        await using var write = await db.BeginDiagnosticWriteAsync(cancellationToken);
+        await using var write = await db.BeginWriteAsync(cancellationToken);
         // Another deletion may have completed while this request waited for the writer.
         if (!_sessions.ContainsKey(id)) return false;
         var root = Path.Combine(_workRoot, "calibration", id.ToString("N"));

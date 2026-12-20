@@ -17,5 +17,6 @@ public static class WorkerProtocol
     // Protocol 14 fixes soundtrack duration qualification and near-start decoder pre-roll.
     // Protocol 15 accepts a bounded keyframe interval (-g).
     // Protocol 16 accepts AMD AMF's constant-quality quantisers (-qp_i, -qp_p).
-    public const int Maximum = 16;
+    // Protocol 17 sends this worker's own lines for a job's log.
+    public const int Maximum = 17;
 }

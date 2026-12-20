@@ -54,7 +54,7 @@ public sealed class DedupeCleanupConcurrencyTests : IAsyncLifetime
     public async Task Cleanup_waits_for_a_separate_writer_and_observes_its_committed_reservation()
     {
         await using var writer = new OptimisarrDbContext(_options);
-        await using var transaction = await writer.BeginDiagnosticWriteAsync();
+        await using var transaction = await writer.BeginWriteAsync();
         var action = new DedupeAction { Id = Guid.NewGuid(), ReviewKey = new('a', 64), ScopeKey = new('b', 64), PlanHash = new('c', 64) };
         writer.DedupeActions.Add(action);
         writer.DedupeFileClaims.Add(new() { ActionId = action.Id, Key = FileClaimKeys.Media(2) });
@@ -111,10 +111,10 @@ public sealed class DedupeCleanupConcurrencyTests : IAsyncLifetime
         var store = _services.GetRequiredService<DedupeJournalStore>();
         var plan = Plan;
         Assert.Equal(DedupePreparationResult.Created, await store.TryPrepareAsync(plan, default));
-        await using (var write = await db.BeginDiagnosticWriteAsync())
+        await using (var write = await db.BeginWriteAsync())
             Assert.Null(await FileMutationGuard.TryAcquireAsync(db, claims, 2, [CopyPath], default));
         Assert.True(await store.CancelPreparedAsync(plan.Id, default));
-        await using var retry = await db.BeginDiagnosticWriteAsync();
+        await using var retry = await db.BeginWriteAsync();
         using var held = await FileMutationGuard.TryAcquireAsync(db, claims, 2, [CopyPath], default);
         Assert.NotNull(held);
     }
@@ -144,7 +144,7 @@ public sealed class DedupeCleanupConcurrencyTests : IAsyncLifetime
         db.DedupeActions.Add(action);
         if (addClaim) db.DedupeFileClaims.Add(new() { ActionId = action.Id, Key = FileClaimKeys.Media(999) });
         await db.SaveChangesAsync();
-        await using var write = await db.BeginDiagnosticWriteAsync();
+        await using var write = await db.BeginWriteAsync();
         using (var guard = await FileMutationGuard.TryAcquireRecursiveCleanupAsync(db, claims, default))
             Assert.Equal(allowed, guard is not null);
         using var retry = claims.TryAcquire(["after guard"]);
@@ -155,7 +155,7 @@ public sealed class DedupeCleanupConcurrencyTests : IAsyncLifetime
     public async Task Recursive_cleanup_observes_a_separate_writers_reservation_before_deleting_any_descendant()
     {
         await using var writer = new OptimisarrDbContext(_options);
-        await using var transaction = await writer.BeginDiagnosticWriteAsync();
+        await using var transaction = await writer.BeginWriteAsync();
         var action = new DedupeAction { Id = Guid.NewGuid(), ReviewKey = new('a', 64), ScopeKey = new('b', 64), PlanHash = new('c', 64) };
         writer.DedupeActions.Add(action);
         writer.DedupeFileClaims.Add(new() { ActionId = action.Id, Key = FileClaimKeys.Path(CopyPath, false) });
@@ -198,7 +198,7 @@ public sealed class DedupeCleanupConcurrencyTests : IAsyncLifetime
     {
         var options = new DbContextOptionsBuilder<OptimisarrDbContext>(_options).AddInterceptors(_pause).Options;
         await using var db = new OptimisarrDbContext(options);
-        await using var write = await db.BeginDiagnosticWriteAsync();
+        await using var write = await db.BeginWriteAsync();
         using var guard = await FileMutationGuard.TryAcquireRecursiveCleanupAsync(db, new FileOperationClaims(), default);
         if (guard is null) return false;
         Directory.Delete(Path.GetDirectoryName(CopyPath)!, recursive: true);
@@ -212,7 +212,7 @@ public sealed class DedupeCleanupConcurrencyTests : IAsyncLifetime
     public async Task Cancellation_during_recursive_reservation_reads_releases_the_exclusive_claim()
     {
         await using var db = new OptimisarrDbContext(_options);
-        await using var write = await db.BeginDiagnosticWriteAsync();
+        await using var write = await db.BeginWriteAsync();
         var claims = new FileOperationClaims();
         using var cancellation = new CancellationTokenSource();
         cancellation.Cancel();

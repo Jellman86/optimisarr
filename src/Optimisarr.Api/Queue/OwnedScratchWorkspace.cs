@@ -46,7 +46,7 @@ internal sealed class OwnedScratchWorkspace : IAsyncDisposable
         if (!OwnedScratchNames.Purposes.Contains(purpose)) throw new ArgumentException("Unknown scratch purpose.", nameof(purpose));
         await using var scope = scopes.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<OptimisarrDbContext>();
-        await using var write = await db.BeginDiagnosticWriteAsync(token);
+        await using var write = await db.BeginWriteAsync(token);
         var job = await db.Jobs.AsNoTracking().SingleOrDefaultAsync(j => j.Id == jobId, token);
         if (job is null || job.ExecutionAttempt != attempt
             || job.Status is not (JobStatus.Probing or JobStatus.Transcoding or JobStatus.Verifying))
@@ -103,7 +103,7 @@ internal sealed class OwnedScratchWorkspace : IAsyncDisposable
         {
             await using var scope = _scopes.CreateAsyncScope();
             var db = scope.ServiceProvider.GetRequiredService<OptimisarrDbContext>();
-            await using var write = await db.BeginDiagnosticWriteAsync();
+            await using var write = await db.BeginWriteAsync();
             var job = await db.Jobs.AsNoTracking().SingleOrDefaultAsync(j => j.Id == _jobId, CancellationToken.None);
             if (!OwnerMatches(job)) return false;
             var deleted = await QueueOutputCleanup.TryDiscardScratchAsync(db, _claims, job!, path, _workRoot,
@@ -129,7 +129,7 @@ internal sealed class OwnedScratchWorkspace : IAsyncDisposable
                 if (!await TryDeleteAsync(path)) return;
             await using var scope = _scopes.CreateAsyncScope();
             var db = scope.ServiceProvider.GetRequiredService<OptimisarrDbContext>();
-            await using var write = await db.BeginDiagnosticWriteAsync();
+            await using var write = await db.BeginWriteAsync();
             var job = await db.Jobs.AsNoTracking().SingleOrDefaultAsync(j => j.Id == _jobId, CancellationToken.None);
             if (!OwnerMatches(job) || _files.Count != 0 || !MarkerMatches()) return;
             // Acquire one scoped claim covering both marker deletion and non-recursive directory

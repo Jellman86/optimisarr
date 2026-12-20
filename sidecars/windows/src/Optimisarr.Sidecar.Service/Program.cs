@@ -509,8 +509,8 @@ public static class Program
         // behind the same 30-second timeout as a check-in, and a check-in must not queue behind a
         // 40 GB download on a connection-limited handler.
         var bulk = new HttpClient { Timeout = Timeout.InfiniteTimeSpan };
-        var client = seams?.Client ?? new SidecarClient(new HttpClient { Timeout = TimeSpan.FromSeconds(30) }, new DiagnosticJournal(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
-            "Optimisarr", "Sidecar"), FindFfmpeg(), Path.Combine(Path.GetDirectoryName(FindFfmpeg() ?? "") ?? "", "ffprobe.exe")));
+        var client = seams?.Client ?? new SidecarClient(new HttpClient { Timeout = TimeSpan.FromSeconds(30) }, new JobLogSpool(Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "Optimisarr", "Sidecar", "job-logs")));
         var store = seams?.Store ?? new DpapiCredentialStore();
         Func<MachineLoad?> load = seams?.Load ?? new MachineLoadSampler().Sample;
         Func<TimeSpan, CancellationToken, Task> delay = seams?.Delay ?? Task.Delay;
@@ -529,7 +529,7 @@ public static class Program
 
         var runner = new JobRunner(
             client,
-            new JobTransfer(bulk, client.Diagnostics),
+            new JobTransfer(bulk),
             new ProcessTranscoder(),
             FindFfmpeg() ?? "ffmpeg.exe",
             scratch,

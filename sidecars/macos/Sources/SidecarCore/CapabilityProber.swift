@@ -20,15 +20,19 @@ public struct ProcessCommandRunner: CommandRunner {
         process.standardOutput = pipe
         process.standardError = pipe
 
+        let record = ToolRunRecord.begin(executable, arguments)
         do {
             try process.run()
         } catch {
+            record?.completed(-1, output: error.localizedDescription)
             return (-1, error.localizedDescription)
         }
 
         let data = pipe.fileHandleForReading.readDataToEndOfFile()
         process.waitUntilExit()
-        return (process.terminationStatus, String(decoding: data, as: UTF8.self))
+        let output = String(decoding: data, as: UTF8.self)
+        record?.completed(process.terminationStatus, output: output)
+        return (process.terminationStatus, output)
     }
 }
 

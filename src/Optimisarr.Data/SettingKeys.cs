@@ -148,4 +148,24 @@ public static class SettingKeys
 
     /// <summary>Lifetime sum of optimised sizes for files whose optimised version is/was in place.</summary>
     public const string LifetimeOptimisedBytes = "stats.lifetimeOptimisedBytes";
+
+    // --- Logging (Optimisarr.Core.Logging.LoggingOptions). ---
+
+    /// <summary>Normal or Verbose.</summary>
+    public const string LoggingLevel = "logging.level";
+
+    /// <summary>The folder chosen in the web app. Belongs to this machine, so it is never exported.</summary>
+    public const string LoggingFolder = "logging.folder";
+
+    /// <summary>Days a finished job's log is kept; 0 keeps it until the job is deleted.</summary>
+    public const string LoggingKeepDays = "logging.keepDays";
+
+    /// <summary>Space all logs together may use, in MB.</summary>
+    public const string LoggingMaxMegabytes = "logging.maxMegabytes";
+
+    /// <summary>JSON list of folders that may still hold logs, so a changed folder's logs are found and moved.</summary>
+    public const string LoggingFoldersUsed = "logging.foldersUsed";
+
+    /// <summary>When this server first wrote job logs. A job that finished earlier never had one.</summary>
+    public const string LoggingStartedAt = "logging.startedAt";
 }

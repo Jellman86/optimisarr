@@ -2,6 +2,7 @@ using System.Diagnostics;
 using Microsoft.AspNetCore.SignalR;
 using Microsoft.EntityFrameworkCore;
 using Optimisarr.Api.Deduplication;
+using Optimisarr.Api.Logging;
 using Optimisarr.Api.Queue;
 using Optimisarr.Api.Realtime;
 using Optimisarr.Core.Workers;
@@ -31,7 +32,8 @@ internal sealed class LibraryRemovalService(
     QueueDispatcher dispatcher,
     PreviewService previews,
     BlindCalibrationService calibrations,
-    IHubContext<JobsHub> hub)
+    IHubContext<JobsHub> hub,
+    JobLogStore? jobLogs = null)
 {
     private static readonly TimeSpan StopBudget = TimeSpan.FromSeconds(10);
 
@@ -94,9 +96,14 @@ internal sealed class LibraryRemovalService(
             .AnyAsync(j => j.WorkOutputPath != null || JobEnqueueService.ActiveStatuses.Contains(j.Status), token)) return inUse;
 
         // Only history with nothing left to restore remains; the schema keeps its jobs until it goes.
+        var jobIds = await JobsOf(libraryId).AsNoTracking().Select(j => j.Id).ToListAsync(token);
         await ReplacementsOf(libraryId).ExecuteDeleteAsync(token);
         await db.Libraries.Where(l => l.Id == libraryId).ExecuteDeleteAsync(token);
         await transaction.CommitAsync(token);
+        if (jobLogs is not null)
+        {
+            foreach (var jobId in jobIds) jobLogs.Forget(jobId);
+        }
         return new(LibraryRemovalStatus.Removed);
     }
 

@@ -55,7 +55,7 @@ try {
  }),'base64');await mediaPage.close()
  for(const scheme of schemes){
  let calibrationKind='Video',calibrationLibrary=1
- let queueStatus=f.queue,watcher={...f.watcher}
+ let queueStatus=f.queue,watcher={...f.watcher},specialJob=null
  const sessionId='11111111-1111-1111-1111-111111111111'
  function comparison(){return {id:sessionId,libraryId:calibrationLibrary,mediaFileId:1,source:calibrationKind==='Image'?'Lumen landscape.png':f.files[0].relativePath,mediaKind:calibrationKind,status:'Comparing',preparationProgress:1,preparationState:'Working',error:null,result:null,variants:['ORIGINAL','A','B','C','D',...(calibrationKind==='Image'?['E']:[])].map((name,index)=>({name,isOriginal:index===0,diagnostics:null,samples:Array.from({length:calibrationKind==='Image'?1:3},(_,scene)=>({sampleNumber:scene+1,sampleCount:calibrationKind==='Image'?1:3,durationSeconds:calibrationKind==='Image'?0:12,url:`/api/calibration/${sessionId}/variants/${name}/samples/${scene}/content`,startSeconds:0,gainDb:0}))}))}}
  const context=await browser.newContext({viewport:{width:1440,height:1000},deviceScaleFactor:1,colorScheme:scheme,reducedMotion:'reduce',locale:'en-GB',timezoneId:'UTC'})
@@ -71,11 +71,11 @@ try {
   if(path==='/api/setup')return json(route,{version:1,completedStep:5,currentStep:5,stepCount:5,completed:true})
   if(path==='/api/health')return json(route,{status:'healthy',service:'optimisarr',version:f.applicationVersion})
   if(path==='/api/settings')return json(route,f.settings)
+  if(path==='/api/settings/logging')return json(route,f.loggingSettings)
+  if(/^\/api\/(jobs\/\d+\/log|logs\/server)\/entries$/.test(path))return json(route,f.jobLog)
   if(path==='/api/settings/appearance')return json(route,{brandStyle:'pulse'})
   if(path==='/api/results')return json(route,f.results)
   if(path==='/api/results/daily')return json(route,f.dailyResults)
-  if(path==='/api/diagnostics/capture')return json(route,null)
-  if(path==='/api/diagnostics/captures')return json(route,[])
   if(path==='/api/settings/cleanup')return json(route,{retentionDays:14,dryRunMode:true,failedOutputCount:1,failedOutputBytes:2e9,quarantinedOriginalCount:0,quarantinedOriginalBytes:0,planToken:'documentation',totalCount:1,totalBytes:2e9})
   if(path==='/api/system/tools')return json(route,{tools:f.tools})
   if(path==='/api/system/hardware')return json(route,{hardware:f.hardware})
@@ -86,7 +86,7 @@ try {
   }
   if(/^\/api\/jobs\/\d+$/.test(path)) {
    const id=Number(path.split('/').pop())
-   const match=f.jobs.find(job=>job.id===id)
+   const match=(specialJob&&specialJob.id===id?specialJob:null)??f.jobs.find(job=>job.id===id)
    return match?json(route,match):route.fulfill({status:404,contentType:'application/json',body:'{}'})
   }
   if(path==='/api/jobs/failures')return json(route,[{category:'Verification',description:'The output did not meet a required verification gate.',count:1,samples:[{jobId:6,mediaFileId:6,relativePath:f.files[5].relativePath,jobType:'Normal',errorMessage:f.jobs[5].errorMessage,verificationChecks:[]}]}])
@@ -100,6 +100,7 @@ try {
   if(path==='/api/exclusions')return json(route,[{id:1,mediaFileId:6,libraryId:1,path:'/data/films/'+f.files[5].relativePath,relativePath:f.files[5].relativePath,source:'RepeatedFailures',reason:'Quality target not met after the recovery retry. Original retained.',createdAt:f.when}])
   if(/^\/api\/media\/\d+\/plan$/.test(path))return json(route,f.plan)
   if(path==='/api/settings/dry-run-unlock')return json(route,f.unlockEffects)
+  const oneFile=path.match(/^\/api\/inventory\/(\d+)$/);if(oneFile){const file=f.files[Number(oneFile[1])-1];return json(route,{file,eligible:file.id!==3,reason:file.id===3?'Already uses the target codec.':'Video qualifies for the library’s HEVC target.'})}
   if(path==='/api/inventory')return json(route,{items:f.files.map(file=>({file,eligible:file.id!==3,reason:file.id===3?'Already uses the target codec.':'Video qualifies for the library’s HEVC target.'})),total:f.files.length,counts:{all:f.files.length,eligible:7,skipped:1,unprobed:0,interlaced:0}})
   if(path==='/api/replacements')return json(route,f.replacements)
   if(path==='/api/quarantine/duplicates')return json(route,[])
@@ -157,44 +158,41 @@ try {
  await page.getByRole('radio',{name:'Replace the original automatically',exact:true}).click();await expect(page.getByRole('dialog',{name:'Do you really, really mean it?'})).toBeVisible();await shot('auto-accept-confirmation','dialog');await page.keyboard.press('Escape')
  await page.setViewportSize({width:2048,height:1167});await go('/libraries/1/configure');await page.getByRole('button',{name:/^Candidates/}).click();await shot('library-candidates');await page.getByRole('button',{name:/^Excluded/}).click();await shot('library-excluded')
  await page.setViewportSize({width:1440,height:1000})
- await go('/inventory');await expect(page.getByRole('button',{name:/Lumen Coast.mkv/})).toBeVisible();await shot('inventory',null);await shot('inventory-main');await page.getByRole('button',{name:/Lumen Coast.mkv/}).click();await expect(page.getByRole('dialog')).toBeVisible();await shot('inventory-detail','dialog')
- await page.getByRole('dialog').getByRole('link',{name:'Optimise this file…',exact:true}).click();await expect(page.locator('[data-one-file-plan]')).toBeVisible();await page.setViewportSize({width:1440,height:1500});await shot('optimise-file');await page.setViewportSize({width:1440,height:1000})
+ await go('/inventory');await expect(page.getByRole('link',{name:/Lumen Coast.mkv/})).toBeVisible();await shot('inventory',null);await shot('inventory-main');await page.getByRole('link',{name:/Lumen Coast.mkv/}).click();await expect(page.locator('[data-file-details]')).toBeVisible();await shot('inventory-detail')
+ await page.getByRole('link',{name:'Optimise this file…',exact:true}).click();await expect(page.locator('[data-one-file-plan]')).toBeVisible();await page.setViewportSize({width:1440,height:1500});await shot('optimise-file');await page.setViewportSize({width:1440,height:1000})
  await page.route('**/api/libraries',route=>json(route,[...f.libraries,f.duplicateArchive]))
  await page.route('**/api/media/*/thumbnail',route=>route.fulfill({contentType:'image/svg+xml',body:f.artwork(['1','3'].includes(new URL(route.request().url()).pathname.split('/')[3])?'1':'3')}))
  await page.setViewportSize({width:1440,height:3200});await go('/libraries/1/duplicates');await page.reload();await expect(page.getByText('Archive/Lumen Coast copy.mkv',{exact:true})).toBeVisible();await shot('exact-copies','.duplicate-view')
  await page.unroute('**/api/libraries');await page.unroute('**/api/media/*/thumbnail');await page.setViewportSize({width:1440,height:1000})
- await go('/queue');await expect(page.getByRole('region',{name:'Working now'})).toBeVisible();await shot('queue',null);await shot('queue-main');await shot('queue-working-job','[aria-label="Working now"]');await page.getByRole('region',{name:'Working now'}).getByRole('button',{name:'View job',exact:true}).click();await expect(page.getByRole('dialog')).toBeVisible();await shot('queue-detail','dialog');await page.keyboard.press('Escape')
- await page.locator('#queue-job-2').click();await expect(page.locator('[data-job-result="passed"]')).toBeVisible();await page.setViewportSize({width:1440,height:1500});await shot('job-result','dialog');await page.keyboard.press('Escape');await page.setViewportSize({width:1440,height:1000})
+ await go('/queue');await expect(page.getByRole('region',{name:'Working now'})).toBeVisible();await shot('queue',null);await shot('queue-main');await shot('queue-working-job','[aria-label="Working now"]');await page.getByRole('region',{name:'Working now'}).getByRole('link',{name:'View job',exact:true}).click();await expect(page.locator('[data-job-details]')).toBeVisible();await shot('queue-detail');await go('/queue')
+ await page.locator('#queue-job-2').click();await expect(page.locator('[data-job-result="passed"]')).toBeVisible();await page.setViewportSize({width:1440,height:1500});await shot('job-result');await go('/queue');await page.setViewportSize({width:1440,height:1000})
  await page.setViewportSize({width:390,height:1000});await shot('queue-mobile',null);await page.setViewportSize({width:1440,height:1000})
  await page.route('**/api/libraries',route=>json(route,f.libraries.map(library=>library.id===1?{...library,autoEnqueueEnabled:true,autoReplace:true}:library)))
  await go('/schedule');await expect(page.getByRole('region',{name:'Auto-optimise windows'})).toBeVisible();await shot('schedule');await page.unroute('**/api/libraries')
  await go('/quarantine');await shot('quarantine',null);await shot('quarantine-main');await page.setViewportSize({width:1440,height:1500});await go('/quarantine/1');await expect(page.locator('[data-quarantine-review]')).toBeVisible();await expect.poll(()=>page.locator('video').evaluateAll(videos=>videos.every(v=>v.readyState>=2))).toBe(true);await page.getByRole('button',{name:'Play both',exact:true}).click();await page.waitForTimeout(250);await page.getByRole('button',{name:'Pause both',exact:true}).click();await expect.poll(()=>page.locator('video').evaluateAll(videos=>videos.every(v=>!v.seeking))).toBe(true);await shot('quarantine-review');await page.getByRole('heading',{name:'Verification',exact:true}).scrollIntoViewIfNeeded();await shot('quarantine-verification','section:has(> div > #quarantine-verification)');await page.setViewportSize({width:1440,height:1000})
  await go('/settings');await shot('settings')
- for(const [room,name]of[['encoding','settings-general'],['files','settings-files'],['media-servers','settings-connections'],['download-managers','settings-downloads'],['notifications','settings-notifications'],['workers','settings-workers'],['system','settings-system']]){await go('/settings/'+room);await expect(page.getByRole('button',{name:'All settings',exact:true})).toBeVisible();if(room==='encoding')await page.locator('.workload-details summary').click();await shot(name)}
+ for(const [room,name]of[['encoding','settings-general'],['files','settings-files'],['media-servers','settings-connections'],['download-managers','settings-downloads'],['notifications','settings-notifications'],['workers','settings-workers'],['system','settings-system']]){await go('/settings/'+room);await expect(page.getByRole('navigation',{name:'Breadcrumb'})).toBeVisible();if(room==='encoding')await page.locator('.workload-details summary').click();await shot(name)}
  await go('/settings/system');await page.getByRole('heading',{name:'Tools',exact:true}).scrollIntoViewIfNeeded();await shot('settings-tools','[data-config-section]:has(h2:text-is("Tools"))');await aliases('settings-tools',['tools']);await page.getByRole('heading',{name:'Hardware acceleration',exact:true}).scrollIntoViewIfNeeded();await page.locator('#global-hardware').evaluate(el=>el.scrollIntoView({block:'start'}));await page.waitForTimeout(100);const hardwareBounds=await page.locator('#global-hardware').boundingBox(),encoderBounds=await page.locator('#global-encoders').boundingBox();await page.screenshot({path:resolve(output,`optimisarr-settings-hardware-${scheme}.png`),clip:{x:hardwareBounds.x,y:hardwareBounds.y,width:hardwareBounds.width,height:encoderBounds.y+encoderBounds.height-hardwareBounds.y},animations:'disabled'});captured.push(`optimisarr-settings-hardware-${scheme}.png`)
  await page.getByRole('heading',{name:'Backup & restore',exact:true}).scrollIntoViewIfNeeded();await shot('settings-backup','[data-config-section]:has(h2:text-is("Backup & restore"))')
- const diagnosticCapture={id:'22222222-2222-4222-8222-222222222222',status:'Recording',startedAt:'2026-09-17T11:20:00Z',expiresAt:'2026-09-18T11:20:00Z',stoppedAt:null,scopedJobId:null,includePaths:false,eventsStored:146,maximumEvents:10000,eventLimitReached:false,pinned:false,bytesStored:78620,maximumBytes:4194304}
- await go('/settings/system');await shot('diagnostics-settings','#diagnostic-capture')
- await page.route('**/api/diagnostics/capture',route=>json(route,diagnosticCapture));await page.route('**/api/diagnostics/captures',route=>json(route,[diagnosticCapture]))
- await page.reload();await expect(page.locator('#diagnostic-capture')).toContainText('Recording diagnostics');await shot('diagnostics-recording','#diagnostic-capture')
- await page.setViewportSize({width:390,height:1800});await shot('diagnostics-mobile','#diagnostic-capture');await page.setViewportSize({width:1440,height:1000})
- await page.unroute('**/api/diagnostics/capture');await page.unroute('**/api/diagnostics/captures');await page.reload();await go('/settings/system')
+ await go('/settings/system');await shot('settings-logging','#logging')
+ await go('/queue');await page.locator('#queue-job-2').click();await page.locator('[data-job-log]').getByRole('button',{name:'Open log'}).click();await expect(page.locator('[data-log-attempt="2"]')).toBeVisible();await page.locator('[data-log-dialog] details summary').first().click();await page.locator('[data-log-dialog] [role=region]').evaluate(body=>{body.scrollTop=0});await shot('job-log','[data-log-dialog]')
+ await page.setViewportSize({width:390,height:1000});await shot('job-log-mobile','[data-log-dialog]');await page.locator('[data-log-dialog]').getByRole('button',{name:'Close'}).click();await page.setViewportSize({width:1440,height:1000});await go('/settings/system')
  await page.setViewportSize({width:1440,height:1250});await go('/libraries/1/quality-check');await expect(page.getByRole('button',{name:'Prepare blind samples'})).toBeVisible();await shot('personal-quality-check');await page.getByRole('button',{name:'Prepare blind samples'}).click();await expect(page.locator('video')).toBeVisible();await expect.poll(()=>page.locator('video').evaluate(v=>v.readyState>=2)).toBe(true);await shot('personal-quality-video');await go('/libraries/4/quality-check');await page.getByRole('button',{name:'Prepare blind samples'}).click();await expect(page.locator('main img').first()).toBeVisible();await shot('personal-quality-image')
- await page.route('**/api/jobs?*',route=>json(route,[f.audioJob]));await page.route('**/api/jobs',route=>json(route,[f.audioJob]));
- await page.setViewportSize({width:1440,height:1000});await go('/queue');await page.locator('tbody tr').first().getByRole('button').first().click();
- await expect(page.getByRole('region',{name:'Audio quality report',exact:true})).toBeVisible();await shot('audio-report','[aria-label="Audio quality report"]');await page.keyboard.press('Escape')
+ specialJob=f.audioJob;await page.route('**/api/jobs?*',route=>json(route,[f.audioJob]));await page.route('**/api/jobs',route=>json(route,[f.audioJob]));
+ await page.setViewportSize({width:1440,height:1000});await go(`/queue/${f.audioJob.id}`);
+ await expect(page.getByRole('region',{name:'Audio quality report',exact:true})).toBeVisible();await shot('audio-report','[aria-label="Audio quality report"]')
  await go('/libraries/4/configure/images');await expect(page.locator('#lib-image-perceptual-score')).toHaveValue('80');await shot('image-quality-settings','#library-image-quality')
- await page.route('**/api/jobs?*',route=>json(route,[f.imageQualityJob]));await page.route('**/api/jobs',route=>json(route,[f.imageQualityJob]));
- await go('/queue');await page.getByRole('button',{name:'View job',exact:true}).click();await expect(page.getByRole('region',{name:'Image quality report',exact:true})).toBeVisible();await shot('image-quality-report','[aria-label="Image quality report"]');await page.keyboard.press('Escape')
+ specialJob=f.imageQualityJob;await page.route('**/api/jobs?*',route=>json(route,[f.imageQualityJob]));await page.route('**/api/jobs',route=>json(route,[f.imageQualityJob]));
+ await go(`/queue/${f.imageQualityJob.id}`);await expect(page.getByRole('region',{name:'Image quality report',exact:true})).toBeVisible();await shot('image-quality-report','[aria-label="Image quality report"]')
  await go('/libraries/3/configure/audio');await expect(page.locator('[data-audio-encoding-preset]')).toBeVisible();await shot('audio-encoding-presets','[data-setting-row]:has([data-audio-encoding-preset])')
  await expect(page.locator('#lib-audio-quality-limit')).toHaveValue('0.005');await shot('audio-quality-settings','[data-setting-row]:has(#lib-audio-quality-stop)')
- await page.route('**/api/jobs?*',route=>json(route,[f.audioGatedJob]));await page.route('**/api/jobs',route=>json(route,[f.audioGatedJob]));
- await go('/queue');await page.locator('tbody tr').first().getByRole('button').first().click();await expect(page.getByRole('region',{name:'Audio quality report',exact:true})).toContainText('Blocked');await shot('audio-gate','[aria-label="Audio quality report"]');await page.keyboard.press('Escape')
+ specialJob=f.audioGatedJob;await page.route('**/api/jobs?*',route=>json(route,[f.audioGatedJob]));await page.route('**/api/jobs',route=>json(route,[f.audioGatedJob]));
+ await go(`/queue/${f.audioGatedJob.id}`);await expect(page.getByRole('region',{name:'Audio quality report',exact:true})).toContainText('Blocked');await shot('audio-gate','[aria-label="Audio quality report"]')
 
- await page.route('**/api/jobs?*',route=>json(route,[f.soundtrackJob]));await page.route('**/api/jobs',route=>json(route,[f.soundtrackJob]));
- await page.setViewportSize({width:1440,height:1900});await go('/queue');await page.reload();await page.getByRole('button',{name:'View job',exact:true}).first().click();
+ specialJob=f.soundtrackJob;await page.route('**/api/jobs?*',route=>json(route,[f.soundtrackJob]));await page.route('**/api/jobs',route=>json(route,[f.soundtrackJob]));
+ await page.setViewportSize({width:1440,height:1900});await go(`/queue/${f.soundtrackJob.id}`);await page.reload();await expect(page.locator('main .page-pending')).toHaveCount(0,{timeout:15_000});
  await expect(page.locator('[aria-label="Soundtrack quality report"]')).toContainText('Director commentary');
- await shot('soundtrack-report','[aria-label="Soundtrack quality report"]');await page.keyboard.press('Escape');await page.setViewportSize({width:1440,height:1000});
+ await shot('soundtrack-report','[aria-label="Soundtrack quality report"]');specialJob=null;await page.setViewportSize({width:1440,height:1000});
  await page.route('**/api/libraries',route=>json(route,f.libraries.map(library=>library.id===1?{...library,
    soundtrackQualityReportingEnabled:true,soundtrackQualityGateEnabled:true,maximumSoundtrackQualityDistance:0.005}:library)));
  await go('/libraries/1/configure/audio');await expect(page.locator('#lib-soundtrack-quality-limit')).toHaveValue('0.005');
@@ -232,7 +230,7 @@ try {
   command:'cd web && node scripts/capture-docs.mjs',applicationVersion:f.applicationVersion,capturedOn:new Date().toISOString().slice(0,10),
   uiRevision:execFileSync('git',['rev-parse','HEAD'],{cwd:web,encoding:'utf8'}).trim(),
   uiWorkingTreeModified:execFileSync('git',['status','--porcelain','--','web/src','web/scripts'],{cwd:resolve(web,'..'),encoding:'utf8'}).trim().length>0,
-  viewport:{width:1440,height:1000},libraryViewport:{width:2048,height:1167},mobileViewport:{width:390,height:1000},diagnosticMobileViewport:{width:390,height:1800},reviewViewport:{width:1440,height:1500},qualityViewport:{width:1440,height:1250},
+  viewport:{width:1440,height:1000},libraryViewport:{width:2048,height:1167},mobileViewport:{width:390,height:1000},reviewViewport:{width:1440,height:1500},qualityViewport:{width:1440,height:1250},
   schemes,
   images:captured,
   sha256:Object.fromEntries(await Promise.all(captured.map(async file=>[file,createHash('sha256').update(await readFile(resolve(output,file))).digest('hex')]))),

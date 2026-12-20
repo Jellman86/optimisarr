@@ -13,7 +13,7 @@ internal static class RuntimeOutputCleanup
         OptimisarrDbContext db, FileOperationClaims claims, int jobId, int executionAttempt,
         string outputPath, string workRoot, Func<string, bool> isDirectoryReserved,
         Action<Job> prepareRetry, CancellationToken token,
-        string? rejectedProcessLog = null, string? rejectedError = null,
+        string? rejectedError = null,
         Func<int, bool>? isJobRunning = null)
     {
         RequireWriter(db);
@@ -29,7 +29,6 @@ internal static class RuntimeOutputCleanup
             // A reservation or sharing conflict is not a media failure. Preserve the measured
             // verdict/log and retry budget, and do not run failure tracking or auto-exclusion.
             job.Status = JobStatus.Failed;
-            if (rejectedProcessLog is not null) job.ProcessLog = rejectedProcessLog;
             if (rejectedError is not null) job.ErrorMessage = rejectedError;
             var reason = "Automatic retry deferred: the previous output is reserved, shared, or unavailable. "
                 + "Files and diagnostics were retained; resolve the conflict and retry the job.";

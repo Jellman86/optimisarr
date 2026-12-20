@@ -48,7 +48,6 @@ async function mockQueue(page: Page, jobs: ReturnType<typeof job>[]) {
   const requests: string[] = []
   await page.route('**/api/**', async (route: Route) => {
     const path = new URL(route.request().url()).pathname
-    if (path === '/api/diagnostics/captures') return json(route, [])
     if (path === '/api/auth/status') return json(route, { required: false })
     if (path === '/api/setup') return json(route, { version: 1, completedStep: 5, currentStep: 5, stepCount: 5, completed: true })
     if (path === '/api/jobs' && route.request().method() === 'GET') return json(route, jobs)

@@ -4,6 +4,7 @@
   import { i18n, t } from '../i18n/i18n.svelte'
   import { formatAbsoluteDateTime, formatDateTime, formatSize } from '../format'
   import Banner from '../components/Banner.svelte'
+  import Breadcrumbs from '../components/Breadcrumbs.svelte'
   import PageHeader from '../components/PageHeader.svelte'
   import OkMark from '../components/OkMark.svelte'
   import ExactCopyGroup from '../components/ExactCopyGroup.svelte'
@@ -211,18 +212,9 @@
   <!-- The view's grid gap already separates the header from the content; mb-1 tops it up to 24px. -->
   <PageHeader class="mb-1" title={i18n.m.duplicates.title} subtitle={i18n.m.duplicates.subtitle}>
     {#snippet eyebrow()}
-      <nav class="flex flex-wrap items-center gap-1.5 text-sm text-ink-3" aria-label={i18n.m.libraryWorkflow.breadcrumb}>
-        {#if routeLibraryId !== null}
-          <a class="focus-ring hit-target inline-flex items-center rounded text-ink-2 hover:text-accent" href="#/libraries">{i18n.m.nav.libraries}</a>
-          <span aria-hidden="true">/</span>
-          <a class="focus-ring hit-target inline-flex items-center rounded text-ink-2 hover:text-accent" href={`#/libraries/${routeLibraryId}/configure`}>{libraries.find(l => l.id === routeLibraryId)?.name ?? i18n.m.inventory.library_label}</a>
-          <span aria-hidden="true">/</span>
-        {:else}
-          <a class="focus-ring hit-target inline-flex items-center rounded text-ink-2 hover:text-accent" href="#/inventory">{i18n.m.nav.inventory}</a>
-          <span aria-hidden="true">/</span>
-        {/if}
-        <span aria-current="page">{i18n.m.duplicates.title}</span>
-      </nav>
+      <Breadcrumbs current={i18n.m.duplicates.title} trail={routeLibraryId !== null
+        ? [{ label: i18n.m.nav.libraries, href: '#/libraries' }, { label: libraries.find(l => l.id === routeLibraryId)?.name ?? i18n.m.inventory.library_label, href: `#/libraries/${routeLibraryId}/configure` }]
+        : [{ label: i18n.m.nav.inventory, href: '#/inventory' }]} />
     {/snippet}
   </PageHeader>
   <section class="card p-5 sm:p-6" aria-label={i18n.m.duplicates.title}>

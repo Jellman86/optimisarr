@@ -29,6 +29,7 @@
     minus: 'M5 12h14',
     download: 'M12 3v12m0 0l-4-4m4 4l4-4M4 21h16',
     upload: 'M12 21V9m0 0l-4 4m4-4l4 4M4 3h16',
+    log: 'M5 4h14v16H5zM8 8h8M8 12h8M8 16h5',
     folder: 'M3 7a2 2 0 012-2h4l2 2h8a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2z',
     clock: 'M12 7v5l3 2M21 12a9 9 0 11-18 0 9 9 0 0118 0z',
     waveform: 'M3 10v4M7 6v12M11 3v18M15 7v10M19 9v6M23 11v2',
@@ -41,6 +42,12 @@
     more: 'M12 6a1 1 0 100-2 1 1 0 000 2zM12 13a1 1 0 100-2 1 1 0 000 2zM12 20a1 1 0 100-2 1 1 0 000 2z',
     // A GPU/IC chip: outline, inner core, and pins on every side.
     gpu: 'M7 7h10v10H7z M10 10h4v4h-4z M9 4v3M15 4v3M9 17v3M15 17v3M4 9h3M4 15h3M17 9h3M17 15h3',
+    // A processor: the package, its core, and a pair of pins on every side.
+    cpu: 'M6 6h12v12H6z M10 10h4v4h-4z M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4',
+    // A graphics card: the board with its fan, and the bracket it is screwed in by.
+    card: 'M3 5v15M3 7h18v9H3M16 11.5a2.5 2.5 0 11-5 0 2.5 2.5 0 015 0zM7 16v3h6v-3',
+    // A disk: the case, the line across it, and its activity light.
+    drive: 'M5.5 5h13L22 13v6H2v-6zM2 13h20M6 16h.01M10 16h.01',
     // A snail: ground line, outer shell arc, inner spiral, and two antennae.
     snail: 'M3 17h9a5 5 0 10-5-5 3 3 0 103 3M14 9l2-3M17 8l2-2',
     // A no-entry sign: a circle struck through with a diagonal — "never do this".
