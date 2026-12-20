@@ -1685,7 +1685,7 @@ test('a full dashboard never scrolls sideways, down to the smallest phone and in
     stats: { readyToReplace: 3, byLibrary: [{ libraryId: 1, libraryName: 'A library with a remarkably long name', bytesSaved: 10 ** 12 }] },
     failures: [{ category: 'SizeSaving', description: '', count: 120, samples: [] }, { category: 'Verification', description: '', count: 24, samples: [] }],
   })
-  for (const locale of ['en', 'de', 'ru']) {
+  for (const locale of ['en', 'de', 'pl', 'ru']) {
     await page.addInitScript(code => localStorage.setItem('optimisarr:locale', code), locale)
     for (const width of [320, 390, 768, 1024, 1280]) {
       await page.setViewportSize({ width, height: 800 })

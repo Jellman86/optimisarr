@@ -253,7 +253,7 @@ const heading = (page: Page) => page.locator('#setup-content h1')
 const next = (page: Page) => page.getByRole('button', { name: 'Continue', exact: true })
 const check = (page: Page, key: string) => page.locator(`[data-setup-check="${key}"]`)
 
-for (const locale of ['en', 'de', 'es', 'fr', 'it', 'ja', 'pt', 'ru', 'zh']) {
+for (const locale of ['en', 'de', 'es', 'fr', 'it', 'ja', 'pl', 'pt', 'ru', 'zh']) {
   test(`${locale} last step fits a 390px viewport with usable controls`, async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 })
     await page.addInitScript(({ locale, dark }) => {
