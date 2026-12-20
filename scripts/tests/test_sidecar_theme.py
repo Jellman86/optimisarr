@@ -30,10 +30,26 @@ def block(css: str, selector: str) -> dict[str, str]:
     return {name: normalise(value) for name, value in DECLARATION.findall(body)}
 
 
+VAR_REF = re.compile(r"^var\((--[a-z0-9-]+)\)$")
+
+
+def resolve_vars(tokens: dict[str, str]) -> dict[str, str]:
+    resolved: dict[str, str] = {}
+    for name, value in tokens.items():
+        seen: set[str] = {name}
+        current = value
+        while (match := VAR_REF.match(current)) and match.group(1) in tokens and match.group(1) not in seen:
+            target = match.group(1)
+            seen.add(target)
+            current = tokens[target]
+        resolved[name] = current
+    return resolved
+
+
 def stylesheet_tokens() -> tuple[dict[str, str], dict[str, str]]:
     css = STYLESHEET.read_text(encoding="utf-8")
-    light = block(css, ":root {")
-    dark = {**light, **block(css, "html.dark,\n.scheme-dark {")}
+    light = resolve_vars(block(css, ":root {"))
+    dark = resolve_vars({**block(css, ":root {"), **block(css, "html.dark,\n.scheme-dark {")})
     return light, dark
 
 
