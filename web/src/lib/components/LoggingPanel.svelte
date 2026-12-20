@@ -1,7 +1,7 @@
 <script lang="ts">
   // How much is logged, where, and for how long. A setting held by an environment variable keeps its
   // place and shows the value in use, so nobody has to guess why it cannot be changed.
-  import { api, type LoggingSettings, type LogSetting } from '../api'
+  import { api, type LoggingSettings, type LogSetting, type Worker } from '../api'
   import { formatSize } from '../format'
   import { i18n, plural, t } from '../i18n/i18n.svelte'
   import Banner from './Banner.svelte'
@@ -32,11 +32,21 @@
   let message = $state<string | null>(null)
   let picking = $state(false)
   let logOpen = $state(false)
+  let workers = $state<Worker[]>([])
+  let logWorker = $state<Worker | null>(null)
 
   $effect(() => { void load() })
 
   async function load() {
-    try { adopt(await api.loggingSettings()); error = null }
+    try {
+      const [settings, workerList] = await Promise.all([
+        api.loggingSettings(),
+        api.workers().catch(() => [] as Worker[]),
+      ])
+      adopt(settings)
+      workers = workerList
+      error = null
+    }
     catch (cause) { error = cause instanceof Error ? cause.message : String(cause) }
   }
 
@@ -122,6 +132,16 @@
       <button type="button" class="btn" onclick={() => (logOpen = true)} aria-label={`${i18n.m.log.open}: ${i18n.m.settings.logging_server}`}>{i18n.m.log.open}</button>
     </SettingRow>
 
+    {#if workers.length > 0}
+      <SettingRow label={i18n.m.settings.logging_workers} sentence={i18n.m.settings.logging_workers_hint}>
+        <div class="flex flex-wrap gap-2" data-worker-log-buttons>
+          {#each workers as worker (worker.id)}
+            <button type="button" class="btn" onclick={() => (logWorker = worker)} aria-label={`${i18n.m.log.open}: ${worker.name}`}>{worker.name}</button>
+          {/each}
+        </div>
+      </SettingRow>
+    {/if}
+
     {#if changed || message}
       <div class="hairline-t mt-4 flex flex-wrap items-center justify-end gap-2 pt-4">
         {#if message && !changed}<span class="mr-auto inline-flex items-center gap-1.5 text-sm text-ink-2" role="status"><OkMark />{message}</span>{/if}
@@ -137,3 +157,4 @@
 
 {#if picking}<FolderPicker initialPath={folder} onSelect={path => { folder = path; picking = false }} onClose={() => (picking = false)} />{/if}
 {#if logOpen}<LogDialog source="server" live onclose={() => (logOpen = false)} />{/if}
+{#if logWorker}<LogDialog source={{ worker: logWorker.id }} name={logWorker.name} live={logWorker.online} onclose={() => (logWorker = null)} />{/if}

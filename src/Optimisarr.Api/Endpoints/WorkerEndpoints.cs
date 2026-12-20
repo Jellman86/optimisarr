@@ -477,6 +477,7 @@ internal static class WorkerEndpoints
         app.MapPost("/api/workers/{id:int}/forget", async (
             int id,
             OptimisarrDbContext db,
+            Optimisarr.Api.Logging.JobLogStore logStore,
             CancellationToken cancellationToken) =>
         {
             var worker = await db.Workers.FirstOrDefaultAsync(w => w.Id == id, cancellationToken);
@@ -505,6 +506,7 @@ internal static class WorkerEndpoints
             db.JobLeases.RemoveRange(leases);
             db.Workers.Remove(worker);
             await db.SaveChangesAsync(cancellationToken);
+            logStore.ForgetWorker(id);
 
             return Results.NoContent();
         })

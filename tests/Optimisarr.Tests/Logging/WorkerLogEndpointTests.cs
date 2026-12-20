@@ -19,6 +19,7 @@ public sealed class WorkerLogEndpointTests(AdminTokenAuthEndpointTests.TokenedAp
     private readonly Guid _lease = Guid.NewGuid();
     private int _jobId;
     private int _libraryId;
+    private int _workerId;
 
     public async Task InitializeAsync()
     {
@@ -45,7 +46,7 @@ public sealed class WorkerLogEndpointTests(AdminTokenAuthEndpointTests.TokenedAp
                 AcquiredAt = DateTimeOffset.UtcNow.AddHours(-1), ExpiresAt = DateTimeOffset.UtcNow, EndedAt = DateTimeOffset.UtcNow
             });
             await db.SaveChangesAsync();
-            (_jobId, _libraryId) = (job.Id, library.Id);
+            (_jobId, _libraryId, _workerId) = (job.Id, library.Id, worker.Id);
         });
     }
 
@@ -164,6 +165,64 @@ public sealed class WorkerLogEndpointTests(AdminTokenAuthEndpointTests.TokenedAp
         Assert.Equal("Normal", Text(await heartbeat.Content.ReadFromJsonAsync<JsonElement>(), "logLevel"));
         var renewal = await worker.PostAsJsonAsync($"/api/workers/leases/{_lease}/renew", new { });
         Assert.Equal("Normal", Text(await renewal.Content.ReadFromJsonAsync<JsonElement>(), "logLevel"));
+    }
+
+    [Fact]
+    public async Task Worker_device_logs_are_ingested_deduplicated_scrubbed_and_readable_by_admin()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var sessionId = "run-" + Guid.NewGuid().ToString("N")[..8];
+        object batch = new
+        {
+            sentAt = now,
+            sessionId,
+            lines = new object[]
+            {
+                new { sequence = 1, time = now.AddSeconds(-3), level = "info", kind = "step", code = "session.connected", text = $"Connected with {_credential}", values = new { category = "session" } },
+                new { sequence = 2, time = now.AddSeconds(-1), level = "warning", kind = "step", code = "storage.low", text = "Scratch disk below 5 GB", values = new { category = "storage" } }
+            }
+        };
+
+        using var worker = Client(_credential);
+        var first = await worker.PostAsJsonAsync("/api/workers/log", batch);
+        Assert.Equal(HttpStatusCode.OK, first.StatusCode);
+        Assert.Equal(2, (await first.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("acknowledged").GetInt64());
+
+        // Sending the same session + sequences twice writes them once.
+        var duplicate = await worker.PostAsJsonAsync("/api/workers/log", batch);
+        Assert.Equal(HttpStatusCode.OK, duplicate.StatusCode);
+
+        using var admin = Client(AdminTokenAuthEndpointTests.TokenedApi.Token);
+        var page = await admin.GetFromJsonAsync<JsonElement>($"/api/workers/{_workerId}/log/entries");
+        Assert.Equal("Available", Text(page, "state"));
+        Assert.Equal(1, page.GetProperty("problems").GetInt32());
+        var entries = page.GetProperty("entries").EnumerateArray().Where(e => Text(e, "code") is "worker.session.connected" or "worker.storage.low").ToList();
+        Assert.Equal(2, entries.Count);
+        Assert.Equal("session", Text(entries[0], "source"));
+        Assert.DoesNotContain(_credential, Text(entries[0], "text")!);
+        Assert.Equal("storage", Text(entries[1], "source"));
+        Assert.Equal("Warning", Text(entries[1], "level"));
+
+        var downloaded = await admin.GetStringAsync($"/api/workers/{_workerId}/log?problems=true");
+        Assert.Contains("Scratch disk below 5 GB", downloaded);
+        Assert.DoesNotContain("Connected with", downloaded);
+    }
+
+    [Fact]
+    public async Task Worker_device_log_endpoints_enforce_auth_and_unknown_worker_returns_not_found()
+    {
+        using var unauth = Client(WorkerCredential.Issue());
+        var post = await unauth.PostAsJsonAsync("/api/workers/log", new { sentAt = DateTimeOffset.UtcNow, lines = new[] { Line(1, "hello", DateTimeOffset.UtcNow) } });
+        Assert.Equal(HttpStatusCode.Unauthorized, post.StatusCode);
+
+        // Reading worker device logs requires the admin token, never a worker credential.
+        using var worker = Client(_credential);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await worker.GetAsync($"/api/workers/{_workerId}/log/entries")).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await worker.GetAsync($"/api/workers/{_workerId}/log")).StatusCode);
+
+        using var admin = Client(AdminTokenAuthEndpointTests.TokenedApi.Token);
+        var missing = await admin.GetAsync("/api/workers/999999/log/entries");
+        Assert.Equal(HttpStatusCode.NotFound, missing.StatusCode);
     }
 
     private static object Line(long sequence, string text, DateTimeOffset time) => new { sequence, time, level = "info", kind = "step", code = "encode", text };

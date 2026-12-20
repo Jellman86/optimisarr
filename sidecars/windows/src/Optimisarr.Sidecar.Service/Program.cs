@@ -89,7 +89,11 @@ public static class Program
         builder.Services.AddWindowsService(options => options.ServiceName = ServiceControl.ServiceName);
 
         ConfigureEventLogging(builder.Logging);
+        var deviceLog = new DeviceLogSpool(Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "Optimisarr", "Sidecar", "device-logs"));
+        builder.Logging.AddProvider(new WorkerDeviceLoggerProvider(deviceLog));
 
+        builder.Services.AddSingleton(deviceLog);
         builder.Services.AddSingleton<WorkerMonitor>();
         builder.Services.AddSingleton<HostShutdown>();
         builder.Services.AddHostedService(services => services.GetRequiredService<HostShutdown>());
@@ -115,7 +119,8 @@ public static class Program
                 warn: warn,
                 // Named by the start-up line just below: logged there once, not again at the first check-in.
                 reportedWorkFolderProblem: _workRoot?.Problem,
-                concurrencyChoice: Concurrency);
+                concurrencyChoice: Concurrency,
+                deviceLog: services.GetRequiredService<DeviceLogSpool>());
             var (line, sound) = DescribeScratchLocationAtStart();
             logger.Log(sound ? LogLevel.Information : LogLevel.Warning, "{Line}", line);
             return session;
@@ -446,7 +451,8 @@ public static class Program
         Action<string>? warn = null,
         BuildSeams? seams = null,
         string? reportedWorkFolderProblem = null,
-        ConcurrencyChoice? concurrencyChoice = null)
+        ConcurrencyChoice? concurrencyChoice = null,
+        DeviceLogSpool? deviceLog = null)
     {
         warn ??= Console.Error.WriteLine;
         var prober = new CapabilityProber(new ProcessCommandRunner());
@@ -510,7 +516,9 @@ public static class Program
         // 40 GB download on a connection-limited handler.
         var bulk = new HttpClient { Timeout = Timeout.InfiniteTimeSpan };
         var client = seams?.Client ?? new SidecarClient(new HttpClient { Timeout = TimeSpan.FromSeconds(30) }, new JobLogSpool(Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "Optimisarr", "Sidecar", "job-logs")));
+            Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "Optimisarr", "Sidecar", "job-logs")),
+            deviceLog ?? new DeviceLogSpool(Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "Optimisarr", "Sidecar", "device-logs")));
         var store = seams?.Store ?? new DpapiCredentialStore();
         Func<MachineLoad?> load = seams?.Load ?? new MachineLoadSampler().Sample;
         Func<TimeSpan, CancellationToken, Task> delay = seams?.Delay ?? Task.Delay;

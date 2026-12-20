@@ -1373,8 +1373,8 @@ export type LogPage = {
 
 export type LogQuery = { after?: string; before?: string; limit?: number; problems?: boolean; q?: string; hideNames?: boolean; format?: 'text' | 'json' }
 
-/** A job's log, or the server's own. */
-export type LogSource = { job: number } | 'server'
+/** A job's log, a worker's operational log, or the server's own. */
+export type LogSource = { job: number } | { worker: number } | 'server'
 
 export type LogSetting<T> = { value: T; source: 'Default' | 'Saved' | 'Environment'; variable: string; variableInvalid: boolean }
 
@@ -1391,7 +1391,11 @@ function logUrl(source: LogSource, query: LogQuery, entries: boolean): string {
   const parameters = new URLSearchParams()
   for (const [key, value] of Object.entries(query))
     if (value !== undefined && value !== false && value !== '') parameters.set(key, String(value))
-  const base = source === 'server' ? '/api/logs/server' : `/api/jobs/${source.job}/log`
+  const base = source === 'server'
+    ? '/api/logs/server'
+    : 'job' in source
+      ? `/api/jobs/${source.job}/log`
+      : `/api/workers/${source.worker}/log`
   return `${base}${entries ? '/entries' : ''}?${parameters}`
 }
 

@@ -315,8 +315,9 @@ public final class SidecarSession: ObservableObject {
         // written to, in case another copy of the app is mid-job. See `OrphanedScratch`.
         let reclaimed = OrphanedScratch.sweep(in: JobRunner.defaultScratchRoot())
         if reclaimed > 0 {
-            SidecarLog.storage.notice(
-                "Removed \(reclaimed) working director\(reclaimed == 1 ? "y" : "ies") left by an earlier run")
+            let notice = "Removed \(reclaimed) working director\(reclaimed == 1 ? "y" : "ies") left by an earlier run"
+            SidecarLog.storage.notice("\(notice, privacy: .public)")
+            client.deviceLog.write(level: .info, category: "storage", code: "sidecar.scratchReclaimed", text: notice)
         }
 
         // The menu calls this every time it opens, and the load below is now asynchronous — without
@@ -370,6 +371,12 @@ public final class SidecarSession: ObservableObject {
         pairing = stored
         serverAddress = stored.serverAddress
         SidecarLog.session.info("Restored pairing with worker \(stored.workerId, privacy: .public)")
+        client.deviceLog.write(
+            level: .info,
+            category: "session",
+            code: "sidecar.restored",
+            text: "macOS sidecar \(SidecarBuild.version) restored pairing as worker \(stored.workerId)"
+        )
         probeThenHeartbeat()
     }
 
@@ -380,6 +387,12 @@ public final class SidecarSession: ObservableObject {
             guard let proved = await self.proveCapabilities(),
                   self.connectionGeneration == generation, self.pairing != nil else { return }
             self.capabilities = proved
+            self.client.deviceLog.write(
+                level: .info,
+                category: "capability",
+                code: "sidecar.capabilities",
+                text: "Proved video encoders [\(proved.videoEncoders.joined(separator: ", "))], audio encoders [\(proved.audioEncoders.joined(separator: ", "))], VMAF \(proved.vmaf.rawValue), max concurrency \(proved.maxConcurrency)."
+            )
             self.startHeartbeat()
         }
     }
@@ -778,8 +791,10 @@ public final class SidecarSession: ObservableObject {
         switch status {
         case .revoked, .pairingFailed, .unreachable, .disabledOnServer:
             SidecarLog.session.error("Status: \(status.summary, privacy: .public)")
+            client.deviceLog.write(level: .error, category: "session", code: "sidecar.status", text: "Status: \(status.summary)")
         default:
             SidecarLog.session.info("Status: \(status.summary, privacy: .public)")
+            client.deviceLog.write(level: .info, category: "session", code: "sidecar.status", text: "Status: \(status.summary)")
         }
     }
 

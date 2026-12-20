@@ -254,6 +254,64 @@ struct HeartbeatTests {
 
         #expect(result.heartbeatInterval >= 5)
     }
+
+    @Test("heartbeat ships spooled macOS operational logs and clears acknowledged lines")
+    func shipsDeviceLogsOnHeartbeat() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("optimisarr-mac-devlog-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        final class RecordingTransport: HTTPTransport, @unchecked Sendable {
+            let lock = NSLock()
+            var paths: [String] = []
+            var bodies: [Data] = []
+            func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+                let path = request.url?.path ?? ""
+                lock.withLock {
+                    paths.append(path)
+                    bodies.append(request.httpBody ?? Data())
+                }
+                let payload: [String: Any] = path == "/api/workers/heartbeat"
+                    ? ["workerId": 6, "protocolVersion": 17, "heartbeatIntervalSeconds": 15, "logLevel": "Normal"]
+                    : ["acknowledged": 2]
+                let data = try JSONSerialization.data(withJSONObject: payload)
+                let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+                return (data, response)
+            }
+            func download(_ request: URLRequest, to destination: URL) async throws -> HTTPURLResponse { fatalError() }
+            func upload(_ request: URLRequest, fromFile file: URL) async throws -> (Data, HTTPURLResponse) { fatalError() }
+        }
+
+        let spool = DeviceLogSpool(directory: dir)
+        spool.write(level: .info, category: "session", code: "sidecar.restored", text: "Restored pairing")
+        spool.write(level: .warning, category: "storage", code: "sidecar.lowSpace", text: "Low scratch space")
+
+        let transport = RecordingTransport()
+        let client = SidecarClient(transport: transport, log: JobLogSpool(directory: nil), deviceLog: spool)
+        _ = try await client.heartbeat(serverAddress: "localhost:8787", credential: "secret", freeScratchBytes: 1024, maxConcurrency: 1)
+
+        #expect(transport.paths == ["/api/workers/heartbeat", "/api/workers/log"])
+        let body = try JSONSerialization.jsonObject(with: transport.bodies[1]) as? [String: Any]
+        #expect((body?["sessionId"] as? String)?.isEmpty == false)
+        #expect((body?["lines"] as? [[String: Any]])?.count == 2)
+        #expect(spool.next() == nil)
+    }
+
+    @Test("device log shipping backs off silently on an older server returning 404")
+    func backsOffWhenServerReturns404() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("optimisarr-mac-devlog-404-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let spool = DeviceLogSpool(directory: dir)
+        spool.serverWants("Normal")
+        spool.write(level: .info, category: "session", code: "sidecar.status", text: "Connected")
+
+        let transport = StubTransport(status: 404, json: [:])
+        let client = SidecarClient(transport: transport, log: JobLogSpool(directory: nil), deviceLog: spool)
+        await client.sendDeviceLog(serverAddress: "localhost:8787", credential: "secret", limit: 3)
+        await client.sendDeviceLog(serverAddress: "localhost:8787", credential: "secret", limit: 3)
+
+        #expect(!spool.wanted)
+    }
 }
 
 @Suite("Server address")

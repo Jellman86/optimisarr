@@ -51,8 +51,9 @@
   let reading = 0
   let wasHidingNames = false
 
-  const job = $derived(source === 'server' ? null : source.job)
-  const title = $derived(source === 'server' ? i18n.m.log.server_title : name || i18n.m.log.title)
+  const job = $derived(typeof source === 'object' && 'job' in source ? source.job : null)
+  const workerId = $derived(typeof source === 'object' && 'worker' in source ? source.worker : null)
+  const title = $derived(source === 'server' ? i18n.m.log.server_title : workerId !== null ? (name || i18n.m.log.worker_title) : name || i18n.m.log.title)
   const attempts = $derived(job === null ? [] : groupAttempts(entries))
   const serverItems = $derived(job === null ? groupAttempts(entries).flatMap(attempt => attempt.items) : [])
   const query = $derived<LogQuery>({ problems: shown === 'problems', q: search.trim() || undefined, hideNames: hideNames || undefined })
@@ -221,7 +222,7 @@
       const url = URL.createObjectURL(await api.logFile(source, { ...query, format }))
       const link = document.createElement('a')
       link.href = url
-      link.download = `optimisarr-${job === null ? 'server' : `job-${job}`}.${format === 'json' ? 'jsonl' : 'log'}`
+      link.download = `optimisarr-${job !== null ? `job-${job}` : workerId !== null ? `worker-${workerId}` : 'server'}.${format === 'json' ? 'jsonl' : 'log'}`
       link.click()
       window.setTimeout(() => URL.revokeObjectURL(url), 1000)
     } catch (cause) {
@@ -265,7 +266,7 @@
 <dialog class="app-modal h-[calc(100dvh-2rem)] max-h-[min(60rem,calc(100dvh-2rem))]! w-5xl grid-rows-[auto_auto_minmax(0,1fr)_auto] max-sm:m-0! max-sm:h-dvh max-sm:max-h-none! max-sm:w-screen max-sm:max-w-none! max-sm:rounded-none!" use:modal={onclose} aria-labelledby={`${id}-eyebrow ${id}-title`} data-log-dialog>
   <header class="hairline-b flex items-center justify-between gap-4 py-3.5 pr-4 pl-4 sm:pl-6">
     <div class="min-w-0">
-      <p id={`${id}-eyebrow`} class="text-caption font-semibold text-ink-3">{job === null ? i18n.m.settings.logging_title : `${i18n.m.log.title} · ${job}`}</p>
+      <p id={`${id}-eyebrow`} class="text-caption font-semibold text-ink-3">{job !== null ? `${i18n.m.log.title} · ${job}` : workerId !== null ? i18n.m.log.worker_title : i18n.m.settings.logging_title}</p>
       <h2 id={`${id}-title`} class="line-clamp-2 text-lg leading-snug font-semibold text-ink wrap-anywhere">{title}</h2>
     </div>
     <button type="button" class="btn btn-lg btn-ghost btn-icon flex-none" onclick={onclose} aria-label={i18n.m.log.close}><Icon name="x" /></button>

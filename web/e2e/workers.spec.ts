@@ -212,3 +212,41 @@ test('a sidecar that redeems the code appears on the page without a reload', asy
   await expect(page.getByText('8239 7571')).toBeHidden()
   await expect(page.getByRole('button', { name: 'Pair a sidecar' })).toBeVisible()
 })
+
+test('worker operational logs open from both Workers and System logging settings', async ({ page }) => {
+  await mockWorkers(page, [workers[0]])
+  await page.route('**/api/settings/logging', route => json(route, {
+    level: { value: 'Normal', source: 'Default', variable: '', variableInvalid: false },
+    folder: { value: '/config/logs', source: 'Default', variable: '', variableInvalid: false },
+    keepDays: { value: 90, source: 'Default', variable: '', variableInvalid: false },
+    maxMegabytes: { value: 500, source: 'Default', variable: '', variableInvalid: false },
+    defaultFolder: '/config/logs',
+    storage: { folder: '/config/logs', usingFallback: false, unavailable: false, usedBytes: 1024 },
+  }))
+  await page.route('**/api/workers/1/log/entries*', route => json(route, {
+    state: 'Available',
+    entries: [
+      { time: '2026-09-25T10:00:00Z', attempt: 0, source: 'session', level: 'Info', kind: 'Step', code: 'worker.sidecar.start', text: 'Proved hevc_nvenc on RTX 4080', values: null },
+    ],
+    start: '0',
+    end: '1',
+    hasEarlier: false,
+    restarted: false,
+    problems: 0,
+    attempts: 0,
+  }))
+
+  await page.goto('/#/settings/workers')
+  await page.locator('[data-testid="worker-card"] [data-worker-log]').click()
+  const dialog = page.locator('[data-log-dialog]')
+  await expect(dialog).toBeVisible()
+  await expect(dialog).toContainText('Worker log')
+  await expect(dialog).toContainText(workers[0].name)
+  await expect(dialog).toContainText('Proved hevc_nvenc on RTX 4080')
+  await dialog.getByRole('button', { name: 'Close' }).click()
+
+  await page.goto('/#/settings/system')
+  await page.locator('[data-worker-log-buttons]').getByRole('button', { name: workers[0].name }).click()
+  await expect(dialog).toBeVisible()
+  await expect(dialog).toContainText('Proved hevc_nvenc on RTX 4080')
+})

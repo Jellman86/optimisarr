@@ -231,14 +231,18 @@ public struct SidecarClient: Sendable {
     private let transport: HTTPTransport
     /// This Mac's part of its jobs' logs.
     public let log: JobLogSpool
+    /// This Mac's own operational logs shipped to the main container.
+    public let deviceLog: DeviceLogSpool
     private let downloadChunkBytes: Int64
 
     public init(
         transport: HTTPTransport = URLSessionTransport(),
         downloadChunkBytes: Int64 = 64 * 1024 * 1024,
-        log: JobLogSpool = .shared
+        log: JobLogSpool = .shared,
+        deviceLog: DeviceLogSpool = .shared
     ) {
         self.log = log
+        self.deviceLog = deviceLog
         self.transport = transport
         self.downloadChunkBytes = max(1, downloadChunkBytes)
     }
@@ -289,6 +293,7 @@ public struct SidecarClient: Sendable {
             }
             // What is waiting belongs to whichever server this Mac was paired with before.
             log.clear()
+            deviceLog.clear()
             return PairingResult(workerId: workerId, credential: credential, protocolVersion: version)
         case 401:
             throw SidecarError.pairingRejected(reason: Self.message(data) ?? "That pairing code was not accepted.")
@@ -362,7 +367,9 @@ public struct SidecarClient: Sendable {
                 throw SidecarError.unexpectedResponse(status: 200)
             }
             log.serverWants(body["logLevel"] as? String)
+            deviceLog.serverWants(body["logLevel"] as? String)
             await sendLog(serverAddress: serverAddress, credential: credential, limit: 3)
+            await sendDeviceLog(serverAddress: serverAddress, credential: credential, limit: 3)
             return HeartbeatResult(
                 workerId: workerId,
                 protocolVersion: version,
@@ -864,6 +871,35 @@ public struct SidecarClient: Sendable {
                     log.discard(leaseId: batch.leaseId)
                 case 403 where (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["code"] as? String == "worker.lease.notHolder":
                     log.discard(leaseId: batch.leaseId)
+                default:
+                    return
+                }
+            } catch {
+                return
+            }
+        }
+    }
+
+    /// Sends this Mac's operational log lines to the main container, for at most `limit` seconds.
+    ///
+    /// Never throws: an older server or transient error costs nothing to jobs or check-ins.
+    public func sendDeviceLog(serverAddress: String, credential: String, limit: TimeInterval) async {
+        guard deviceLog.wanted, deviceLog.beginSending() else { return }
+        defer { deviceLog.endSending() }
+        let deadline = Date().addingTimeInterval(limit)
+        while Date() < deadline, let batch = deviceLog.next() {
+            do {
+                var request = try authorised(serverAddress, "/api/workers/log", credential: credential, method: "POST")
+                request.timeoutInterval = max(1, deadline.timeIntervalSinceNow)
+                request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+                request.httpBody = Data("{\"sentAt\":\"\(JobLogSpool.timestamp(Date()))\",\"sessionId\":\"\(batch.sessionId)\",\"lines\":[\(batch.lines.joined(separator: ","))]}".utf8)
+                let (_, response) = try await perform(request)
+                switch response.statusCode {
+                case 200..<300, 400, 413:
+                    deviceLog.sent(batch)
+                case 404, 405:
+                    deviceLog.markUnsupported()
+                    return
                 default:
                     return
                 }

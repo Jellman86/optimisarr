@@ -1046,6 +1046,7 @@ export const zh: Messages = {
   log: {
     title: "任务日志",
     server_title: "服务器日志",
+    worker_title: "工作节点日志",
     open: "打开日志",
     open_for: "打开 {name} 的日志",
     close: "关闭日志",
@@ -1126,6 +1127,8 @@ export const zh: Messages = {
     logging_custom_mb: "大小（MB）",
     logging_server: "服务器日志",
     logging_server_hint: "扫描、计划以及不属于某个任务的内容。",
+    logging_workers: "工作节点日志",
+    logging_workers_hint: "已配对 Sidecar 发送的设备运行日志。",
     logging_saved: "日志设置已保存。",
     logging_fallback: "无法写入文件夹 {folder}。在恢复之前，日志会保存到 {fallback}。",
     set_by_variable: "由 {variable} 设置。请在那里更改并重启。",
