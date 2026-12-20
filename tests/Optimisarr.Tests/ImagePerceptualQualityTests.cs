@@ -1,5 +1,6 @@
 using System.Text.Json;
 using Optimisarr.Core.Domain;
+using Optimisarr.Core.Library;
 using Optimisarr.Core.Tools;
 using Optimisarr.Core.Verification;
 
@@ -30,8 +31,10 @@ public sealed class ImagePerceptualQualityTests
     public void Parser_requires_the_pinned_metric_preparation_and_complete_bounded_coverage()
     {
         Assert.Equal(85, ImagePerceptualResultParser.Parse(Native)!.Score);
+        // 24 MP iPhone HEIC display geometry (4284x5712 = 24,470,208 px) is within the 26 MP cap.
+        Assert.NotNull(ImagePerceptualResultParser.Parse(Native.Replace("\"width\":96,\"height\":64", "\"width\":4284,\"height\":5712")));
         foreach (var (from, to) in new[] { ("a7a9c787", "deadbeef"), ("still-v1", "still-v2"),
-            ("\"width\":96", "\"width\":0"), ("\"width\":96", "\"width\":16000001"),
+            ("\"width\":96", "\"width\":0"), ("\"width\":96,\"height\":64", "\"width\":6000,\"height\":5000"),
             ("\"score\":85", "\"score\":101"), ("\"score\":85", "\"score\":1e400"),
             ("\"backgroundScores\":[85]", "\"backgroundScores\":[]"),
             ("\"alpha\":false", "\"alpha\":true"),
@@ -136,4 +139,113 @@ public sealed class ImagePerceptualQualityTests
     private static VerificationReport Report(double score) => new([new("Decode", CheckOutcome.Passed, "Healthy")],
         ImagePerceptualQuality: new(new(96, 64, false, 0, score, [score]), null,
             new string('a', 64), new string('b', 64), new string('c', 64), 0.1));
+
+    [Fact]
+    public void Detects_heif_containers_and_ignores_bmp_png_jpeg_and_webp()
+    {
+        var dir = Directory.CreateTempSubdirectory("optimisarr-heif-detect-");
+        try
+        {
+            var heic = Path.Combine(dir.FullName, "photo.heic");
+            File.WriteAllBytes(heic, [0, 0, 0, 24, (byte)'f', (byte)'t', (byte)'y', (byte)'p', (byte)'h', (byte)'e', (byte)'i', (byte)'c', 0, 0, 0, 0, (byte)'m', (byte)'i', (byte)'f', (byte)'1', (byte)'h', (byte)'e', (byte)'i', (byte)'c']);
+            var compat = Path.Combine(dir.FullName, "compat.heif");
+            File.WriteAllBytes(compat, [0, 0, 0, 24, (byte)'f', (byte)'t', (byte)'y', (byte)'p', (byte)'m', (byte)'p', (byte)'4', (byte)'2', 0, 0, 0, 0, (byte)'m', (byte)'i', (byte)'f', (byte)'1', (byte)'h', (byte)'e', (byte)'i', (byte)'x']);
+            var bmp = Path.Combine(dir.FullName, "unsupported.bmp");
+            File.WriteAllBytes(bmp, [(byte)'B', (byte)'M', 0, 0, 0, 0, 0, 0, 0, 0, 54, 0, 0, 0]);
+            var png = Path.Combine(dir.FullName, "still.png");
+            File.WriteAllBytes(png, [0x89, (byte)'P', (byte)'N', (byte)'G', 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13]);
+
+            Assert.True(ImagePerceptualQualityService.IsHeifContainer(heic));
+            Assert.True(ImagePerceptualQualityService.IsHeifContainer(compat));
+            Assert.False(ImagePerceptualQualityService.IsHeifContainer(bmp));
+            Assert.False(ImagePerceptualQualityService.IsHeifContainer(png));
+        }
+        finally { dir.Delete(true); }
+    }
+
+    [Fact]
+    public async Task Heif_source_is_decoded_via_tile_grid_to_temp_png_while_preserving_original_source_hash()
+    {
+        var dir = Directory.CreateTempSubdirectory("optimisarr-heif-prep-");
+        try
+        {
+            var heic = Path.Combine(dir.FullName, "IMG_0005.heic");
+            File.WriteAllBytes(heic, [0, 0, 0, 24, (byte)'f', (byte)'t', (byte)'y', (byte)'p', (byte)'h', (byte)'e', (byte)'i', (byte)'c', 0, 0, 0, 0, (byte)'m', (byte)'i', (byte)'f', (byte)'1', (byte)'h', (byte)'e', (byte)'i', (byte)'c']);
+            var candidate = Path.Combine(dir.FullName, "IMG_0005.webp");
+            File.WriteAllBytes(candidate, [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
+
+            string? createdTempPng = null;
+            IReadOnlyList<string>? ffmpegArgs = null;
+            IReadOnlyList<string>? metricArgs = null;
+            var probe = new StubProbe(MediaProbeService.Parse("""
+                {
+                  "stream_groups": [
+                    {
+                      "index": 0,
+                      "type": "Tile Grid",
+                      "components": [
+                        {
+                          "width": 5712,
+                          "height": 4284,
+                          "subcomponents": [{ "stream_index": 0 }]
+                        }
+                      ],
+                      "side_data_list": [{ "side_data_type": "Display Matrix", "rotation": -90 }]
+                    }
+                  ],
+                  "streams": [
+                    {
+                      "index": 0,
+                      "codec_type": "video",
+                      "codec_name": "hevc",
+                      "width": 640,
+                      "height": 896,
+                      "pix_fmt": "yuv420p"
+                    }
+                  ],
+                  "format": { "format_name": "mov,mp4,m4a,3gp,3g2,mj2" }
+                }
+                """, ".heic"));
+            var service = new ImagePerceptualQualityService(
+                "/metric",
+                (tool, args, _, _) =>
+                {
+                    if (tool == "/ffmpeg")
+                    {
+                        ffmpegArgs = args;
+                        createdTempPng = args[^1];
+                        File.WriteAllBytes(createdTempPng, [0x89, (byte)'P', (byte)'N', (byte)'G', 1, 2, 3, 4, 5, 6, 7, 8]);
+                        return Task.FromResult(new ToolProcessResult(0, "", null));
+                    }
+                    metricArgs = args;
+                    return Task.FromResult(new ToolProcessResult(0, Native, null));
+                },
+                (path, _) => Task.FromResult(path == Path.GetFullPath(heic) ? new string('1', 64)
+                    : path == Path.GetFullPath(candidate) ? new string('2', 64) : new string('3', 64)),
+                ffmpeg: "/ffmpeg",
+                probe: probe,
+                exiftool: null);
+
+            var report = await service.MeasureAsync(heic, candidate, CancellationToken.None);
+
+            Assert.Null(report.Error);
+            Assert.NotNull(report.Measurement);
+            Assert.Equal(85, report.Measurement!.Score);
+            Assert.Equal(new string('1', 64), report.SourceSha256);
+            Assert.Equal(new string('2', 64), report.CandidateSha256);
+            Assert.NotNull(ffmpegArgs);
+            Assert.Contains("[0:g:0]null[outv]", ffmpegArgs!);
+            Assert.NotNull(metricArgs);
+            Assert.Equal(createdTempPng, metricArgs![0]);
+            Assert.Equal(Path.GetFullPath(candidate), metricArgs[1]);
+            Assert.False(File.Exists(createdTempPng!));
+        }
+        finally { dir.Delete(true); }
+    }
+
+    private sealed class StubProbe(MediaProbeResult result) : IMediaProbeService
+    {
+        public Task<MediaProbeResult> ProbeAsync(string path, CancellationToken cancellationToken) =>
+            Task.FromResult(result);
+    }
 }

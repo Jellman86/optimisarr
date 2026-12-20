@@ -1,8 +1,11 @@
+using System.Buffers.Binary;
 using System.Diagnostics;
 using System.Globalization;
 using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using Optimisarr.Core.Domain;
+using Optimisarr.Core.Library;
 using Optimisarr.Core.Tools;
 
 namespace Optimisarr.Core.Verification;
@@ -14,6 +17,7 @@ public static class ImagePerceptualResultParser
 {
     public const string Revision = "a7a9c787341cf703dede03c2009fa460cae5e5df";
     public const string Preparation = "sdr-srgb-native-still-v1";
+    public const long MaximumPixels = 26_000_000;
 
     public static ImagePerceptualMeasurement? Parse(string json)
     {
@@ -39,7 +43,7 @@ public static class ImagePerceptualResultParser
     }
 
     public static bool Valid(ImagePerceptualMeasurement? value) => value is { Width: >= 8 and <= 16384, Height: >= 8 and <= 16384 }
-        && (long)value.Width * value.Height <= 16000000
+        && (long)value.Width * value.Height <= MaximumPixels
         && double.IsFinite(value.MaximumAlphaError) && value.MaximumAlphaError is >= 0 and <= 1
         && (value.Alpha || value.MaximumAlphaError == 0)
         && double.IsFinite(value.Score) && value.Score <= 100
@@ -58,23 +62,47 @@ public sealed record ImagePerceptualReport(ImagePerceptualMeasurement? Measureme
     public string Preparation => ImagePerceptualResultParser.Preparation;
 }
 
-/// <summary>Direct native decoding preserves ICC and alpha; no intermediate image or runtime download.</summary>
+/// <summary>
+/// Direct native decoding preserves ICC, orientation and alpha for PNG, JPEG and WebP.
+/// HEIC/HEIF stills are decoded via the configured FFmpeg build (honouring Tile Grids and
+/// Display Matrix rotation) into a short-lived PNG reference carrying the source ICC profile.
+/// </summary>
 public sealed class ImagePerceptualQualityService
 {
+    private const long MaximumFileBytes = 128L * 1024 * 1024;
+    private static readonly HashSet<string> HeifBrands = new(StringComparer.Ordinal)
+    {
+        "heic", "heix", "hevc", "hevx", "mif1", "msf1"
+    };
+
     private readonly string _metric;
+    private readonly string? _ffmpeg;
+    private readonly IMediaProbeService? _probe;
+    private readonly string? _exiftool;
     private readonly Func<string, IReadOnlyList<string>, CancellationToken, TimeSpan?, Task<ToolProcessResult>> _run;
     private readonly Func<string, CancellationToken, Task<string>> _hash;
     private static readonly SemaphoreSlim Lane = new(1, 1);
 
-    public ImagePerceptualQualityService(string metric) : this(metric, BoundedToolProcess.RunAsync) { }
+    public ImagePerceptualQualityService(
+        string metric,
+        string? ffmpeg = null,
+        IMediaProbeService? probe = null,
+        string? exiftool = null)
+        : this(metric, BoundedToolProcess.RunAsync, null, ffmpeg, probe, exiftool) { }
 
     internal ImagePerceptualQualityService(string metric,
         Func<string, IReadOnlyList<string>, CancellationToken, TimeSpan?, Task<ToolProcessResult>> run,
-        Func<string, CancellationToken, Task<string>>? hash = null)
+        Func<string, CancellationToken, Task<string>>? hash = null,
+        string? ffmpeg = null,
+        IMediaProbeService? probe = null,
+        string? exiftool = null)
     {
         _metric = Path.GetFullPath(metric);
         _run = run;
         _hash = hash ?? HashAsync;
+        _ffmpeg = string.IsNullOrWhiteSpace(ffmpeg) ? null : ffmpeg;
+        _probe = probe;
+        _exiftool = string.IsNullOrWhiteSpace(exiftool) ? null : exiftool;
     }
 
     public async Task<ImagePerceptualReport> MeasureAsync(string source, string candidate, CancellationToken token)
@@ -85,6 +113,7 @@ public sealed class ImagePerceptualQualityService
         await Lane.WaitAsync(token);
         var watch = Stopwatch.StartNew();
         string? originalHash = null, candidateHash = null, metricHash = null;
+        string? tempSourcePng = null;
         ImagePerceptualReport Unavailable(string reason) => new(null, reason, originalHash, candidateHash, metricHash, watch.Elapsed.TotalSeconds);
         try
         {
@@ -93,7 +122,19 @@ public sealed class ImagePerceptualQualityService
             originalHash = await _hash(source, token);
             candidateHash = await _hash(candidate, token);
             metricHash = await _hash(_metric, token);
-            var result = await _run(_metric, [source, candidate], token, TimeSpan.FromSeconds(90));
+
+            var metricSource = source;
+            var metricCandidate = candidate;
+            if (_ffmpeg is not null && _probe is not null && IsHeifContainer(source))
+            {
+                var prepared = await PrepareHeifReferenceAsync(source, token);
+                if (prepared.Path is null) return Unavailable(prepared.Error ?? "HEIC/HEIF reference could not be prepared.");
+                tempSourcePng = prepared.Path;
+                metricSource = tempSourcePng;
+                if (string.Equals(source, candidate, StringComparison.Ordinal)) metricCandidate = tempSourcePng;
+            }
+
+            var result = await _run(_metric, [metricSource, metricCandidate], token, TimeSpan.FromSeconds(90));
             if (result.ExitCode != 0) return Unavailable(result.Error ?? "The native image metric failed.");
             var measurement = ImagePerceptualResultParser.Parse(result.Output);
             if (measurement is null) return Unavailable("The image metric returned unsupported or incomplete evidence.");
@@ -106,13 +147,121 @@ public sealed class ImagePerceptualQualityService
         {
             return Unavailable("Image quality could not be measured. Check tool availability and file access.");
         }
-        finally { Lane.Release(); }
+        finally
+        {
+            DeleteQuietly(tempSourcePng);
+            Lane.Release();
+        }
+    }
+
+    internal static bool IsHeifContainer(string path)
+    {
+        try
+        {
+            if (!File.Exists(path)) return false;
+            Span<byte> header = stackalloc byte[64];
+            using var stream = File.OpenRead(path);
+            var read = stream.Read(header);
+            if (read < 12) return false;
+            if (header[4] != (byte)'f' || header[5] != (byte)'t' || header[6] != (byte)'y' || header[7] != (byte)'p')
+                return false;
+            var boxSize = BinaryPrimitives.ReadUInt32BigEndian(header[..4]);
+            var limit = (int)Math.Min(read, boxSize == 0 ? (uint)read : boxSize);
+            if (HeifBrands.Contains(Encoding.ASCII.GetString(header.Slice(8, 4)))) return true;
+            for (var offset = 16; offset + 4 <= limit; offset += 4)
+            {
+                if (HeifBrands.Contains(Encoding.ASCII.GetString(header.Slice(offset, 4)))) return true;
+            }
+            return false;
+        }
+        catch (IOException)
+        {
+            return false;
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
+
+    private async Task<(string? Path, string? Error)> PrepareHeifReferenceAsync(string source, CancellationToken token)
+    {
+        var probe = await _probe!.ProbeAsync(source, token);
+        if (!probe.Success || probe.Width is null || probe.Height is null)
+            return (null, probe.Error ?? "HEIC/HEIF image could not be probed.");
+        if (probe.Width.Value < 8 || probe.Width.Value > 16384
+            || probe.Height.Value < 8 || probe.Height.Value > 16384
+            || (long)probe.Width.Value * probe.Height.Value > ImagePerceptualResultParser.MaximumPixels)
+        {
+            return (null, "Image must be at least 8x8 and at most 26 megapixels.");
+        }
+
+        var hasAlpha = probe.PixelFormat is { } pixFmt
+            && (pixFmt.Contains("rgba", StringComparison.OrdinalIgnoreCase)
+                || pixFmt.Contains("bgra", StringComparison.OrdinalIgnoreCase)
+                || pixFmt.Contains("yuva", StringComparison.OrdinalIgnoreCase)
+                || pixFmt.Contains("ya", StringComparison.OrdinalIgnoreCase));
+        var outputPixFmt = hasAlpha ? "rgba" : "rgb24";
+        var tempPng = Path.Combine(Path.GetTempPath(), $"optimisarr-perceptual-ref-{Guid.NewGuid():N}.png");
+        try
+        {
+            var args = BuildHeifDecodeArguments(source, tempPng, probe.TileGridStreamGroupIndex, outputPixFmt);
+            var decoded = await _run(_ffmpeg!, args, token, TimeSpan.FromSeconds(90));
+            if (decoded.ExitCode != 0 || !File.Exists(tempPng))
+            {
+                DeleteQuietly(tempPng);
+                return (null, decoded.Error ?? "HEIC/HEIF image could not be decoded for perceptual comparison.");
+            }
+            var info = new FileInfo(tempPng);
+            if (info.Length <= 0 || info.Length > MaximumFileBytes)
+            {
+                DeleteQuietly(tempPng);
+                return (null, "Decoded HEIC/HEIF reference exceeds the 128 MiB limit.");
+            }
+
+            if (_exiftool is not null)
+            {
+                // Strip any residual EXIF from the already-upright reference PNG and carry over
+                // the original ICC profile (such as Display P3) so both sides convert identically.
+                var exifArgs = ExifToolCommand.Build(
+                    ["-overwrite_original", "-EXIF:all=", "-TagsFromFile", source, "-ICC_Profile", tempPng],
+                    OperatingSystem.IsWindows());
+                var copied = await BoundedToolProcess.RunWithInputAsync(
+                    _exiftool, exifArgs.Arguments, exifArgs.StandardInput, token, TimeSpan.FromSeconds(90));
+                if (copied.ExitCode != 0)
+                {
+                    DeleteQuietly(tempPng);
+                    return (null, copied.Error ?? "Could not copy ICC profile for HEIC/HEIF perceptual comparison.");
+                }
+            }
+
+            return (tempPng, null);
+        }
+        catch
+        {
+            DeleteQuietly(tempPng);
+            throw;
+        }
+    }
+
+    internal static IReadOnlyList<string> BuildHeifDecodeArguments(
+        string source, string outputPng, int? tileGridGroupIndex, string pixFmt) =>
+        tileGridGroupIndex is { } groupIndex
+            ? ["-nostdin", "-hide_banner", "-v", "error", "-y", "-i", source, "-filter_complex", $"[0:g:{groupIndex}]null[outv]", "-map", "[outv]", "-frames:v", "1", "-pix_fmt", pixFmt, "-c:v", "png", outputPng]
+            : ["-nostdin", "-hide_banner", "-v", "error", "-y", "-i", source, "-map", "0:v:0", "-frames:v", "1", "-pix_fmt", pixFmt, "-c:v", "png", outputPng];
+
+    private static void DeleteQuietly(string? path)
+    {
+        if (string.IsNullOrEmpty(path)) return;
+        try { if (File.Exists(path)) File.Delete(path); }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
     }
 
     private static async Task<string> HashAsync(string path, CancellationToken token)
     {
         await using var stream = File.OpenRead(path);
-        if (stream.Length > 128L * 1024 * 1024) throw new IOException("Image assessment file exceeds its read budget.");
+        if (stream.Length > MaximumFileBytes) throw new IOException("Image assessment file exceeds its read budget.");
         return Convert.ToHexString(await SHA256.HashDataAsync(stream, token));
     }
 }

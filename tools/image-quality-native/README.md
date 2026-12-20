@@ -22,14 +22,16 @@ Exact dependencies are recorded in `sources.json`. Selected libjxl submodules ar
 fixed by its Git tree. The payload includes their licences and this source manifest;
 sidecar source archives retain every selected dependency separately.
 
-Supported inputs are same-size, straight-alpha 8-bit SDR sRGB PNG/JPEG/WebP stills,
-at least 8 by 8, at most 16 megapixels and 128 MiB per file. Declared ICC, cICP,
-gamma, chromaticities and EXIF must be valid and unambiguous. Untagged RGB uses sRGB.
-PNG profile/text/EXIF metadata shares a combined 4 MiB budget, counting container bytes
-and expanded compressed payloads. JPEG/WebP profiles are limited to 4 MiB each; legacy
-PNG raw profiles are unavailable. Other profiles, non-identity orientation, animation, resizing, HDR and higher depths
-are unavailable. Container metadata is checked before decode as well as after it;
-discarded ICC/EXIF must never turn into a passing score.
+Supported inputs are same-size, straight-alpha 8-bit SDR RGB (sRGB and valid SDR
+ICC profiles such as Display P3) PNG/JPEG/WebP stills, at least 8 by 8, at most
+26 megapixels and 128 MiB per file. Valid EXIF orientations 1 through 8 are normalised
+upright before comparison. Declared ICC, cICP, gamma, chromaticities and EXIF must be
+valid and unambiguous. Untagged RGB uses sRGB. PNG profile/text/EXIF metadata shares
+a combined 4 MiB budget, counting container bytes and expanded compressed payloads.
+JPEG/WebP profiles are limited to 4 MiB each; legacy PNG raw profiles are unavailable.
+HDR transfer functions (PQ/HLG), CMYK, malformed profiles, ambiguous orientation,
+animation, resizing and higher bit depths are unavailable. Container metadata is checked
+before decode as well as after it; discarded ICC/EXIF must never turn into a passing score.
 
 Transparency is measured against backgrounds 0.1 and 0.9 using the worst score.
 Alpha differences are reported independently, including when only one input has alpha.

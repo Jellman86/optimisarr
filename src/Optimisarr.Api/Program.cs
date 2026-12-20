@@ -89,12 +89,15 @@ builder.Services.AddSingleton(services => new VmafShadowService(
         .MeasureAsync(source, candidate, context, token)));
 builder.Services.AddSingleton(new LoudnessService(vmafFfmpeg));
 builder.Services.AddSingleton(new ImageQualityService(vmafFfmpeg));
+var imageExiftool = Environment.GetEnvironmentVariable("OPTIMISARR_EXIFTOOL") ?? "exiftool";
 builder.Services.AddSingleton(_ =>
 {
     var metric = Environment.GetEnvironmentVariable("OPTIMISARR_IMAGE_QUALITY")
         ?? Path.Combine(AppContext.BaseDirectory, OperatingSystem.IsWindows()
             ? "optimisarr-image-quality.exe" : "optimisarr-image-quality");
-    var service = File.Exists(metric) ? new ImagePerceptualQualityService(metric) : null;
+    var service = File.Exists(metric)
+        ? new ImagePerceptualQualityService(metric, imageFfmpeg, mediaProbe, imageExiftool)
+        : null;
     return new ImagePerceptualObservationService(service is null ? null : service.MeasureAsync);
 });
 builder.Services.AddSingleton(new ImageComparisonReferenceService(imageFfmpeg));
