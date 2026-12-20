@@ -71,8 +71,12 @@ public sealed class LogHousekeeping(LoggingSettings settings, LogSecrets secrets
 
             var options = settings.Current;
             var now = clock.GetUtcNow();
-            await store.TrimServerLogsAsync(options.KeepDaysLimit is { } days ? now.AddDays(-days) : null, cancellationToken);
-            var serverBytes = LogFiles.ServerLogs(status.Folder).Sum(file => file.Exists ? file.Length : 0);
+            var olderThan = options.KeepDaysLimit is { } days ? now.AddDays(-days) : (DateTimeOffset?)null;
+            var existingWorkerIds = (await db.Workers.AsNoTracking().Select(worker => worker.Id).ToListAsync(cancellationToken)).ToHashSet();
+            await store.TrimServerLogsAsync(olderThan, cancellationToken);
+            await store.TrimWorkerLogsAsync(olderThan, existingWorkerIds, cancellationToken);
+            var serverBytes = LogFiles.ServerLogs(status.Folder).Sum(file => file.Exists ? file.Length : 0)
+                + LogFiles.AllWorkerLogs(status.Folder).Sum(item => item.File.Exists ? item.File.Length : 0);
             var expired = LogRetention.SelectExpired(files, active, jobs.Select(job => job.Id).ToHashSet(),
                 now, options.KeepDaysLimit, options.MaxBytes, serverBytes);
             await store.DeleteAsync(expired, cancellationToken);

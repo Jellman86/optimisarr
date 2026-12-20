@@ -21,6 +21,7 @@
   import JobProgress from './JobProgress.svelte'
   import JobResult from './JobResult.svelte'
   import JobStages from './JobStages.svelte'
+  import MediaCompare from './MediaCompare.svelte'
   import PerceptualSearchReport from './PerceptualSearchReport.svelte'
   import SizeChange from './SizeChange.svelte'
   import SoundtrackQualityReport from './SoundtrackQualityReport.svelte'
@@ -250,6 +251,23 @@
           </div>
         {/if}
         {#if job.acceptedBelowTargetAt}<p class="mt-4 text-label text-ink-2" data-accepted-below-target>{i18n.m.queue.accepted_below_target}</p>{/if}
+      </section>
+    {/if}
+
+    <!-- For save-elsewhere libraries, the original stays untouched and never enters Quarantine,
+         so let the user inspect the saved output alongside the original right here. -->
+    {#if job.status === 'Completed' && job.savedElsewhereOutput && job.mediaKind && job.mediaKind !== 'Unknown'}
+      <section class="card p-4 sm:p-6" aria-labelledby="queue-detail-compare" data-job-compare>
+        <h2 id="queue-detail-compare" class="mb-4 text-base font-semibold">{i18n.m.quarantine.compare_title}</h2>
+        {#key job.id}
+          <MediaCompare
+            mediaKind={job.mediaKind}
+            poster={api.jobArtworkUrl(job.id)}
+            playbackNote={i18n.m.shared.playback_note_short}
+            left={{ label: i18n.m.shared.original, url: api.mediaContentUrl(job.mediaFileId), sizeBytes: job.sourceSizeBytes }}
+            right={{ label: i18n.m.shared.encoded, url: api.jobOutputContentUrl(job.id), sizeBytes: job.outputSizeBytes }}
+          />
+        {/key}
       </section>
     {/if}
 

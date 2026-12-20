@@ -16,11 +16,32 @@ enum PulseSpectrum {
                        Stop(css: "#ff7192", location: 0.64), Stop(css: "#ff9162", location: 0.84),
                        Stop(css: "#ffcc57", location: 1)]
 
-    static func gradient(for scheme: ColorScheme) -> LinearGradient {
-        let stops = (scheme == .dark ? dark : light).map {
-            Gradient.Stop(color: Color(nsColor: NSColor(css: $0.css)), location: $0.location)
+    private static let greenLight = [Stop(css: "#00668c", location: 0), Stop(css: "#007b79", location: 0.34),
+                                     Stop(css: "#008261", location: 0.64), Stop(css: "#33812e", location: 0.84),
+                                     Stop(css: "#568020", location: 1)]
+    private static let greenDark = [Stop(css: "#38b9e2", location: 0), Stop(css: "#22d6c0", location: 0.34),
+                                    Stop(css: "#40e797", location: 0.64), Stop(css: "#86ed63", location: 0.84),
+                                    Stop(css: "#c8f463", location: 1)]
+
+    private static let blueLight = [Stop(css: "#573ad3", location: 0), Stop(css: "#2454d5", location: 0.34),
+                                    Stop(css: "#006cc6", location: 0.64), Stop(css: "#0076a1", location: 0.84),
+                                    Stop(css: "#007e83", location: 1)]
+    private static let blueDark = [Stop(css: "#a088ff", location: 0), Stop(css: "#6b98ff", location: 0.34),
+                                   Stop(css: "#45baff", location: 0.64), Stop(css: "#36def8", location: 0.84),
+                                   Stop(css: "#60f4e4", location: 1)]
+
+    static func gradient(for scheme: ColorScheme, palette: SidecarColourScheme = .pulse) -> LinearGradient {
+        let stops: [Stop] = switch (palette, scheme == .dark) {
+        case (.pulse, false): light
+        case (.pulse, true): dark
+        case (.green, false): greenLight
+        case (.green, true): greenDark
+        case (.blue, false): blueLight
+        case (.blue, true): blueDark
         }
-        return LinearGradient(stops: stops, startPoint: .leading, endPoint: .trailing)
+        return LinearGradient(stops: stops.map {
+            Gradient.Stop(color: Color(nsColor: NSColor(css: $0.css)), location: $0.location)
+        }, startPoint: .leading, endPoint: .trailing)
     }
 }
 
@@ -47,6 +68,7 @@ struct PulseProgressBar: View {
     let paint: ProgressPaint
     let fraction: Double?
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.sidecarColourScheme) private var palette
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityDifferentiateWithoutColor) private var differentiate
     @Environment(\.snapshotRendering) private var snapshot
@@ -74,11 +96,11 @@ struct PulseProgressBar: View {
 
     @ViewBuilder private var colour: some View {
         switch paint {
-        case .violet: Rectangle().fill(Instrument.pulse)
+        case .violet: Rectangle().fill(Instrument.pulse(for: palette))
         case .spectrum:
-            Rectangle().fill(PulseSpectrum.gradient(for: scheme))
+            Rectangle().fill(PulseSpectrum.gradient(for: scheme, palette: palette))
                 .overlay { if differentiate { Notches(spacing: 7, gap: 2) } }
-        case .verification: Rectangle().fill(Instrument.ok)
+        case .verification: Rectangle().fill(Instrument.pulse(for: palette))
         }
     }
 
@@ -110,10 +132,11 @@ struct LoadMeter: View {
     }
 
     @Environment(\.accessibilityDifferentiateWithoutColor) private var differentiate
+    @Environment(\.sidecarColourScheme) private var palette
 
     var body: some View {
         MeterTrack(height: 5) { width in
-            Rectangle().fill(resource == .cpu ? Instrument.pulse : Instrument.orchid)
+            Rectangle().fill(resource == .cpu ? Instrument.pulse(for: palette) : Instrument.orchid(for: palette))
                 .overlay { if differentiate && resource == .gpu { Notches(spacing: 6, gap: 1) } }
                 .frame(width: width)
                 .mask(alignment: .leading) { Capsule().frame(width: width * Self.fill(load)) }
@@ -161,12 +184,13 @@ private struct Notches: View {
 /// Whether the server is in touch: filled violet when it is, a hollow ring when it is not.
 struct ConnectionDot: View {
     let connected: Bool
+    @Environment(\.sidecarColourScheme) private var palette
 
     var body: some View {
         Group {
             if connected {
-                Circle().fill(Instrument.pulse)
-                    .background(Circle().fill(Instrument.pulseSoft).padding(-3))
+                Circle().fill(Instrument.pulse(for: palette))
+                    .background(Circle().fill(Instrument.pulseSoft(for: palette)).padding(-3))
             } else {
                 Circle().strokeBorder(Instrument.ink3, lineWidth: 1.5)
             }

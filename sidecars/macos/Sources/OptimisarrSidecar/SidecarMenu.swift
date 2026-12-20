@@ -77,6 +77,7 @@ struct SidecarMenu: View {
         }
         .frame(width: 390)
         .foregroundStyle(Instrument.ink)
+        .environment(\.sidecarColourScheme, session.colourScheme)
         .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
         .fixedSize(horizontal: false, vertical: true)
         .confirmationDialog("Unpair this Mac? Any current jobs will be handed back.", isPresented: $showUnpairConfirmation) {
@@ -99,7 +100,7 @@ struct SidecarMenu: View {
     private var statusBar: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 12) {
-                Image(nsImage: colorScheme == .dark ? MenuBarIcon.artwork : MenuBarIcon.lightArtwork)
+                Image(nsImage: MenuBarIcon.artwork(dark: colorScheme == .dark, scheme: session.colourScheme))
                     .resizable().scaledToFit().frame(width: 30, height: 30)
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 2) {
@@ -117,7 +118,7 @@ struct SidecarMenu: View {
                 }.buttonStyle(.borderless).help("Preferences").accessibilityLabel("Preferences")
             }
             if let detail = session.status.detail {
-                Text(detail).font(.system(size: 12)).foregroundStyle(session.status.tone.ink)
+                Text(detail).font(.system(size: 12)).foregroundStyle(session.status.tone.ink(for: session.colourScheme))
                     .fixedSize(horizontal: false, vertical: true)
             }
         }.padding(.horizontal, 20).padding(.vertical, 16)
@@ -468,7 +469,7 @@ struct SidecarMenu: View {
         VStack(alignment: .leading, spacing: 6) {
             Label("Update available", systemImage: "arrow.down.circle.fill")
                 .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(Instrument.pulse)
+                .foregroundStyle(Instrument.pulse(for: session.colourScheme))
             Text("The server is on \(update.version) and this sidecar is older. Older sidecars can fail good encodes.")
                 .font(.system(size: 12)).foregroundStyle(Instrument.ink3)
                 .fixedSize(horizontal: false, vertical: true)

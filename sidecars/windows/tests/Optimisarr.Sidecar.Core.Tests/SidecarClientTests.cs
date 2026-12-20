@@ -1,6 +1,7 @@
 using System.Net;
 using System.Text;
 using System.Text.Json;
+using Optimisarr.Core.Logging;
 using Optimisarr.Sidecar.Core.Capabilities;
 using Optimisarr.Sidecar.Core.Session;
 
@@ -179,6 +180,24 @@ public sealed class SidecarClientTests
             new StoredPairing("https://optimisarr.example.com", "secret", 7), Capabilities(), null);
 
         Assert.Equal(expected, result.BrandStyle);
+    }
+
+    [Theory]
+    [InlineData(",\"colourScheme\":\"pulse\"", "pulse")]
+    [InlineData(",\"colourScheme\":\"green\"", "green")]
+    [InlineData(",\"colourScheme\":\"BLUE\"", "blue")]
+    [InlineData(",\"colourScheme\":\"<img src=x>\"", null)]
+    [InlineData("", null)]
+    public async Task A_check_in_carries_the_servers_colour_scheme_only_when_it_is_known(string field, string? expected)
+    {
+        var body = "{\"workerId\":7,\"protocolVersion\":2,\"serverTimeUtc\":\"2026-09-14T20:00:00Z\","
+            + "\"heartbeatIntervalSeconds\":30,\"draining\":false" + field + "}";
+        var (client, _) = Client(HttpStatusCode.OK, body);
+
+        var result = await client.HeartbeatAsync(
+            new StoredPairing("https://optimisarr.example.com", "secret", 7), Capabilities(), null);
+
+        Assert.Equal(expected, result.ColourScheme);
     }
 
     private sealed class ArtworkHandler(HttpStatusCode status, string contentType, byte[] bytes) : HttpMessageHandler
@@ -468,5 +487,114 @@ public sealed class AssignmentShapeTests
         """;
 
         Assert.Null(JsonSerializer.Deserialize<Assignment>(json, Web)!.Search);
+    }
+
+    [Fact]
+    public async Task Heartbeat_ships_spooled_device_logs_and_clears_acknowledged_backlog()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "optimisarr-devlog-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var deviceLog = new DeviceLogSpool(dir);
+            deviceLog.Write(JobLogLevel.Info, "startup", "sidecar.start", "Started up cleanly");
+            deviceLog.Write(JobLogLevel.Warning, "storage", "sidecar.lowSpace", "Scratch space getting low");
+
+            var requests = new List<(string Path, string Body)>();
+            var handler = new MultiStepHandler(async (req, _) =>
+            {
+                var body = req.Content is null ? "" : await req.Content.ReadAsStringAsync();
+                var path = req.RequestUri!.AbsolutePath;
+                requests.Add((path, body));
+                if (path == "/api/workers/heartbeat")
+                    return new HttpResponseMessage(HttpStatusCode.OK)
+                    {
+                        Content = new StringContent("""{"workerId":4,"protocolVersion":17,"heartbeatIntervalSeconds":15,"draining":false,"logLevel":"Normal"}""", Encoding.UTF8, "application/json")
+                    };
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent("""{"acknowledged":2}""", Encoding.UTF8, "application/json")
+                };
+            });
+
+            var client = new SidecarClient(new HttpClient(handler), deviceLog: deviceLog);
+            var pairing = new StoredPairing("https://example.invalid", "cred-secret", 4);
+            await client.HeartbeatAsync(pairing, new SidecarCapabilities("PC", "windows", "x64", ["hevc_nvenc"], [], [], VmafCapability.Cpu, 1024, 1), null, CancellationToken.None);
+
+            Assert.Equal(["/api/workers/heartbeat", "/api/workers/log"], requests.Select(r => r.Path).ToArray());
+            using var payload = JsonDocument.Parse(requests[1].Body);
+            Assert.False(string.IsNullOrWhiteSpace(payload.RootElement.GetProperty("sessionId").GetString()));
+            Assert.Equal(2, payload.RootElement.GetProperty("lines").GetArrayLength());
+            Assert.Null(deviceLog.Next());
+        }
+        finally
+        {
+            if (Directory.Exists(dir)) Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task Device_log_shipping_backs_off_silently_against_an_older_server()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "optimisarr-devlog-404-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var deviceLog = new DeviceLogSpool(dir);
+            deviceLog.ServerWants("Normal");
+            deviceLog.Write(JobLogLevel.Info, "session", "sidecar.connected", "Connected");
+
+            var calls = 0;
+            var handler = new MultiStepHandler((_, _) =>
+            {
+                calls++;
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound));
+            });
+
+            var client = new SidecarClient(new HttpClient(handler), deviceLog: deviceLog);
+            var pairing = new StoredPairing("https://example.invalid", "cred-secret", 4);
+            await client.SendDeviceLogAsync(pairing, TimeSpan.FromSeconds(5), CancellationToken.None);
+            await client.SendDeviceLogAsync(pairing, TimeSpan.FromSeconds(5), CancellationToken.None);
+
+            Assert.Equal(1, calls);
+            Assert.False(deviceLog.Wanted);
+        }
+        finally
+        {
+            if (Directory.Exists(dir)) Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void Device_log_spool_ignores_non_guid_filenames_and_counts_utf8_bytes()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "optimisarr-devlog-safe-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            // Malformed non-GUID filenames must never be loaded or interpolated into JSON.
+            File.WriteAllText(Path.Combine(dir, "device-not-a-guid.jsonl"), "{\"sequence\":1,\"time\":\"2026-01-01T00:00:00Z\",\"level\":\"Info\",\"kind\":\"Step\",\"code\":\"x\",\"text\":\"bad\"}\n");
+            if (!OperatingSystem.IsWindows())
+                File.WriteAllText(Path.Combine(dir, "device-bad\"name.jsonl"), "{\"sequence\":1,\"time\":\"2026-01-01T00:00:00Z\",\"level\":\"Info\",\"kind\":\"Step\",\"code\":\"x\",\"text\":\"bad\"}\n");
+            var spool = new DeviceLogSpool(dir);
+            spool.ServerWants("Normal");
+            // Multi-byte UTF-8 characters (3 bytes each) must be batched by UTF-8 byte length, not UTF-16 char count.
+            var text = new string('中', 12_000);
+            for (var i = 0; i < 6; i++)
+                spool.Write(JobLogLevel.Info, "session", "sidecar.utf8", text);
+
+            var batch = spool.Next();
+            Assert.NotNull(batch);
+            Assert.All(batch!.Lines, line => Assert.DoesNotContain("\"bad\"", line));
+            Assert.True(batch.Lines.Sum(l => Encoding.UTF8.GetByteCount(l)) <= 160 * 1024);
+        }
+        finally
+        {
+            if (Directory.Exists(dir)) Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    private sealed class MultiStepHandler(Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> respond) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+            respond(request, cancellationToken);
     }
 }

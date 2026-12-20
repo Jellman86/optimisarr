@@ -192,7 +192,7 @@ test('what happens to files is one choice of three, and each says where both fil
   await expect(choice.locator('[data-files-choice-dry-run]')).toHaveCount(0)
 
   await filesChoice(page, 'elsewhere').check()
-  await expect(choice.getByText('Stays in your library. It is never moved or deleted.')).toBeVisible()
+  await expect(choice.getByText('Stays in your library. It is never moved or deleted, and nothing is sent to Quarantine.')).toBeVisible()
   await expect(choice.getByText('You end up with two files. Your library is not changed. You save no space.')).toBeVisible()
   await expect(choice.getByText('Plex, Jellyfin, Emby, Sonarr and Radarr are not told about the copies.')).toBeVisible()
   await expect(choice.getByText(/Moves to Quarantine/)).toHaveCount(0)

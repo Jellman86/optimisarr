@@ -35,7 +35,9 @@ public sealed record HeartbeatResult(
     bool Draining,
     SidecarUpdate? Update = null,
     /// <summary>The server's brand mark by its wire name, or null when the server did not say one we know.</summary>
-    string? BrandStyle = null);
+    string? BrandStyle = null,
+    /// <summary>The server's active colour scheme ("pulse", "green", or "blue"), or null when unknown/omitted.</summary>
+    string? ColourScheme = null);
 
 /// <summary>The poster of a leased title, for a sidecar's own status page.</summary>
 public sealed record LeaseArtwork(byte[] Bytes, string ContentType);
@@ -68,12 +70,16 @@ public sealed record SidecarUpdate(string Version, Uri ReleasePage)
 /// Deliberately free of any Windows service machinery so the whole conversation can be tested
 /// against a fake handler rather than a live server.
 /// </summary>
-public sealed class SidecarClient(HttpClient http, JobLogSpool? log = null)
+public sealed class SidecarClient(HttpClient http, JobLogSpool? log = null, DeviceLogSpool? deviceLog = null)
 {
     /// <summary>This worker's part of its jobs' logs.</summary>
     public JobLogSpool Log { get; } = log ?? new();
 
+    /// <summary>This worker's own operational logs shipped to the main container.</summary>
+    public DeviceLogSpool DeviceLog { get; } = deviceLog ?? new();
+
     private readonly SemaphoreSlim _sendingLog = new(1, 1);
+    private readonly SemaphoreSlim _sendingDeviceLog = new(1, 1);
 
     /// <summary>
     /// The options every request and response is read with. Internal so a test can decode a real
@@ -156,6 +162,7 @@ public sealed class SidecarClient(HttpClient http, JobLogSpool? log = null)
                 var result = await response.Content.ReadFromJsonAsync<PairingResult>(Json, cancellationToken);
                 // What is waiting belongs to whichever server this worker was paired with before.
                 Log.Clear();
+                DeviceLog.Clear();
                 return result ?? throw new SidecarException(
                     "The server accepted the pairing code but its reply could not be read.", recoverable: false);
 
@@ -235,7 +242,9 @@ public sealed class SidecarClient(HttpClient http, JobLogSpool? log = null)
                 var payload = await response.Content.ReadFromJsonAsync<HeartbeatResponse>(Json, cancellationToken)
                     ?? throw new SidecarException("The server's check-in reply could not be read.", recoverable: true);
                 Log.ServerWants(payload.LogLevel);
+                DeviceLog.ServerWants(payload.LogLevel);
                 await SendLogAsync(pairing, TimeSpan.FromSeconds(3), cancellationToken);
+                await SendDeviceLogAsync(pairing, TimeSpan.FromSeconds(3), cancellationToken);
                 return new HeartbeatResult(
                     payload.WorkerId,
                     payload.ProtocolVersion,
@@ -243,7 +252,8 @@ public sealed class SidecarClient(HttpClient http, JobLogSpool? log = null)
                     payload.Draining,
                     SidecarUpdate.TryCreate(payload.UpdateVersion, payload.UpdateUrl),
                     // An older server can still send a retired icon name.
-                    BrandStyles.IsKnown(payload.BrandStyle) ? BrandStyles.Current : null);
+                    BrandStyles.IsKnown(payload.BrandStyle) ? BrandStyles.Current : null,
+                    ColourSchemes.IsKnown(payload.ColourScheme) ? ColourSchemes.Normalise(payload.ColourScheme) : null);
 
             case HttpStatusCode.Unauthorized:
                 // Covers absent, malformed, unknown and revoked credentials alike. Only pairing
@@ -553,7 +563,8 @@ public sealed class SidecarClient(HttpClient http, JobLogSpool? log = null)
         string? UpdateVersion = null,
         string? UpdateUrl = null,
         string? BrandStyle = null,
-        string? LogLevel = null);
+        string? LogLevel = null,
+        string? ColourScheme = null);
 
     private sealed record RenewalResponse(string? LogLevel = null);
 
@@ -599,6 +610,40 @@ public sealed class SidecarClient(HttpClient http, JobLogSpool? log = null)
         }
         catch (Exception error) when (error is HttpRequestException or OperationCanceledException or IOException or SidecarException) { }
         finally { _sendingLog.Release(); }
+    }
+
+    /// <summary>
+    /// Sends this worker's own operational log lines to the main container, for at most <paramref name="limit"/>.
+    /// Never throws: an older server or transient error costs nothing to jobs or check-ins.
+    /// </summary>
+    public async Task SendDeviceLogAsync(StoredPairing pairing, TimeSpan limit, CancellationToken cancellationToken)
+    {
+        if (!DeviceLog.Wanted || !await _sendingDeviceLog.WaitAsync(0, CancellationToken.None)) return;
+        try
+        {
+            using var bounded = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            bounded.CancelAfter(limit);
+            while (DeviceLog.Next() is { } batch)
+            {
+                using var request = new HttpRequestMessage(HttpMethod.Post, Endpoint(pairing.ServerAddress, "/api/workers/log"))
+                {
+                    Content = new StringContent($$"""{"sentAt":"{{DateTimeOffset.UtcNow:O}}","sessionId":"{{batch.SessionId}}","lines":[{{string.Join(',', batch.Lines)}}]}""",
+                        System.Text.Encoding.UTF8, "application/json")
+                };
+                request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", pairing.Credential);
+                using var response = await http.SendAsync(request, bounded.Token);
+                if (response.IsSuccessStatusCode || response.StatusCode is HttpStatusCode.BadRequest or HttpStatusCode.RequestEntityTooLarge)
+                    DeviceLog.Sent(batch);
+                else if (response.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.MethodNotAllowed)
+                {
+                    DeviceLog.MarkUnsupported();
+                    return;
+                }
+                else return;
+            }
+        }
+        catch (Exception error) when (error is HttpRequestException or OperationCanceledException or IOException or SidecarException) { }
+        finally { _sendingDeviceLog.Release(); }
     }
 
     private static async Task<string?> CodeAsync(HttpResponseMessage response, CancellationToken cancellationToken)

@@ -11,9 +11,11 @@
   import ConfigSection from './ConfigSection.svelte'
   import { i18n, t } from '../i18n/i18n.svelte'
   import InfoTip from './InfoTip.svelte'
+  import LogDialog from './LogDialog.svelte'
 
   let workers = $state<Worker[]>([])
   let pairing = $state<WorkerPairingCode | null>(null)
+  let logWorker = $state<Worker | null>(null)
   let error = $state<string | null>(null)
   let loading = $state(true)
   let busy = $state(false)
@@ -418,8 +420,11 @@
               </dd>
             </dl>
 
-            {#if !worker.revokedAt}
-              <div class="mt-auto flex flex-wrap gap-2 pt-1">
+            <div class="mt-auto flex flex-wrap gap-2 pt-1">
+              <button class="btn btn-ghost" onclick={() => (logWorker = worker)} data-worker-log>
+                {i18n.m.log.open}
+              </button>
+              {#if !worker.revokedAt}
                 {#if worker.drainRequestedAt}
                   <button class="btn" disabled={busy} onclick={() => resume(worker)}>
                     {i18n.m.workers.resume}
@@ -434,19 +439,23 @@
                 </button>
                 <!-- Only for a sidecar that is not coming back. A live one should be revoked, which
                      stops it working while keeping the record of what it did. -->
-                {#if worker.revokedAt || !worker.online}
+                {#if !worker.online}
                   <button class="btn btn-ghost text-ink-3" disabled={busy} onclick={() => forget(worker)}>
                     {i18n.m.workers.forget}
                   </button>
                 {/if}
-              </div>
-            {/if}
+              {/if}
+            </div>
           </article>
         {/each}
       </div>
     {/if}
   </section>
 </div>
+
+{#if logWorker}
+  <LogDialog source={{ worker: logWorker.id }} name={logWorker.name} live={logWorker.online} onclose={() => (logWorker = null)} />
+{/if}
 
 <style>
   .worker-card { container-type: inline-size; }

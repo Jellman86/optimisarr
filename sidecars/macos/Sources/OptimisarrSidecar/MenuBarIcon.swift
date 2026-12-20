@@ -4,13 +4,66 @@ import SidecarCore
 /// The same Pulse artwork used by the application, Finder and the Windows tray.
 @MainActor
 enum MenuBarIcon {
+    private struct SchemeAssets {
+        let darkArtwork: NSImage
+        let lightArtwork: NSImage
+        let darkFrames: [NSImage]
+        let lightFrames: [NSImage]
+    }
+
     static let artwork = loadArtwork(named: "BrandMark")
     static let lightArtwork = loadArtwork(named: "BrandMarkLight")
     static let motionArtwork = loadArtwork(named: "BrandMotion")
     static let lightMotionArtwork = loadArtwork(named: "BrandMotionLight")
     static let darkFrames = frames(from: motionArtwork)
     private static let lightFrames = frames(from: lightMotionArtwork)
+    private static var schemeCache: [SidecarColourScheme: SchemeAssets] = [:]
     static let frameCount = 88
+
+    private static func suffix(for scheme: SidecarColourScheme) -> String {
+        switch scheme {
+        case .pulse: ""
+        case .green: "Green"
+        case .blue: "Blue"
+        }
+    }
+
+    private static func assets(for scheme: SidecarColourScheme) -> SchemeAssets {
+        if let cached = schemeCache[scheme] { return cached }
+        let created: SchemeAssets
+        if scheme == .pulse {
+            created = SchemeAssets(darkArtwork: artwork, lightArtwork: lightArtwork,
+                                   darkFrames: darkFrames, lightFrames: lightFrames)
+        } else {
+            let prefix = suffix(for: scheme)
+            let darkMark = loadArtwork(named: "BrandMark\(prefix)")
+            let lightMark = loadArtwork(named: "BrandMark\(prefix)Light")
+            let darkMotion = loadArtwork(named: "BrandMotion\(prefix)")
+            let lightMotion = loadArtwork(named: "BrandMotion\(prefix)Light")
+            created = SchemeAssets(darkArtwork: darkMark, lightArtwork: lightMark,
+                                   darkFrames: frames(from: darkMotion), lightFrames: frames(from: lightMotion))
+        }
+        schemeCache[scheme] = created
+        return created
+    }
+
+    static func artwork(dark: Bool, scheme: SidecarColourScheme) -> NSImage {
+        let loaded = assets(for: scheme)
+        return dark ? loaded.darkArtwork : loaded.lightArtwork
+    }
+
+    /// Rounded dark application tile matching AppIcon.icns for live Dock/app-switcher updates.
+    static func appIcon(for scheme: SidecarColourScheme) -> NSImage {
+        let size: CGFloat = 512
+        let mark = artwork(dark: true, scheme: scheme)
+        return NSImage(size: NSSize(width: size, height: size), flipped: false) { rect in
+            NSColor(css: "#19191e").setFill()
+            NSBezierPath(roundedRect: rect, xRadius: size * 0.225, yRadius: size * 0.225).fill()
+            let inset = size * 0.06
+            mark.draw(in: rect.insetBy(dx: inset, dy: inset))
+            return true
+        }
+    }
 
     private static func loadArtwork(named name: String) -> NSImage {
         let url = resourceURL(named: name, applicationURL: Bundle.main.bundleURL,
@@ -40,19 +93,21 @@ enum MenuBarIcon {
         return nil
     }
 
-    static func image(for status: SidecarStatus, spin: Double = 0, reduceMotion: Bool? = nil) -> NSImage {
+    static func image(for status: SidecarStatus, spin: Double = 0, scheme: SidecarColourScheme = .pulse,
+                      reduceMotion: Bool? = nil) -> NSImage {
         let dark = NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        let loaded = assets(for: scheme)
         if let frame = frameIndex(for: status, spin: spin,
                                   reduceMotion: reduceMotion ?? NSWorkspace.shared.accessibilityDisplayShouldReduceMotion) {
-            return (dark ? darkFrames : lightFrames)[frame]
+            return (dark ? loaded.darkFrames : loaded.lightFrames)[frame]
         }
         let image = NSImage(size: NSSize(width: 18, height: 18))
         image.lockFocus()
-        let mark = dark ? artwork : lightArtwork
+        let mark = dark ? loaded.darkArtwork : loaded.lightArtwork
         mark.draw(in: NSRect(x: 0, y: 0, width: 18, height: 18))
         if !status.isConnected {
             NSApp.effectiveAppearance.performAsCurrentDrawingAppearance {
-                drawBadge(NSColor(status.tone.ink), hollow: status.tone != .bad)
+                drawBadge(NSColor(status.tone.ink(for: scheme)), hollow: status.tone != .bad)
             }
         }
         image.unlockFocus()

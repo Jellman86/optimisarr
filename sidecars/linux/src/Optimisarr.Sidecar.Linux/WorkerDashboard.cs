@@ -27,7 +27,7 @@ public sealed record UpdateNotice(string Version, string ReleaseUrl);
 public sealed record DashboardSnapshot(string Name, string State, string? ServerAddress,
     string ScratchPath, ScratchStorage Storage, int Concurrency, SidecarCapabilities? Capabilities,
     IReadOnlyList<DashboardJob> Jobs, IReadOnlyList<FinishedJob> Recent, string Version, WorkerMetrics? Metrics,
-    string BrandStyle, PairingView Pairing, UpdateNotice? Update);
+    string BrandStyle, PairingView Pairing, UpdateNotice? Update, string ColourScheme = ColourSchemes.Default);
 
 // Deliberately excludes pairing credentials and raw exception text. Previews and artwork use bounded separate endpoints.
 public sealed class WorkerDashboard(string name, string? serverAddress, string scratchPath, int concurrency, Func<WorkerMetrics>? metrics = null)
@@ -47,6 +47,7 @@ public sealed class WorkerDashboard(string name, string? serverAddress, string s
     private string _state = "Starting";
     private string? _serverAddress = serverAddress;
     private UpdateNotice? _update;
+    private string _colourScheme = ColourSchemes.Default;
     private SidecarCapabilities? _capabilities;
 
     public PairingDesk Pairing { get; } = new();
@@ -107,6 +108,12 @@ public sealed class WorkerDashboard(string name, string? serverAddress, string s
         }
     }
 
+    public void ColourScheme(string? scheme)
+    {
+        if (!ColourSchemes.IsKnown(scheme)) return;
+        lock (_gate) _colourScheme = ColourSchemes.Normalise(scheme);
+    }
+
     public void Observe(MonitorJob job)
     {
         lock (_gate)
@@ -139,7 +146,7 @@ public sealed class WorkerDashboard(string name, string? serverAddress, string s
             var state = pairing.Required ? "Unpaired" : _state == "Connected" && _jobs.Count > 0 ? "Working" : _state;
             return new(name, state, MonitorProtocol.PublicServerAddress(_serverAddress), scratchPath,
                 storage, concurrency, _capabilities, [.. _jobs.Values.Select(JobSnapshot)], [.. _recent],
-                SidecarBuild.Version, metrics?.Invoke(), BrandStyles.Current, pairing, _update);
+                SidecarBuild.Version, metrics?.Invoke(), BrandStyles.Current, pairing, _update, _colourScheme);
         }
     }
 

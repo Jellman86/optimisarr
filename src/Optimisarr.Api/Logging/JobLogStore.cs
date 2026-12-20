@@ -26,19 +26,31 @@ public sealed class JobLogStore(LoggingSettings settings, LogPaths paths, LogSec
     internal const int MaximumTextLength = 32 * 1024;
     private const int DetailRefusedAbove = QueueCapacity * 3 / 4;
     private const int MaximumServerFiles = 5;
+    private const int MaximumWorkerFiles = 3;
 
     /// <summary>One job's share of the disk. Commands and output stop first, leaving the rest for steps and problems.</summary>
     internal long MaximumJobBytes { get; init; } = 10L * 1024 * 1024;
     internal long ReservedForSteps { get; init; } = 1L * 1024 * 1024;
     internal long MaximumServerFileBytes { get; init; } = 10L * 1024 * 1024;
+    internal long MaximumWorkerFileBytes { get; init; } = 5L * 1024 * 1024;
 
     private abstract record Item;
     private sealed record Line(int JobId, JobLogEntry Entry) : Item;
     private sealed record ServerLine(JobLogEntry Entry) : Item;
     private sealed record Identify(int JobId, DateTimeOffset EnqueuedAt, bool IsNew) : Item;
     private sealed record Remove(int JobId) : Item;
+    private sealed record RemoveWorker(int WorkerId) : Item;
     private sealed record Flush(TaskCompletionSource Done) : Item;
     private sealed record WorkerLines(int JobId, DateTimeOffset EnqueuedAt, IReadOnlyList<JobLogEntry> Entries, TaskCompletionSource<bool> Stored) : Item;
+    private sealed record WorkerDeviceLines(int WorkerId, IReadOnlyList<JobLogEntry> Entries, TaskCompletionSource<bool> Stored) : Item;
+
+    private sealed class WorkerState
+    {
+        public string? FilePath;
+        public bool Loaded;
+        /// <summary>The newest line kept from each sidecar run/session, so retried batches are written once.</summary>
+        public readonly Dictionary<string, long> Received = [];
+    }
 
     private sealed class JobState
     {
@@ -62,6 +74,7 @@ public sealed class JobLogStore(LoggingSettings settings, LogPaths paths, LogSec
     private readonly ConcurrentDictionary<int, DateTimeOffset> _knownEnqueuedAt = new();
     private readonly ConcurrentDictionary<int, DateTimeOffset> _pendingResets = new();
     private readonly Dictionary<int, JobState> _jobs = [];
+    private readonly Dictionary<int, WorkerState> _workers = [];
     // Held for every change to a log file, so the writer, the tidy-up and a move never overlap.
     private readonly SemaphoreSlim _files = new(1, 1);
     private readonly Lock _startLock = new();
@@ -118,6 +131,22 @@ public sealed class JobLogStore(LoggingSettings settings, LogPaths paths, LogSec
         catch (Exception ex) when (ex is OperationCanceledException or ChannelClosedException) { return false; }
     }
 
+    /// <summary>
+    /// Writes operational log lines a worker sent, leaving out any sequence already stored for that
+    /// worker session. True only once persisted on disk so the worker can discard its local spool.
+    /// </summary>
+    public async Task<bool> AppendWorkerDeviceLogsAsync(int workerId, IReadOnlyList<JobLogEntry> entries, TimeSpan timeout)
+    {
+        var item = new WorkerDeviceLines(workerId, entries.Select(Bounded).ToList(), new(TaskCreationOptions.RunContinuationsAsynchronously));
+        using var deadline = new CancellationTokenSource(timeout);
+        try
+        {
+            await _queue.Writer.WriteAsync(item, deadline.Token);
+            return await item.Stored.Task.WaitAsync(deadline.Token);
+        }
+        catch (Exception ex) when (ex is OperationCanceledException or ChannelClosedException) { return false; }
+    }
+
     /// <summary>A server line lost to a full queue is still in the container log.</summary>
     public void AppendServer(JobLogEntry entry) => _queue.Writer.TryWrite(new ServerLine(Bounded(entry)));
 
@@ -134,6 +163,9 @@ public sealed class JobLogStore(LoggingSettings settings, LogPaths paths, LogSec
 
     /// <summary>Removes a deleted job's log, after anything already queued for it. The hourly tidy-up catches any it misses.</summary>
     public void Forget(int jobId) => _queue.Writer.TryWrite(new Remove(jobId));
+
+    /// <summary>Removes a forgotten worker's operational logs, after anything already queued for it.</summary>
+    public void ForgetWorker(int workerId) => _queue.Writer.TryWrite(new RemoveWorker(workerId));
 
     /// <summary>Waits until everything offered so far has been written, for at most <paramref name="timeout"/>.</summary>
     public async Task<bool> FlushAsync(TimeSpan timeout)
@@ -154,7 +186,9 @@ public sealed class JobLogStore(LoggingSettings settings, LogPaths paths, LogSec
     public bool Unavailable => _unavailable;
 
     public LogStorageStatus Status() => new(Folder, _usingFallback, _unavailable,
-        LogFiles.JobLogs(Folder).Sum(file => file.SizeBytes) + LogFiles.ServerLogs(Folder).Sum(Length));
+        LogFiles.JobLogs(Folder).Sum(file => file.SizeBytes)
+        + LogFiles.ServerLogs(Folder).Sum(Length)
+        + LogFiles.AllWorkerLogs(Folder).Sum(item => Length(item.File)));
 
     /// <summary>The job's file, wherever it is while a folder change is being carried out. Null when there is none.</summary>
     public string? FindJobFile(int jobId, DateTimeOffset enqueuedAt)
@@ -171,6 +205,8 @@ public sealed class JobLogStore(LoggingSettings settings, LogPaths paths, LogSec
         _otherFolders.Prepend(paths.DefaultFolder).Prepend(Configured).Prepend(Folder).Distinct(StringComparer.Ordinal);
 
     public IReadOnlyList<string> ServerFiles() => LogFiles.ServerLogs(Folder).Select(file => file.FullName).ToList();
+
+    public IReadOnlyList<string> WorkerFiles(int workerId) => LogFiles.WorkerLogs(Folder, workerId).Select(file => file.FullName).ToList();
 
     public async Task DeleteAsync(IReadOnlyCollection<int> jobIds, CancellationToken cancellationToken)
     {
@@ -195,6 +231,7 @@ public sealed class JobLogStore(LoggingSettings settings, LogPaths paths, LogSec
             _usingFallback = !LogFiles.CanWrite(Configured);
             _unavailable = _usingFallback && !LogFiles.CanWrite(paths.DefaultFolder);
             _serverFile = null;
+            _workers.Clear();
             ResetJobStates(forceFolder: _usingFallback ? paths.DefaultFolder : null);
             if (_usingFallback && !wasUsingFallback) WarnAboutFolder();
         }
@@ -224,7 +261,14 @@ public sealed class JobLogStore(LoggingSettings settings, LogPaths paths, LogSec
                 catch (Exception ex) when (LogFiles.IsFileError(ex)) { logger.LogWarning("Could not move a server log to the new log folder: {Reason}", ex.Message); }
                 finally { _files.Release(); }
             }
-            if (LogFiles.JobLogs(folder).Count > 0 || LogFiles.ServerLogs(folder).Count > 0) remaining.Add(folder);
+            foreach (var (_, log) in LogFiles.AllWorkerLogs(folder))
+            {
+                await _files.WaitAsync(cancellationToken);
+                try { if (!_unavailable) MoveFile(log.FullName, Path.Combine(LogFiles.WorkerDirectory(Folder), log.Name)); }
+                catch (Exception ex) when (LogFiles.IsFileError(ex)) { logger.LogWarning("Could not move a worker log to the new log folder: {Reason}", ex.Message); }
+                finally { _files.Release(); }
+            }
+            if (LogFiles.JobLogs(folder).Count > 0 || LogFiles.ServerLogs(folder).Count > 0 || LogFiles.AllWorkerLogs(folder).Count > 0) remaining.Add(folder);
         }
         return remaining;
     }
@@ -239,6 +283,29 @@ public sealed class JobLogStore(LoggingSettings settings, LogPaths paths, LogSec
             foreach (var file in files.Where((file, index) => index < files.Count - MaximumServerFiles
                 || index < files.Count - 1 && olderThan is { } limit && file.LastWriteTimeUtc < limit.UtcDateTime))
                 LogFiles.TryDelete(file.FullName);
+        }
+        finally { _files.Release(); }
+    }
+
+    /// <summary>Keeps at most three operational log files per known worker, removes logs for forgotten workers, and trims older files past the age limit.</summary>
+    public async Task TrimWorkerLogsAsync(DateTimeOffset? olderThan, IReadOnlySet<int>? existingWorkerIds, CancellationToken cancellationToken)
+    {
+        await _files.WaitAsync(cancellationToken);
+        try
+        {
+            foreach (var group in LogFiles.AllWorkerLogs(Folder).GroupBy(item => item.WorkerId))
+            {
+                var files = group.Select(item => item.File).OrderBy(file => file.Name, StringComparer.Ordinal).ToList();
+                if (existingWorkerIds is not null && !existingWorkerIds.Contains(group.Key))
+                {
+                    foreach (var file in files) LogFiles.TryDelete(file.FullName);
+                    _workers.Remove(group.Key);
+                    continue;
+                }
+                foreach (var file in files.Where((file, index) => index < files.Count - MaximumWorkerFiles
+                    || index < files.Count - 1 && olderThan is { } limit && file.LastWriteTimeUtc < limit.UtcDateTime))
+                    LogFiles.TryDelete(file.FullName);
+            }
         }
         finally { _files.Release(); }
     }
@@ -260,7 +327,7 @@ public sealed class JobLogStore(LoggingSettings settings, LogPaths paths, LogSec
             while (await _queue.Reader.WaitToReadAsync())
             {
                 var flushed = new List<TaskCompletionSource>();
-                var received = new List<(WorkerLines Batch, bool Stored)>();
+                var received = new List<(TaskCompletionSource<bool> Stored, bool Ok)>();
                 await _files.WaitAsync();
                 try
                 {
@@ -272,12 +339,14 @@ public sealed class JobLogStore(LoggingSettings settings, LogPaths paths, LogSec
                         {
                             if (item is Flush flush) flushed.Add(flush.Done);
                             else Write(item, output);
-                            if (item is WorkerLines batch) received.Add((batch, !_unavailable));
+                            if (item is WorkerLines batch) received.Add((batch.Stored, !_unavailable));
+                            else if (item is WorkerDeviceLines deviceBatch) received.Add((deviceBatch.Stored, !_unavailable));
                         }
                         catch (Exception ex)
                         {
                             output.Close();
-                            if (item is WorkerLines batch) received.Add((batch, false));
+                            if (item is WorkerLines batch) received.Add((batch.Stored, false));
+                            else if (item is WorkerDeviceLines deviceBatch) received.Add((deviceBatch.Stored, false));
                             logger.LogWarning("A log line could not be written: {Reason}", ex.Message);
                         }
                     }
@@ -288,7 +357,7 @@ public sealed class JobLogStore(LoggingSettings settings, LogPaths paths, LogSec
                 }
                 finally { _files.Release(); }
                 foreach (var done in flushed) done.TrySetResult();
-                foreach (var (batch, stored) in received) batch.Stored.TrySetResult(stored);
+                foreach (var (stored, ok) in received) stored.TrySetResult(ok);
             }
         }
         catch (Exception ex)
@@ -303,6 +372,12 @@ public sealed class JobLogStore(LoggingSettings settings, LogPaths paths, LogSec
         {
             output.Close();
             RemoveFiles(removed.JobId);
+            return;
+        }
+        if (item is RemoveWorker removedWorker)
+        {
+            output.Close();
+            RemoveWorkerFiles(removedWorker.WorkerId);
             return;
         }
         if (item is Identify identify)
@@ -339,6 +414,7 @@ public sealed class JobLogStore(LoggingSettings settings, LogPaths paths, LogSec
             // means this folder cannot be trusted right now.
             if (!IsDiskFull(ex) && LogFiles.CanWrite(Folder)) throw;
             _serverFile = null;
+            _workers.Clear();
             if (!_usingFallback && Configured != paths.DefaultFolder && LogFiles.CanWrite(paths.DefaultFolder))
             {
                 _usingFallback = true;
@@ -376,6 +452,14 @@ public sealed class JobLogStore(LoggingSettings settings, LogPaths paths, LogSec
         }
     }
 
+    private void RemoveWorkerFiles(int workerId)
+    {
+        foreach (var folder in AllFolders())
+            foreach (var file in LogFiles.WorkerLogs(folder, workerId))
+                LogFiles.TryDelete(file.FullName);
+        _workers.Remove(workerId);
+    }
+
     private void WriteToFolder(Item item, OpenLog output)
     {
         if (item is ServerLine server) WriteServerLine(server.Entry, output);
@@ -384,6 +468,10 @@ public sealed class JobLogStore(LoggingSettings settings, LogPaths paths, LogSec
         {
             State(batch.JobId).EnqueuedAt ??= batch.EnqueuedAt;
             foreach (var entry in batch.Entries) WriteJobLine(batch.JobId, entry, output);
+        }
+        else if (item is WorkerDeviceLines deviceBatch)
+        {
+            foreach (var entry in deviceBatch.Entries) WriteWorkerDeviceLine(deviceBatch.WorkerId, entry, output);
         }
     }
 
@@ -489,6 +577,45 @@ public sealed class JobLogStore(LoggingSettings settings, LogPaths paths, LogSec
             stream.Seek(-1, SeekOrigin.End);
             if (stream.ReadByte() != '\n') stream.WriteByte((byte)'\n');
         }
+    }
+
+    private void WriteWorkerDeviceLine(int workerId, JobLogEntry entry, OpenLog output)
+    {
+        if (!_workers.TryGetValue(workerId, out var state))
+            _workers[workerId] = state = new WorkerState();
+        if (!state.Loaded)
+        {
+            state.Loaded = true;
+            var existing = LogFiles.WorkerLogs(Folder, workerId);
+            if (existing.LastOrDefault() is { } latest)
+            {
+                state.FilePath = latest.FullName;
+                try
+                {
+                    foreach (var line in File.ReadLines(latest.FullName))
+                    {
+                        if (JobLogFormat.TryParse(line, out var parsed) && parsed is { Lease: { } session, Sequence: { } seq })
+                            state.Received[session] = Math.Max(seq, state.Received.GetValueOrDefault(session));
+                    }
+                }
+                catch (Exception ex) when (LogFiles.IsFileError(ex)) { }
+            }
+        }
+        if (entry is { Lease: { } sessionId, Sequence: { } sequence }
+            && sequence <= state.Received.GetValueOrDefault(sessionId))
+            return;
+        state.FilePath ??= LogFiles.WorkerFile(Folder, workerId, clock.GetUtcNow());
+        var stream = output.Open(state.FilePath);
+        if (stream.Length >= MaximumWorkerFileBytes)
+        {
+            state.FilePath = LogFiles.WorkerFile(Folder, workerId, clock.GetUtcNow());
+            stream = output.Open(state.FilePath);
+            var files = LogFiles.WorkerLogs(Folder, workerId);
+            foreach (var old in files.Take(Math.Max(0, files.Count - MaximumWorkerFiles))) LogFiles.TryDelete(old.FullName);
+        }
+        Put(stream, JobLogFormat.Serialize(Clean(entry) with { Attempt = 0 }));
+        if (entry is { Lease: { } savedSession, Sequence: { } savedSequence })
+            state.Received[savedSession] = savedSequence;
     }
 
     private void WriteServerLine(JobLogEntry entry, OpenLog output)

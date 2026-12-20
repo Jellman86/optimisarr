@@ -2044,3 +2044,26 @@ test('queue sorts completed jobs newest first by default, supports sort, search,
   await page.locator('#queue-job-20').click()
   await expect(page.locator('[data-review-in-quarantine]')).toHaveAttribute('href', '#/quarantine/77')
 })
+
+test('a completed save-elsewhere job offers side-by-side comparison on Job details', async ({ page }) => {
+  const lightRow = {
+    ...job(43, 'Completed', true),
+    mediaKind: 'Image',
+    relativePath: 'Photos/IMG_0091.heic',
+    sourceSizeBytes: 3_100_000,
+    outputSizeBytes: 512_000,
+    finishedAt: '2026-01-01T00:05:00Z',
+    verifiedAt: '2026-01-01T00:04:50Z',
+  }
+  const fullRow = {
+    ...lightRow,
+    savedElsewhereOutput: true,
+  }
+  await mockWorkingQueue(page, { jobs: [lightRow] })
+  await page.route('**/api/jobs/43', route => json(route, fullRow))
+  await page.goto('/#/queue/43')
+
+  const compare = page.locator('[data-job-details] [data-job-compare]')
+  await expect(compare).toBeVisible()
+  await expect(compare.getByRole('heading', { name: 'Compare' })).toBeVisible()
+})

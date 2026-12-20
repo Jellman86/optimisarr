@@ -109,6 +109,19 @@ public sealed class DashboardTests
     }
 
     [Fact]
+    public void The_page_follows_known_colour_schemes_from_the_server()
+    {
+        var view = new WorkerDashboard("Quark", null, "/work", 1);
+        Assert.Equal("pulse", Status(view).ColourScheme);
+        view.ColourScheme("green");
+        Assert.Equal("green", Status(view).ColourScheme);
+        view.ColourScheme("BLUE");
+        Assert.Equal("blue", Status(view).ColourScheme);
+        view.ColourScheme("neon");
+        Assert.Equal("blue", Status(view).ColourScheme);
+    }
+
+    [Fact]
     public void Artwork_is_kept_only_for_active_jobs_and_only_as_an_image()
     {
         var view = new WorkerDashboard("Quark", null, "/work", 1);

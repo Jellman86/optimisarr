@@ -32,7 +32,7 @@
     capabilities: { videoEncoders: string[]; audioEncoders?: string[]; hardwareDecoders: string[]; vmaf: string } | null;
     jobs: Job[]; recent: { jobId: number; title: string; delivered: boolean; finishedAt: string }[];
     metrics: { cpuPercent: number | null; gpuPercent: number | null; gpuEngine: string | null; sampledAt: string } | null;
-    version: string; brandStyle: string;
+    version: string; brandStyle: string; colourScheme?: string | null;
     pairing: { required: boolean; configuredServer: string | null; inProgress: boolean; problem: string | null };
     update: { version: string; releaseUrl: string } | null;
   }
@@ -43,6 +43,7 @@
   let now = $state(Date.now())
   let speeds = $state<Record<number, number | null>>({})
   const tracker = createSpeedTracker()
+  let lastServerScheme: string | null = null
   let request: AbortController | null = null
   let timer: ReturnType<typeof setTimeout>
   let disposed = false
@@ -99,6 +100,10 @@
       for (const job of next.jobs ?? []) nextSpeeds[job.jobId] = job.stage === 'Encoding' ? tracker.observe(job.jobId, job.encodedSeconds, at) : null
       tracker.forget((next.jobs ?? []).map((job) => job.jobId))
       status = next
+      if (next.colourScheme && next.colourScheme !== lastServerScheme) {
+        lastServerScheme = next.colourScheme
+        theme.applyServerScheme(next.colourScheme)
+      }
       speeds = nextSpeeds
       now = at
       error = false

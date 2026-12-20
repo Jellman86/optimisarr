@@ -1,5 +1,17 @@
 import AppKit
+import SidecarCore
 import SwiftUI
+
+private struct SidecarColourSchemeKey: EnvironmentKey {
+    static let defaultValue: SidecarColourScheme = .pulse
+}
+
+extension EnvironmentValues {
+    var sidecarColourScheme: SidecarColourScheme {
+        get { self[SidecarColourSchemeKey.self] }
+        set { self[SidecarColourSchemeKey.self] = newValue }
+    }
+}
 
 /// The panel's colours. Everything is the system's own — label colours, separators, fills and
 /// the user's accent — so the menu looks like the Mac it runs on and follows its appearance,
@@ -38,6 +50,48 @@ enum Instrument {
     static let infoStrong = dynamic(light: "#2c2c31", dark: "#e6e6eb")                              // --info-strong
     static let infoSoft = dynamic(light: "rgba(118, 118, 128, 0.13)", dark: "rgba(142, 142, 150, 0.18)") // --info-soft
 
+    private static let greenPulse = dynamic(light: "#006e6b", dark: "#62ebbc")
+    private static let greenPulseStrong = dynamic(light: "#00453e", dark: "#a1f8d5")
+    private static let greenPulseSoft = dynamic(light: "rgba(0, 123, 85, 0.11)", dark: "rgba(54, 226, 161, 0.14)")
+    private static let greenOrchid = dynamic(light: "#00648b", dark: "#63d4ff")
+
+    private static let bluePulse = dynamic(light: "#194fbe", dark: "#8ebaff")
+    private static let bluePulseStrong = dynamic(light: "#133d97", dark: "#c3ddff")
+    private static let bluePulseSoft = dynamic(light: "rgba(30, 91, 212, 0.10)", dark: "rgba(91, 155, 255, 0.16)")
+    private static let blueOrchid = dynamic(light: "#006884", dark: "#56e1f5")
+
+    static func pulse(for scheme: SidecarColourScheme) -> Color {
+        switch scheme {
+        case .pulse: pulse
+        case .green: greenPulse
+        case .blue: bluePulse
+        }
+    }
+
+    static func pulseStrong(for scheme: SidecarColourScheme) -> Color {
+        switch scheme {
+        case .pulse: pulseStrong
+        case .green: greenPulseStrong
+        case .blue: bluePulseStrong
+        }
+    }
+
+    static func pulseSoft(for scheme: SidecarColourScheme) -> Color {
+        switch scheme {
+        case .pulse: pulseSoft
+        case .green: greenPulseSoft
+        case .blue: bluePulseSoft
+        }
+    }
+
+    static func orchid(for scheme: SidecarColourScheme) -> Color {
+        switch scheme {
+        case .pulse: orchid
+        case .green: greenOrchid
+        case .blue: blueOrchid
+        }
+    }
+
     /// One colour that answers to the Mac's appearance, so a state is never stated in a theme
     /// the rest of the machine has left.
     private static func dynamic(light: String, dark: String) -> Color {
@@ -60,30 +114,31 @@ enum Instrument {
 enum Tone {
     case live, ok, warn, bad, info
 
-    var ink: Color {
+    var ink: Color { ink(for: .pulse) }
+    var strong: Color { strong(for: .pulse) }
+    var soft: Color { soft(for: .pulse) }
+
+    func ink(for scheme: SidecarColourScheme) -> Color {
         switch self {
-        case .live: Instrument.pulse
-        case .ok: Instrument.ok
+        case .live, .ok: Instrument.pulse(for: scheme)
         case .warn: Instrument.warn
         case .bad: Instrument.bad
         case .info: Instrument.info
         }
     }
 
-    var strong: Color {
+    func strong(for scheme: SidecarColourScheme) -> Color {
         switch self {
-        case .live: Instrument.pulseStrong
-        case .ok: Instrument.okStrong
+        case .live, .ok: Instrument.pulseStrong(for: scheme)
         case .warn: Instrument.warnStrong
         case .bad: Instrument.badStrong
         case .info: Instrument.infoStrong
         }
     }
 
-    var soft: Color {
+    func soft(for scheme: SidecarColourScheme) -> Color {
         switch self {
-        case .live: Instrument.pulseSoft
-        case .ok: Instrument.okSoft
+        case .live, .ok: Instrument.pulseSoft(for: scheme)
         case .warn: Instrument.warnSoft
         case .bad: Instrument.badSoft
         case .info: Instrument.infoSoft
@@ -95,14 +150,15 @@ enum Tone {
 struct StatusChip: View {
     let text: String
     let tone: Tone
+    @Environment(\.sidecarColourScheme) private var palette
 
     var body: some View {
         Text(text)
             .font(.system(size: 11, weight: .semibold))
-            .foregroundStyle(tone.strong)
+            .foregroundStyle(tone.strong(for: palette))
             .padding(.horizontal, 8)
             .padding(.vertical, 3)
-            .background(tone.soft, in: Capsule())
+            .background(tone.soft(for: palette), in: Capsule())
             .fixedSize()
     }
 }

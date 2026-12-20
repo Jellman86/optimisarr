@@ -13,12 +13,16 @@ const windows = new URL('../../sidecars/windows/src/Optimisarr.Sidecar.Tray/Reso
 const native = [new URL('Sources/OptimisarrSidecar/Resources/', mac), windows]
 const renderer = createMediaIconRenderer(() => createCanvas(1, 1) as unknown as HTMLCanvasElement)
 
-function mark(size: number, dark: boolean, phase = 0, compact = false): Canvas {
-  return renderer.render({ activity: 1, flow: phase * pulseCycle }, dark, size, 'pulse', compact) as unknown as Canvas
+function mark(size: number, dark: boolean, phase = 0, compact = false, scheme: typeof colourSchemes[number] = 'pulse'): Canvas {
+  return renderer.render({ activity: 1, flow: phase * pulseCycle }, dark, size, scheme, compact) as unknown as Canvas
 }
 
-function idle(size: number, dark: boolean, compact = false): Canvas {
-  return renderer.render({ activity: 0, flow: 0 }, dark, size, 'pulse', compact) as unknown as Canvas
+function idle(size: number, dark: boolean, compact = false, scheme: typeof colourSchemes[number] = 'pulse'): Canvas {
+  return renderer.render({ activity: 0, flow: 0 }, dark, size, scheme, compact) as unknown as Canvas
+}
+
+function schemePrefix(scheme: typeof colourSchemes[number]): string {
+  return scheme === 'pulse' ? '' : scheme[0].toUpperCase() + scheme.slice(1)
 }
 
 function appIcon(size: number) {
@@ -48,26 +52,31 @@ if (process.argv.includes('--web-only')) {
   process.exit(0)
 }
 
-for (const dark of [true, false]) {
-  const scheme = dark ? 'dark' : 'light'
-  // The two native players share an 11 x 8 atlas, with separate resting artwork.
-  const sheet = createCanvas(11 * 48, 8 * 48)
-  const context = sheet.getContext('2d')
-  for (let i = 0; i < 88; i++) {
-    const frame = mark(192, dark, i / 44, true)
-    context.drawImage(frame, i % 11 * 48, Math.floor(i / 11) * 48, 48, 48)
-  }
-  const suffix = dark ? '.png' : 'Light.png'
-  for (const root of native) {
-    await writeFile(new URL('BrandMark' + suffix, root), idle(1024, dark, true).toBuffer('image/png'))
-    await writeFile(new URL('BrandMotion' + suffix, root), sheet.toBuffer('image/png'))
-  }
+for (const palette of colourSchemes) {
+  const prefix = schemePrefix(palette)
+  for (const dark of [true, false]) {
+    // The two native players share an 11 x 8 atlas, with separate resting artwork per colour scheme.
+    const sheet = createCanvas(11 * 48, 8 * 48)
+    const context = sheet.getContext('2d')
+    for (let i = 0; i < 88; i++) {
+      const frame = mark(192, dark, i / 44, true, palette)
+      context.drawImage(frame, i % 11 * 48, Math.floor(i / 11) * 48, 48, 48)
+    }
+    const suffix = prefix + (dark ? '.png' : 'Light.png')
+    for (const root of native) {
+      await writeFile(new URL('BrandMark' + suffix, root), idle(1024, dark, true, palette).toBuffer('image/png'))
+      await writeFile(new URL('BrandMotion' + suffix, root), sheet.toBuffer('image/png'))
+    }
 
-  const gif = new URL('../../docs/images/optimisarr-pulse-working-' + scheme + '.gif', import.meta.url)
-  const images = Array.from({ length: 96 }, (_, i) => mark(192, dark, i / 96).toBuffer('image/png'))
-  execFileSync('ffmpeg', ['-loglevel', 'error', '-y', '-framerate', '20', '-f', 'image2pipe', '-i', '-',
-    '-filter_complex', 'split[a][b];[a]palettegen[p];[b][p]paletteuse=dither=bayer', '-loop', '0', fileURLToPath(gif)],
-    { input: Buffer.concat(images) })
+    if (palette === 'pulse' && !process.argv.includes('--skip-gifs')) {
+      const mode = dark ? 'dark' : 'light'
+      const gif = new URL('../../docs/images/optimisarr-pulse-working-' + mode + '.gif', import.meta.url)
+      const images = Array.from({ length: 96 }, (_, i) => mark(192, dark, i / 96).toBuffer('image/png'))
+      execFileSync('ffmpeg', ['-loglevel', 'error', '-y', '-framerate', '20', '-f', 'image2pipe', '-i', '-',
+        '-filter_complex', 'split[a][b];[a]palettegen[p];[b][p]paletteuse=dither=bayer', '-loop', '0', fileURLToPath(gif)],
+        { input: Buffer.concat(images) })
+    }
+  }
 }
 await writeFile(new URL('favicon.png', assets), idle(32, true, true).toBuffer('image/png'))
 await writeFile(new URL('favicon-192.png', assets), appIcon(192))

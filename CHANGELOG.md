@@ -2,9 +2,13 @@
 
 ## Unreleased
 
+- Stream on-device operational logs from paired Linux, Windows, and macOS sidecars to the main server (`POST /api/workers/log`), stored with automatic rotation, deduplication, secret filtering, and retention alongside the server log. View, filter, search, copy, or download any worker's operational log from **Settings → Workers** or **Settings → System → Logging** (`GET /api/workers/{id}/log` and `/entries`). No migration.
+
+- Clarify in library **What happens to files** settings that saving optimised outputs to another folder leaves originals untouched and sends nothing to Quarantine, and add a side-by-side **Compare** panel on **Job details** for completed save-elsewhere jobs whose saved output still exists in its target folder. No migration.
+
 - Add **Sort** (Queue order, Newest finished, Newest queued, Biggest saving, Largest file), **Search**, and **Library** filter controls to Queue, with **Completed** and **Failed** defaulting to **Newest finished** so recently finished jobs appear immediately at the top. Quarantine review pages now include the **Job log** card with an **Open log** button and a **View job details** link, and completed job detail pages link directly to **Review in Quarantine** when a replacement record exists. No migration.
 
-- Choose **Green** or **Blue** alongside the default **Pulse** in **Settings → System → Appearance**. The app icon and browser tab follow your choice in light and dark mode. Each browser remembers its own colours. No migration.
+- Choose **Green** or **Blue** alongside the default **Pulse** in **Settings → System → Appearance**. The colour scheme persists on the server and syncs across browsers and paired Linux, Windows, and macOS sidecars, updating the web UI, browser tab favicon, Windows tray icon and monitor window, and macOS menu-bar icon, app icon, and popover in light and dark mode. Colour-blind mode remains local to each browser. No migration.
 
 - Fix tiled HEIC/HEIF photos being silently cropped to a single tile and EXIF-rotated portrait photos failing dimension verification. `MediaProbeService` now inspects `stream_groups` for HEIF `Tile Grid` dimensions and applies quarter-turn Display Matrix orientation swaps (from Tile Grid side data or decoded still-frame headers) so still images record their true display geometry. Tiled still images now route through FFmpeg's stream-group filtergraph (`[0:g:N]`) across encoding, downscaling, SSIM verification, blind-calibration references, and thumbnails using the bundled FFmpeg 9.1 static toolchain (with `ffprobe-vmaf` shipped alongside `ffmpeg-vmaf` in Docker), so full-resolution rotated HEICs and EXIF-rotated JPEGs encode upright and pass dimension and SSIM checks cleanly while older decoders fail closed rather than passing a single tile. No migration.
 

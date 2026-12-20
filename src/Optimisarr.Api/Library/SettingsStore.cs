@@ -97,6 +97,7 @@ public sealed class SettingsStore(OptimisarrDbContext db, RemoteWorkersFeature? 
         SettingKeys.RemoteWorkersEnabled,
         SettingKeys.WorkerVerificationRequired,
         SettingKeys.BrandStyle,
+        SettingKeys.ColourScheme,
         SettingKeys.LoggingLevel,
         SettingKeys.LoggingKeepDays,
         SettingKeys.LoggingMaxMegabytes,
@@ -295,6 +296,18 @@ public sealed class SettingsStore(OptimisarrDbContext db, RemoteWorkersFeature? 
     /// <summary>Normalise writes from older browsers for portable backups and downgrades.</summary>
     public Task SaveCurrentBrandAsync(CancellationToken cancellationToken) =>
         UpsertAsync(SettingKeys.BrandStyle, BrandStyles.Current, cancellationToken);
+
+    public async Task<string> GetColourSchemeAsync(CancellationToken cancellationToken)
+    {
+        var setting = await db.AppSettings
+            .AsNoTracking()
+            .FirstOrDefaultAsync(s => s.Key == SettingKeys.ColourScheme, cancellationToken);
+
+        return ColourSchemes.Normalise(setting?.Value);
+    }
+
+    public Task SetColourSchemeAsync(string colourScheme, CancellationToken cancellationToken) =>
+        UpsertAsync(SettingKeys.ColourScheme, ColourSchemes.Normalise(colourScheme), cancellationToken);
 
     /// <summary>Sets the global concurrency limit. Clamped to at least 1.</summary>
     public async Task SetMaxConcurrentJobsAsync(int value, CancellationToken cancellationToken)

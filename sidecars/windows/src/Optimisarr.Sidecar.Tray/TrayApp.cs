@@ -137,6 +137,9 @@ public sealed class TrayApp : Application
                 {
                     var snapshot = await MonitorClient.RequestAsync(MonitorProtocol.Read, activityLifetime.Token);
                     trayIcon?.SetWorking(snapshot.Jobs.Count > 0);
+                    trayIcon?.SetColourScheme(snapshot.ColourScheme);
+                    if (MainWindow is MonitorWindow monitorWindow)
+                        _ = Dispatcher.InvokeAsync(() => monitorWindow.SetColourScheme(snapshot.ColourScheme));
                     if (shutdownItem is not null)
                     {
                         shutdownItem.Text = snapshot.ShutdownArmed ? "Cancel shutdown" : "Shut down when work is complete";

@@ -82,8 +82,8 @@ internal static class SettingsEndpoints
         })
         .WithName("UpdateSettings");
 
-        // Older browsers still read and write the appearance setting.
-        app.MapGet("/api/settings/appearance", () => Results.Ok(new AppearanceDto(BrandStyles.Current)))
+        app.MapGet("/api/settings/appearance", async (SettingsStore settings, CancellationToken cancellationToken) =>
+            Results.Ok(new AppearanceDto(BrandStyles.Current, await settings.GetColourSchemeAsync(cancellationToken))))
         .WithName("GetAppearance")
         .Produces<AppearanceDto>();
 
@@ -96,9 +96,17 @@ internal static class SettingsEndpoints
             {
                 return ApiErrors.BadRequest("settings.brandStyle.invalid", "Unknown application icon.");
             }
+            if (request.ColourScheme is not null && !ColourSchemes.IsKnown(request.ColourScheme))
+            {
+                return ApiErrors.BadRequest("settings.colourScheme.invalid", "Unknown colour scheme.");
+            }
 
             await settings.SaveCurrentBrandAsync(cancellationToken);
-            return Results.Ok(new AppearanceDto(BrandStyles.Current));
+            if (request.ColourScheme is not null)
+            {
+                await settings.SetColourSchemeAsync(request.ColourScheme, cancellationToken);
+            }
+            return Results.Ok(new AppearanceDto(BrandStyles.Current, await settings.GetColourSchemeAsync(cancellationToken)));
         })
         .WithName("UpdateAppearance")
         .Produces<AppearanceDto>()
@@ -236,4 +244,4 @@ internal static class SettingsEndpoints
     }
 }
 
-internal sealed record AppearanceDto(string BrandStyle);
+internal sealed record AppearanceDto(string BrandStyle, string? ColourScheme = null);

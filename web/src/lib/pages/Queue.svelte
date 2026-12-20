@@ -620,6 +620,7 @@
       attemptHistoryJson: row.attemptHistoryJson ?? detail.attemptHistoryJson,
       perceptualSearchJson: row.perceptualSearchJson ?? detail.perceptualSearchJson,
       soundtrackSearchJson: row.soundtrackSearchJson ?? detail.soundtrackSearchJson,
+      savedElsewhereOutput: row.savedElsewhereOutput || detail.savedElsewhereOutput,
     }
   })
 

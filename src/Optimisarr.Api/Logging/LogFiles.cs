@@ -16,11 +16,16 @@ public static partial class LogFiles
 
     public static string ServerDirectory(string folder) => Path.Combine(folder, "server");
 
+    public static string WorkerDirectory(string folder) => Path.Combine(folder, "workers");
+
     public static string JobFile(string folder, int jobId) =>
         Path.Combine(JobDirectory(folder), string.Create(CultureInfo.InvariantCulture, $"job-{jobId}.jsonl"));
 
     public static string ServerFile(string folder, DateTimeOffset startedUtc) =>
         Path.Combine(ServerDirectory(folder), string.Create(CultureInfo.InvariantCulture, $"server-{startedUtc.UtcDateTime:yyyyMMdd-HHmmssfff}.jsonl"));
+
+    public static string WorkerFile(string folder, int workerId, DateTimeOffset startedUtc) =>
+        Path.Combine(WorkerDirectory(folder), string.Create(CultureInfo.InvariantCulture, $"worker-{workerId}-{startedUtc.UtcDateTime:yyyyMMdd-HHmmssfff}.jsonl"));
 
     public static IReadOnlyList<LogFileFacts> JobLogs(string folder) => Regular(JobDirectory(folder))
         .Select(file => (file, match: JobName().Match(file.Name)))
@@ -33,6 +38,19 @@ public static partial class LogFiles
     public static IReadOnlyList<FileInfo> ServerLogs(string folder) => Regular(ServerDirectory(folder))
         .Where(file => ServerName().IsMatch(file.Name)).OrderBy(file => file.Name, StringComparer.Ordinal).ToList();
 
+    /// <summary>Oldest first for one paired worker; the name carries the start time.</summary>
+    public static IReadOnlyList<FileInfo> WorkerLogs(string folder, int workerId) => Regular(WorkerDirectory(folder))
+        .Where(file => WorkerName().Match(file.Name) is { Success: true } match
+            && int.TryParse(match.Groups[1].ValueSpan, CultureInfo.InvariantCulture, out var id) && id == workerId)
+        .OrderBy(file => file.Name, StringComparer.Ordinal).ToList();
+
+    /// <summary>Every worker operational log file in this folder, oldest first.</summary>
+    public static IReadOnlyList<(int WorkerId, FileInfo File)> AllWorkerLogs(string folder) => Regular(WorkerDirectory(folder))
+        .Select(file => (file, match: WorkerName().Match(file.Name)))
+        .Where(item => item.match.Success && int.TryParse(item.match.Groups[1].ValueSpan, CultureInfo.InvariantCulture, out _))
+        .Select(item => (int.Parse(item.match.Groups[1].ValueSpan, CultureInfo.InvariantCulture), item.file))
+        .OrderBy(item => item.file.Name, StringComparer.Ordinal).ToList();
+
     /// <summary>Creates a folder if needed, and says whether files can be made in it.</summary>
     public static bool CanWrite(string folder)
     {
@@ -40,7 +58,7 @@ public static partial class LogFiles
         {
             var root = new DirectoryInfo(folder);
             if (root.Exists && IsLink(root)) return false;
-            foreach (var directory in new[] { JobDirectory(folder), ServerDirectory(folder) })
+            foreach (var directory in new[] { JobDirectory(folder), ServerDirectory(folder), WorkerDirectory(folder) })
             {
                 Directory.CreateDirectory(directory);
                 if (IsLink(new DirectoryInfo(directory))) return false;
@@ -59,7 +77,7 @@ public static partial class LogFiles
     /// <summary>Removes incomplete <c>.part</c> files left behind by an interrupted move or merge.</summary>
     public static void CleanPartFiles(string folder)
     {
-        foreach (var directory in new[] { JobDirectory(folder), ServerDirectory(folder) })
+        foreach (var directory in new[] { JobDirectory(folder), ServerDirectory(folder), WorkerDirectory(folder) })
         {
             try
             {
@@ -107,4 +125,7 @@ public static partial class LogFiles
 
     [GeneratedRegex(@"\Aserver-[0-9]{8}-[0-9]{9}\.jsonl\z", RegexOptions.CultureInvariant)]
     private static partial Regex ServerName();
+
+    [GeneratedRegex(@"\Aworker-([0-9]{1,10})-[0-9]{8}-[0-9]{9}\.jsonl\z", RegexOptions.CultureInvariant)]
+    private static partial Regex WorkerName();
 }

@@ -37,7 +37,10 @@ public enum SidecarStatus: Equatable, Sendable {
 /// reason for this to be concurrent; the work it does is network I/O, not computation.
 @MainActor
 public final class SidecarSession: ObservableObject {
-    @Published public internal(set) var status: SidecarStatus = .unpaired
+    @Published public internal(set) var status: SidecarStatus = .unpaired {
+        didSet { log(status) }
+    }
+    private var lastLoggedStatusKey: String?
     @Published public internal(set) var serverAddress: String = ""
 
     /// How the last job ended, kept so the menu can say what this machine last did for the server.
@@ -78,6 +81,9 @@ public final class SidecarSession: ObservableObject {
 
     /// Phase of the production Pulse frame sequence, advanced only while a job is running.
     @Published public internal(set) var spin: Double = 0
+
+    /// The colour scheme reported by the paired server ("pulse", "green", or "blue").
+    @Published public internal(set) var colourScheme: SidecarColourScheme = .pulse
 
     /// How many jobs this Mac takes at once. Chosen by the operator, reported to the server on
     /// every check-in, and the ceiling the claim loop fills up to.
@@ -312,8 +318,9 @@ public final class SidecarSession: ObservableObject {
         // written to, in case another copy of the app is mid-job. See `OrphanedScratch`.
         let reclaimed = OrphanedScratch.sweep(in: JobRunner.defaultScratchRoot())
         if reclaimed > 0 {
-            SidecarLog.storage.notice(
-                "Removed \(reclaimed) working director\(reclaimed == 1 ? "y" : "ies") left by an earlier run")
+            let notice = "Removed \(reclaimed) working director\(reclaimed == 1 ? "y" : "ies") left by an earlier run"
+            SidecarLog.storage.notice("\(notice, privacy: .public)")
+            client.deviceLog.write(level: .info, category: "storage", code: "sidecar.scratchReclaimed", text: notice)
         }
 
         // The menu calls this every time it opens, and the load below is now asynchronous — without
@@ -367,6 +374,12 @@ public final class SidecarSession: ObservableObject {
         pairing = stored
         serverAddress = stored.serverAddress
         SidecarLog.session.info("Restored pairing with worker \(stored.workerId, privacy: .public)")
+        client.deviceLog.write(
+            level: .info,
+            category: "session",
+            code: "sidecar.restored",
+            text: "macOS sidecar \(SidecarBuild.version) restored pairing as worker \(stored.workerId)"
+        )
         probeThenHeartbeat()
     }
 
@@ -377,6 +390,12 @@ public final class SidecarSession: ObservableObject {
             guard let proved = await self.proveCapabilities(),
                   self.connectionGeneration == generation, self.pairing != nil else { return }
             self.capabilities = proved
+            self.client.deviceLog.write(
+                level: .info,
+                category: "capability",
+                code: "sidecar.capabilities",
+                text: "Proved video encoders [\(proved.videoEncoders.joined(separator: ", "))], audio encoders [\(proved.audioEncoders.joined(separator: ", "))], VMAF \(proved.vmaf.rawValue), max concurrency \(proved.maxConcurrency)."
+            )
             self.startHeartbeat()
         }
     }
@@ -621,6 +640,7 @@ public final class SidecarSession: ObservableObject {
 
                 interval = beat.heartbeatInterval
                 availableUpdate = beat.update
+                if let scheme = beat.colourScheme { colourScheme = scheme }
                 if reportingDrain && shutdown.armed { lastDrainedHeartbeat = Date() }
                 if jobTasks.isEmpty {
                     status = unconfirmedClaim ? Self.describe(.unconfirmedClaim)
@@ -771,11 +791,29 @@ public final class SidecarSession: ObservableObject {
     }
 
     private func log(_ status: SidecarStatus) {
+        guard !isPosed else { return }
+        let detail: String
+        switch status {
+        case .unreachable(let reason), .pairingFailed(let reason), .disabledOnServer(let reason):
+            detail = reason.isEmpty ? status.summary : "\(status.summary): \(reason)"
+        default:
+            detail = status.summary
+        }
+        let key: String
+        switch status {
+        case .connected: key = "connected"
+        case .working: key = "working"
+        default: key = detail
+        }
+        guard key != lastLoggedStatusKey else { return }
+        lastLoggedStatusKey = key
         switch status {
         case .revoked, .pairingFailed, .unreachable, .disabledOnServer:
-            SidecarLog.session.error("Status: \(status.summary, privacy: .public)")
+            SidecarLog.session.error("Status: \(detail, privacy: .public)")
+            client.deviceLog.write(level: .error, category: "session", code: "sidecar.status", text: "Status: \(detail)")
         default:
-            SidecarLog.session.info("Status: \(status.summary, privacy: .public)")
+            SidecarLog.session.info("Status: \(detail, privacy: .public)")
+            client.deviceLog.write(level: .info, category: "session", code: "sidecar.status", text: "Status: \(detail)")
         }
     }
 

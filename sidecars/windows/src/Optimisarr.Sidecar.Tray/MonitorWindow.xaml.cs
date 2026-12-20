@@ -12,6 +12,7 @@ using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
 using Microsoft.Win32;
+using Optimisarr.Core.Settings;
 using Optimisarr.Sidecar.Core.Session;
 
 namespace Optimisarr.Sidecar.Tray;
@@ -25,6 +26,7 @@ public partial class MonitorWindow : Window
     private bool initialized;
     private System.Windows.Forms.Screen? anchorScreen;
     private bool positioning;
+    private string colourScheme = ColourSchemes.Default;
 
     public MonitorWindow(bool live = true)
     {
@@ -125,19 +127,30 @@ public partial class MonitorWindow : Window
         Hide();
     }
 
+    internal void SetColourScheme(string? next)
+    {
+        var normalised = ColourSchemes.Normalise(next);
+        if (colourScheme == normalised) return;
+        colourScheme = normalised;
+        ApplyTheme();
+    }
+
     internal void ApplyTheme(bool? forcedLight = null)
     {
         var light = forcedLight ?? (Registry.GetValue(@"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", "AppsUseLightTheme", 0) is int value && value != 0);
         // Everything but the status tones is Windows' Fluent theme, following the system; only a
         // render forces a scheme (MonitorRenderer sets the application's theme mode to match).
-        BrandImage.Source = new System.Windows.Media.Imaging.BitmapImage(new Uri(light ? "pack://application:,,,/Resources/BrandMarkLight.png" : "pack://application:,,,/Resources/BrandMark.png"));
-        foreach (var token in SidecarTheme.Tokens)
+        var brandUri = new Uri($"pack://application:,,,/Resources/{SidecarTheme.BrandMarkResource(colourScheme, light)}");
+        BrandImage.Source = new System.Windows.Media.Imaging.BitmapImage(brandUri);
+        Icon = System.Windows.Media.Imaging.BitmapFrame.Create(brandUri);
+        var tokens = SidecarTheme.TokensFor(colourScheme);
+        foreach (var token in tokens)
         {
             var (a, r, g, b) = SidecarTheme.Parse(light ? token.Light : token.Dark);
             Resources[token.Key] = new SolidColorBrush(Color.FromArgb(a, r, g, b));
         }
         var spectrum = new LinearGradientBrush { StartPoint = new Point(0, 0.5), EndPoint = new Point(1, 0.5) };
-        foreach (var stop in SidecarTheme.Spectrum)
+        foreach (var stop in SidecarTheme.SpectrumFor(colourScheme))
         {
             var (a, r, g, b) = SidecarTheme.Parse(light ? stop.Light : stop.Dark);
             spectrum.GradientStops.Add(new GradientStop(Color.FromArgb(a, r, g, b), stop.Offset));
@@ -147,7 +160,7 @@ public partial class MonitorWindow : Window
         if (SystemParameters.HighContrast)
         {
             // A contrast theme states its own colours; a tinted chip would fight them.
-            foreach (var token in SidecarTheme.Tokens)
+            foreach (var token in tokens)
                 Resources[token.Key] = token.Key.EndsWith("Soft", StringComparison.Ordinal) ? SystemColors.WindowBrush : SystemColors.WindowTextBrush;
             Resources[SidecarTheme.SpectrumKey] = SystemColors.WindowTextBrush;
             Resources[SidecarTheme.MeterEdgeKey] = SystemColors.WindowTextBrush;
@@ -184,6 +197,7 @@ public partial class MonitorWindow : Window
             if (!IsVisible || ActivityPage.Visibility != Visibility.Visible)
                 snapshot = snapshot with { Jobs = snapshot.Jobs.Select(job => job with { PreviewJpeg = null }).ToArray() };
             model.Update(snapshot);
+            SetColourScheme(snapshot.ColourScheme);
         }
         catch (Exception e) when (e is IOException or OperationCanceledException or UnauthorizedAccessException or System.Text.Json.JsonException)
         {

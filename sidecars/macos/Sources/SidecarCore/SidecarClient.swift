@@ -80,6 +80,24 @@ public struct PairingResult: Sendable, Equatable {
     public let protocolVersion: Int
 }
 
+/// Supported colour schemes mirrored from the main Optimisarr server.
+public enum SidecarColourScheme: String, Sendable, Equatable, CaseIterable {
+    case pulse
+    case green
+    case blue
+
+    public init?(wireValue: String?) {
+        guard let raw = wireValue?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+              let matched = Self(rawValue: raw)
+        else { return nil }
+        self = matched
+    }
+
+    public static func normalise(_ value: String?) -> SidecarColourScheme {
+        SidecarColourScheme(wireValue: value) ?? .pulse
+    }
+}
+
 /// The server's acknowledgement of a check-in.
 public struct HeartbeatResult: Sendable, Equatable {
     public let workerId: Int
@@ -91,6 +109,24 @@ public struct HeartbeatResult: Sendable, Equatable {
     /// The server's release when this sidecar is older than it. Nil when current, or when the
     /// server is older than the one that started saying so.
     public let update: SidecarUpdate?
+    /// The server's active colour scheme ("pulse", "green", or "blue"), or nil when omitted/unknown.
+    public let colourScheme: SidecarColourScheme?
+
+    public init(
+        workerId: Int,
+        protocolVersion: Int,
+        heartbeatInterval: TimeInterval,
+        draining: Bool,
+        update: SidecarUpdate?,
+        colourScheme: SidecarColourScheme? = nil
+    ) {
+        self.workerId = workerId
+        self.protocolVersion = protocolVersion
+        self.heartbeatInterval = heartbeatInterval
+        self.draining = draining
+        self.update = update
+        self.colourScheme = colourScheme
+    }
 }
 
 /// A newer release the server says this sidecar should install.
@@ -195,14 +231,18 @@ public struct SidecarClient: Sendable {
     private let transport: HTTPTransport
     /// This Mac's part of its jobs' logs.
     public let log: JobLogSpool
+    /// This Mac's own operational logs shipped to the main container.
+    public let deviceLog: DeviceLogSpool
     private let downloadChunkBytes: Int64
 
     public init(
         transport: HTTPTransport = URLSessionTransport(),
         downloadChunkBytes: Int64 = 64 * 1024 * 1024,
-        log: JobLogSpool = .shared
+        log: JobLogSpool = .shared,
+        deviceLog: DeviceLogSpool = .shared
     ) {
         self.log = log
+        self.deviceLog = deviceLog
         self.transport = transport
         self.downloadChunkBytes = max(1, downloadChunkBytes)
     }
@@ -253,6 +293,7 @@ public struct SidecarClient: Sendable {
             }
             // What is waiting belongs to whichever server this Mac was paired with before.
             log.clear()
+            deviceLog.clear()
             return PairingResult(workerId: workerId, credential: credential, protocolVersion: version)
         case 401:
             throw SidecarError.pairingRejected(reason: Self.message(data) ?? "That pairing code was not accepted.")
@@ -326,7 +367,9 @@ public struct SidecarClient: Sendable {
                 throw SidecarError.unexpectedResponse(status: 200)
             }
             log.serverWants(body["logLevel"] as? String)
+            deviceLog.serverWants(body["logLevel"] as? String)
             await sendLog(serverAddress: serverAddress, credential: credential, limit: 3)
+            await sendDeviceLog(serverAddress: serverAddress, credential: credential, limit: 3)
             return HeartbeatResult(
                 workerId: workerId,
                 protocolVersion: version,
@@ -336,7 +379,8 @@ public struct SidecarClient: Sendable {
                 heartbeatInterval: TimeInterval(max(5, seconds)),
                 draining: body["draining"] as? Bool ?? false,
                 update: SidecarUpdate(
-                    version: body["updateVersion"] as? String, url: body["updateUrl"] as? String)
+                    version: body["updateVersion"] as? String, url: body["updateUrl"] as? String),
+                colourScheme: SidecarColourScheme(wireValue: body["colourScheme"] as? String)
             )
         case 401:
             // Unknown or revoked. Either way this credential is finished and the app must stop
@@ -827,6 +871,35 @@ public struct SidecarClient: Sendable {
                     log.discard(leaseId: batch.leaseId)
                 case 403 where (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["code"] as? String == "worker.lease.notHolder":
                     log.discard(leaseId: batch.leaseId)
+                default:
+                    return
+                }
+            } catch {
+                return
+            }
+        }
+    }
+
+    /// Sends this Mac's operational log lines to the main container, for at most `limit` seconds.
+    ///
+    /// Never throws: an older server or transient error costs nothing to jobs or check-ins.
+    public func sendDeviceLog(serverAddress: String, credential: String, limit: TimeInterval) async {
+        guard deviceLog.wanted, deviceLog.beginSending() else { return }
+        defer { deviceLog.endSending() }
+        let deadline = Date().addingTimeInterval(limit)
+        while Date() < deadline, let batch = deviceLog.next() {
+            do {
+                var request = try authorised(serverAddress, "/api/workers/log", credential: credential, method: "POST")
+                request.timeoutInterval = max(1, deadline.timeIntervalSinceNow)
+                request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+                request.httpBody = Data("{\"sentAt\":\"\(JobLogSpool.timestamp(Date()))\",\"sessionId\":\"\(batch.sessionId)\",\"lines\":[\(batch.lines.joined(separator: ","))]}".utf8)
+                let (_, response) = try await perform(request)
+                switch response.statusCode {
+                case 200..<300, 400, 413:
+                    deviceLog.sent(batch)
+                case 404, 405:
+                    deviceLog.markUnsupported()
+                    return
                 default:
                     return
                 }

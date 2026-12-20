@@ -132,6 +132,11 @@ public static class SettingKeys
     /// </summary>
     public const string BrandStyle = "appearance.brandStyle";
 
+    /// <summary>
+    /// Colour scheme ("pulse", "green", or "blue") shared across the web app and paired sidecars.
+    /// </summary>
+    public const string ColourScheme = "appearance.colourScheme";
+
     /// <summary>Stable client identifier Optimisarr presents to Plex during the OAuth/PIN flow.</summary>
     public const string PlexClientIdentifier = "connect.plexClientIdentifier";
 

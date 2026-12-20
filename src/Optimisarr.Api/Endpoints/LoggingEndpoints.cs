@@ -170,6 +170,32 @@ internal static class LoggingEndpoints
         })
         .WithName("ServerLogEntries")
         .Produces<LogPageDto>();
+
+        app.MapGet("/api/workers/{id:int}/log", async (int id, string? format, bool? problems, string? q,
+            OptimisarrDbContext db, JobLogStore store, CancellationToken cancellationToken) =>
+        {
+            if (!await db.Workers.AsNoTracking().AnyAsync(worker => worker.Id == id, cancellationToken))
+                return ApiErrors.NotFound("worker.notFound", $"No worker with id {id}.", new { id });
+            await store.FlushAsync(LatestLinesWait);
+            return Download(store.WorkerFiles(id), new(ProblemsOnly: problems == true, Search: Search(q)), format, $"optimisarr-worker-{id}", null, attemptHeadings: false);
+        })
+        .WithName("WorkerDeviceLog")
+        .Produces<string>(StatusCodes.Status200OK, "text/plain", "application/x-ndjson")
+        .Produces<ApiError>(StatusCodes.Status404NotFound);
+
+        app.MapGet("/api/workers/{id:int}/log/entries", async (int id, string? after, string? before, int? limit, bool? problems, string? q,
+            OptimisarrDbContext db, JobLogStore store, CancellationToken cancellationToken) =>
+        {
+            if (!await db.Workers.AsNoTracking().AnyAsync(worker => worker.Id == id, cancellationToken))
+                return ApiErrors.NotFound("worker.notFound", $"No worker with id {id}.", new { id });
+            await store.FlushAsync(LatestLinesWait);
+            var files = store.WorkerFiles(id);
+            return Results.Ok(LogPageDto.From(LogReader.Read(files, Page(after, before, limit, problems, q, null)),
+                files.Count > 0 ? "Available" : store.Unavailable ? "Unavailable" : "Empty"));
+        })
+        .WithName("WorkerDeviceLogEntries")
+        .Produces<LogPageDto>()
+        .Produces<ApiError>(StatusCodes.Status404NotFound);
     }
 
     private sealed record FoundLog(string? File, string? Earlier, DateTimeOffset EnqueuedAt, bool Finished, LogNameHider? Hider);

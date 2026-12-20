@@ -105,4 +105,17 @@ struct PulseAppearanceTests {
         // The badge is centred on (14.5, 3.5) from the bottom left; a bitmap counts from the top.
         return try #require(bitmap.colorAt(x: 145, y: 180 - 35))
     }
+
+    @Test func everyColourSchemeLoadsPackagedArtworkAndMenuBarIcons() {
+        _ = NSApplication.shared
+        let status = SidecarStatus.connected(workerId: 1, lastCheckIn: .now)
+        let working = SidecarStatus.working(jobId: 1, progress: .encoding(encodedSeconds: 1))
+        for scheme in SidecarColourScheme.allCases {
+            #expect(MenuBarIcon.artwork(dark: true, scheme: scheme).size.width > 0)
+            #expect(MenuBarIcon.artwork(dark: false, scheme: scheme).size.width > 0)
+            #expect(MenuBarIcon.image(for: status, scheme: scheme).size == NSSize(width: 18, height: 18))
+            #expect(MenuBarIcon.image(for: working, spin: 0.25, scheme: scheme, reduceMotion: false).size == NSSize(width: 18, height: 18))
+            #expect(MenuBarIcon.appIcon(for: scheme).size == NSSize(width: 512, height: 512))
+        }
+    }
 }

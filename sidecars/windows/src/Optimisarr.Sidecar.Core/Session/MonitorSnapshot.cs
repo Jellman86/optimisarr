@@ -1,4 +1,5 @@
 using Optimisarr.Core.Domain;
+using Optimisarr.Core.Settings;
 
 namespace Optimisarr.Sidecar.Core.Session;
 
@@ -11,7 +12,8 @@ public sealed record MonitorSnapshot(
     string Version, bool ShutdownArmed = false, string? ShutdownDetail = null, int? ShutdownSeconds = null,
     bool ShutdownCanCancel = true, string? UpdateVersion = null, string? UpdateUrl = null,
     string? WorkLocation = null, string? WorkLocationProblem = null,
-    int? MaxConcurrency = null, string? ConcurrencyProblem = null);
+    int? MaxConcurrency = null, string? ConcurrencyProblem = null,
+    string ColourScheme = ColourSchemes.Default);
 
 public static class MonitorProtocol
 {

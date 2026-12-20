@@ -5,6 +5,7 @@ using Optimisarr.Api.Workers;
 using Optimisarr.Api.Library;
 using Optimisarr.Api.Replacement;
 using Optimisarr.Core.Domain;
+using Optimisarr.Core.Library;
 using Optimisarr.Core.SuperResolution;
 using Optimisarr.Core.Queue;
 using Optimisarr.Core.Verification;
@@ -67,7 +68,9 @@ public sealed record JobDto(
     /// <summary>When a person accepted this output although its picture-quality score missed the target.</summary>
     DateTimeOffset? AcceptedBelowTargetAt = null,
     /// <summary>For a failed job: whether a person may accept it below target, and the scores that fell short.</summary>
-    BelowTargetDto? BelowTarget = null);
+    BelowTargetDto? BelowTarget = null,
+    /// <summary>True on single-job detail when a completed save-elsewhere output still exists in its target folder and can be compared against the original.</summary>
+    bool SavedElsewhereOutput = false);
 
 /// <summary>
 /// Whether a failed job's output may be accepted below its picture-quality target. Dry-run is not
@@ -212,7 +215,8 @@ public static class JobQueries
                 job.VerificationReportJson == null && !(light && LightStatuses.Contains(job.Status)) ? job.SoundtrackSearchJson : null,
                 job.MediaFile != null ? job.MediaFile.MediaKind.ToString() : null,
                 job.AcceptedBelowTargetAt,
-                null))
+                null,
+                false))
             .ToListAsync(cancellationToken);
 
         var pageIds = jobs.Select(job => job.Id).ToArray();
@@ -222,6 +226,9 @@ public static class JobQueries
         var remote = await RemoteFactsAsync(db, jobs, cancellationToken);
         var waiting = await WaitingForWorkerAsync(db, jobs, availability, cancellationToken);
         var belowTarget = await BelowTargetAsync(db, jobs, cancellationToken);
+        var savedElsewhere = filter.Id is not null
+            ? await SavedElsewhereOutputsAsync(db, jobs, cancellationToken)
+            : [];
 
         var ordered = jobs
             .Select(job => job with
@@ -234,10 +241,33 @@ public static class JobQueries
                 WaitingForWorker = waiting.Contains(job.Id),
                 SidecarVerification = remote.GetValueOrDefault(job.Id).SidecarVerification,
                 BelowTarget = belowTarget.GetValueOrDefault(job.Id),
+                SavedElsewhereOutput = savedElsewhere.Contains(job.Id),
             })
             .ToList();
 
         return new JobQueryResult(ordered, total);
+    }
+
+    private static async Task<HashSet<int>> SavedElsewhereOutputsAsync(
+        OptimisarrDbContext db, IReadOnlyList<JobDto> jobs, CancellationToken cancellationToken)
+    {
+        var completedIds = jobs
+            .Where(job => job.Status == nameof(JobStatus.Completed) && job.VerificationPassed == true)
+            .Select(job => job.Id).ToArray();
+        if (completedIds.Length == 0) return [];
+        var candidates = await db.Jobs.AsNoTracking()
+            .Where(job => completedIds.Contains(job.Id)
+                && job.WorkOutputPath != null
+                && job.MediaFile != null
+                && job.MediaFile.Library != null
+                && job.MediaFile.Library.MoveOnComplete
+                && job.MediaFile.Library.TargetFolder != null)
+            .Select(job => new { job.Id, OutputPath = job.WorkOutputPath!, TargetFolder = job.MediaFile!.Library!.TargetFolder! })
+            .ToListAsync(cancellationToken);
+        return candidates
+            .Where(item => LibraryPathSafety.IsSafeFile(item.OutputPath, item.TargetFolder))
+            .Select(item => item.Id)
+            .ToHashSet();
     }
 
     /// <summary>

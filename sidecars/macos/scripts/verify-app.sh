@@ -39,7 +39,11 @@ for name in ['ffmpeg', 'ffprobe', 'optimisarr-audio-quality', 'optimisarr-image-
         raise SystemExit(f'Missing packaged resource: {name}')
     if name in ('ffmpeg', 'ffprobe', 'optimisarr-audio-quality', 'optimisarr-image-quality') and not os.access(path, os.X_OK):
         raise SystemExit(f'Packaged media tool is not executable: {name}')
-for name in ['BrandMark.png', 'BrandMarkLight.png', 'BrandMotion.png', 'BrandMotionLight.png']:
+for name in [
+    'BrandMark.png', 'BrandMarkLight.png', 'BrandMotion.png', 'BrandMotionLight.png',
+    'BrandMarkGreen.png', 'BrandMarkGreenLight.png', 'BrandMotionGreen.png', 'BrandMotionGreenLight.png',
+    'BrandMarkBlue.png', 'BrandMarkBlueLight.png', 'BrandMotionBlue.png', 'BrandMotionBlueLight.png',
+]:
     matches = list(resources.glob(f'OptimisarrSidecar_OptimisarrSidecar.bundle/**/{name}'))
     if len(matches) != 1 or not matches[0].resolve().is_relative_to(app.resolve()):
         raise SystemExit(f'Pulse artwork must be embedded in the app: {name}')

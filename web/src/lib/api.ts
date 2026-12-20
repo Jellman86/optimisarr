@@ -860,6 +860,8 @@ export type Job = {
   acceptedBelowTargetAt?: string | null
   /** For a failed job whose only miss is picture quality: whether it may be accepted, and by how much it fell short. */
   belowTarget?: BelowTarget | null
+  /** True on job detail when a completed save-elsewhere output still exists and can be compared against the original. */
+  savedElsewhereOutput?: boolean
 }
 
 export type BelowTargetShortfall = { target: 'HarmonicMean' | 'FifthPercentile'; score: number; minimum: number }
@@ -1371,8 +1373,8 @@ export type LogPage = {
 
 export type LogQuery = { after?: string; before?: string; limit?: number; problems?: boolean; q?: string; hideNames?: boolean; format?: 'text' | 'json' }
 
-/** A job's log, or the server's own. */
-export type LogSource = { job: number } | 'server'
+/** A job's log, a worker's operational log, or the server's own. */
+export type LogSource = { job: number } | { worker: number } | 'server'
 
 export type LogSetting<T> = { value: T; source: 'Default' | 'Saved' | 'Environment'; variable: string; variableInvalid: boolean }
 
@@ -1389,7 +1391,11 @@ function logUrl(source: LogSource, query: LogQuery, entries: boolean): string {
   const parameters = new URLSearchParams()
   for (const [key, value] of Object.entries(query))
     if (value !== undefined && value !== false && value !== '') parameters.set(key, String(value))
-  const base = source === 'server' ? '/api/logs/server' : `/api/jobs/${source.job}/log`
+  const base = source === 'server'
+    ? '/api/logs/server'
+    : 'job' in source
+      ? `/api/jobs/${source.job}/log`
+      : `/api/workers/${source.worker}/log`
   return `${base}${entries ? '/entries' : ''}?${parameters}`
 }
 
@@ -1759,6 +1765,12 @@ export const api = {
   loggingSettings: () => request<LoggingSettings>('/api/settings/logging'),
   saveLoggingSettings: (body: { level?: string; folder?: string; keepDays?: number; maxMegabytes?: number }) =>
     request<LoggingSettings>('/api/settings/logging', { method: 'PUT', body: JSON.stringify(body) }),
+  appearance: () => request<{ brandStyle: string; colourScheme?: string | null }>('/api/settings/appearance'),
+  saveAppearance: (colourScheme: string) =>
+    request<{ brandStyle: string; colourScheme?: string | null }>('/api/settings/appearance', {
+      method: 'PUT',
+      body: JSON.stringify({ brandStyle: 'pulse', colourScheme }),
+    }),
   cancelJob: (id: number) => request<{ id: number; status: string }>(`/api/jobs/${id}/cancel`, { method: 'POST' }),
   approveSizePreflight: (id: number) => request<{ id: number; status: string }>(`/api/jobs/${id}/approve-size-preflight`, { method: 'POST' }),
   removeJob: (id: number) => request<void>(`/api/jobs/${id}`, { method: 'DELETE' }),

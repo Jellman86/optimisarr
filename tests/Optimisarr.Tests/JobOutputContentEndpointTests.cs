@@ -116,6 +116,56 @@ public sealed class JobOutputContentEndpointTests(AdminTokenAuthEndpointTests.To
         finally { await CleanUpAsync(mediaId); }
     }
 
+    [Fact]
+    public async Task A_completed_save_elsewhere_job_streams_its_output_and_reports_comparable_on_detail()
+    {
+        var bytes = new byte[] { 10, 20, 30, 40 };
+        var (jobId, mediaId) = await SeedAsync(JobStatus.Completed, JobType.Normal, bytes, verificationPassed: true, moveOnComplete: true);
+        using var client = Admin();
+        try
+        {
+            using var response = await client.GetAsync($"/api/jobs/{jobId}/output/content");
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            Assert.Equal(bytes, await response.Content.ReadAsByteArrayAsync());
+
+            var detail = await client.GetFromJsonAsync<JsonElement>($"/api/jobs/{jobId}");
+            Assert.True(detail.GetProperty("savedElsewhereOutput").GetBoolean());
+        }
+        finally { await CleanUpAsync(mediaId); }
+    }
+
+    [Fact]
+    public async Task A_completed_in_place_job_is_not_served_as_a_save_elsewhere_output()
+    {
+        var (jobId, mediaId) = await SeedAsync(JobStatus.Completed, JobType.Normal, [7, 8], verificationPassed: true, moveOnComplete: false);
+        using var client = Admin();
+        try
+        {
+            using var response = await client.GetAsync($"/api/jobs/{jobId}/output/content");
+            Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+
+            var detail = await client.GetFromJsonAsync<JsonElement>($"/api/jobs/{jobId}");
+            Assert.False(detail.GetProperty("savedElsewhereOutput").GetBoolean());
+        }
+        finally { await CleanUpAsync(mediaId); }
+    }
+
+    [Fact]
+    public async Task A_completed_save_elsewhere_job_whose_output_was_removed_is_not_reported_comparable()
+    {
+        var (jobId, mediaId) = await SeedAsync(JobStatus.Completed, JobType.Normal, [5, 6], verificationPassed: true, moveOnComplete: true, deleteOutput: true);
+        using var client = Admin();
+        try
+        {
+            using var response = await client.GetAsync($"/api/jobs/{jobId}/output/content");
+            Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+
+            var detail = await client.GetFromJsonAsync<JsonElement>($"/api/jobs/{jobId}");
+            Assert.False(detail.GetProperty("savedElsewhereOutput").GetBoolean());
+        }
+        finally { await CleanUpAsync(mediaId); }
+    }
+
     private HttpClient Admin()
     {
         var client = api.CreateClient();
@@ -124,17 +174,36 @@ public sealed class JobOutputContentEndpointTests(AdminTokenAuthEndpointTests.To
     }
 
     private async Task<(int JobId, int MediaId)> SeedAsync(
-        JobStatus status, JobType type, byte[] output, bool? verificationPassed = null, bool belowTarget = false)
+        JobStatus status, JobType type, byte[] output, bool? verificationPassed = null, bool belowTarget = false,
+        bool moveOnComplete = false, bool deleteOutput = false)
     {
         var root = Path.Combine(api.LibraryDirectory, "output-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);
         var source = Path.Combine(root, "tape.mkv");
         await File.WriteAllBytesAsync(source, new byte[64]);
-        var outputPath = Path.Combine(root, "tape.optimised.mkv");
-        await File.WriteAllBytesAsync(outputPath, output);
+        string? targetFolder = null;
+        string outputPath;
+        if (moveOnComplete)
+        {
+            targetFolder = Path.Combine(root, "saved-elsewhere");
+            Directory.CreateDirectory(targetFolder);
+            outputPath = Path.Combine(targetFolder, "tape.optimised.mkv");
+        }
+        else
+        {
+            outputPath = Path.Combine(root, "tape.optimised.mkv");
+        }
+        if (!deleteOutput) await File.WriteAllBytesAsync(outputPath, output);
         using var scope = api.Services.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<OptimisarrDbContext>();
-        var library = new Library { Name = "Output " + Guid.NewGuid().ToString("N"), Path = root, AutoEnqueueEnabled = false };
+        var library = new Library
+        {
+            Name = "Output " + Guid.NewGuid().ToString("N"),
+            Path = root,
+            AutoEnqueueEnabled = false,
+            MoveOnComplete = moveOnComplete,
+            TargetFolder = targetFolder,
+        };
         db.Libraries.Add(library);
         await db.SaveChangesAsync();
         var file = new MediaFile
