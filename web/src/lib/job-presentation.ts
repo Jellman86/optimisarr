@@ -38,11 +38,15 @@ export function isJobStageActive(job: JobState, queue: { runningEncodesSuspended
   return ['Probing', 'Transcoding', 'Verifying', 'Leased'].includes(job.status)
 }
 
+/** Whether the job's encoder is running, here or on a worker: the only stage with a speed or time left. */
+export function isEncoding(job: JobState): boolean {
+  return job.status === 'Transcoding' || (job.status === 'Leased' && job.remoteStage === 'Encoding')
+}
+
 export function jobPercent(job: JobState): number | null {
   const value = job.progress
   if (value == null || !Number.isFinite(value)) return null
-  const encoding = job.status === 'Transcoding' || (job.status === 'Leased' && job.remoteStage === 'Encoding')
-  if (encoding) return Math.floor(Math.max(0, Math.min(value, .999)) * 100)
+  if (isEncoding(job)) return Math.floor(Math.max(0, Math.min(value, .999)) * 100)
   if (['Probing', 'Verifying'].includes(job.status) && value > 0) return Math.round(Math.min(value, 1) * 100)
   return null
 }

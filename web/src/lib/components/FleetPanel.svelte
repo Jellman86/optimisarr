@@ -2,7 +2,7 @@
   // Every machine that can take work, and what each is doing now. This server is a row like any
   // other. What went wrong on them sits behind one button, so a row stays a row.
   import type { Job, Worker } from '../api'
-  import { formatDateTime, formatSize } from '../format'
+  import { formatDateTime, formatSize, mediaTitle } from '../format'
   import { i18n, plural, t } from '../i18n/i18n.svelte'
   import { jobTitle } from '../job-details'
   import { isWorkingJob } from '../job-presentation'
@@ -29,7 +29,7 @@
     localFreeBytes?: number | null
   } = $props()
 
-  type Task = LeadCandidate & { name: string }
+  type Task = LeadCandidate & { name: string; path?: string }
   type Machine = {
     key: string
     name: string
@@ -47,6 +47,12 @@
   // number here never means an unused machine either.
   const percent = (fraction: number | null) => fraction == null ? null : Math.max(0, Math.min(100, Math.round(fraction * 100)))
 
+  // The programme and its episode are enough to know a job by here; the whole path is in the tooltip.
+  function taskName(id: number, relativePath: string | null): { name: string; path?: string } {
+    const { primary, episode } = mediaTitle(relativePath)
+    return { name: primary ? [primary, episode].filter(Boolean).join(' ') : jobTitle({ id, relativePath }), path: relativePath ?? undefined }
+  }
+
   let active = $derived(workers.filter((worker) => !worker.revokedAt))
   let machines = $derived<Machine[]>([
     {
@@ -55,7 +61,7 @@
       worker: null,
       online: true,
       // A job keeps its worker's name after coming back, so ask where it is now, not who it names.
-      tasks: jobs.filter((job) => isWorkingJob(job) && leadActivity(job).place === 'server').map((job) => ({ ...job, name: jobTitle(job) })),
+      tasks: jobs.filter((job) => isWorkingJob(job) && leadActivity(job).place === 'server').map((job) => ({ ...job, ...taskName(job.id, job.relativePath) })),
       cpu: activity.metrics ? Math.round(activity.metrics.cpuPercent) : null,
       gpu: activity.metrics?.gpuSupported && activity.metrics.gpuPercent != null ? Math.round(activity.metrics.gpuPercent) : null,
       freeBytes: localFreeBytes,
@@ -67,7 +73,7 @@
       online: worker.online,
       tasks: (worker.activeJobs ?? []).map((job) => ({
         status: 'Leased', remoteStage: job.stage, workerName: worker.name, progress: job.progress,
-        name: jobTitle({ id: job.jobId, relativePath: job.relativePath }),
+        ...taskName(job.jobId, job.relativePath),
       })),
       cpu: worker.online ? percent(worker.cpuBusyFraction) : null,
       gpu: worker.online ? percent(worker.gpuBusyFraction) : null,
@@ -84,7 +90,9 @@
   let issues = $derived(active.filter((worker) => worker.lastProblem).sort((a, b) => timeOf(b) - timeOf(a)))
   let issuesOpen = $state(false)
 
-  const columns = 'gap-x-5 gap-y-2 grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] @lg:grid-cols-[minmax(0,1.5fr)_minmax(0,1fr)_minmax(0,1fr)_6rem]'
+  // Narrow, a machine is a short stack. Wider, its two loads sit over each other beside its name;
+  // wider still, each load has a column of its own.
+  const columns = 'gap-x-3 gap-y-2 grid-cols-1 @sm:grid-cols-[minmax(0,1fr)_8rem_4.25rem] @md:grid-cols-[minmax(0,1fr)_9rem_4.25rem] @xl:grid-cols-[minmax(0,1fr)_14rem_4.25rem] @3xl:gap-x-5 @3xl:grid-cols-[minmax(0,1.5fr)_minmax(0,1fr)_minmax(0,1fr)_5rem]'
 
   function standing({ worker, online }: Machine): string {
     if (worker && !online) {
@@ -96,24 +104,19 @@
   }
 </script>
 
-<!-- The header and every row share one set of columns. A narrow card drops the header, and each
-     figure carries its own label instead. -->
-{#snippet label(icon: string, text: string)}
-  <span class="mb-1 flex items-center gap-1 text-micro text-ink-3 @lg:sr-only"><Icon name={icon} class="h-3.5 w-3.5" />{text}</span>
-{/snippet}
-
-{#snippet column(icon: string, text: string, end = false)}
-  <span class="flex items-center gap-1.5 whitespace-nowrap {end ? 'justify-end' : ''}"><Icon name={icon} class="h-3.5 w-3.5 flex-none" />{text}</span>
+<!-- The header and every row share one set of columns. A narrow card drops the header, and free
+     space carries its own label instead. -->
+{#snippet column(icon: string, text: string)}
+  <span class="flex min-w-0 items-center gap-1.5"><Icon name={icon} class="h-3.5 w-3.5 flex-none" /><span class="truncate">{text}</span></span>
 {/snippet}
 
 {#snippet unknown()}<span aria-hidden="true">—</span><span class="sr-only">{i18n.m.common.unknown}</span>{/snippet}
 
 {#snippet load(resource: 'cpu' | 'gpu', value: number | null)}
-  <div class="min-w-0 text-caption tabular-nums text-ink-3">
-    {@render label(resource === 'cpu' ? 'cpu' : 'card', resource === 'cpu' ? i18n.m.workers.cpu_label : i18n.m.workers.gpu_label)}
-    {#if value != null}
-      <div class="flex items-center gap-2"><LoadMeter {resource} percent={value} /><span class="w-8 flex-none text-right">{value}%</span></div>
-    {:else}<div class="@lg:text-right">{@render unknown()}</div>{/if}
+  <div class="flex min-w-0 items-center gap-1.5 text-micro tabular-nums text-ink-3">
+    <span class="w-7 flex-none @3xl:sr-only">{resource === 'cpu' ? i18n.m.workers.cpu_label : i18n.m.workers.gpu_label}</span>
+    {#if value != null}<LoadMeter {resource} percent={value} />{:else}<span class="flex-1"></span>{/if}
+    <span class="w-8 flex-none text-right font-medium text-ink-2">{#if value != null}{value}%{:else}{@render unknown()}{/if}</span>
   </div>
 {/snippet}
 
@@ -128,40 +131,45 @@
   {/if}
 {/snippet}
 
-<section class="@container card h-full" aria-labelledby="fleet-heading">
+<!-- It fills out a short rail, but only as far as its rows still read as one list. -->
+<section class="@container card flex min-h-fit flex-1 flex-col" style:max-height={`${6 + machines.length * 7}rem`} aria-labelledby="fleet-heading">
   <PanelHeader as="h2" id="fleet-heading" title={i18n.m.dashboard.fleet} trailing={summary} />
 
-  <div class="{columns} hairline-b hidden px-4 py-2 text-micro font-semibold text-ink-3 @lg:grid" aria-hidden="true" data-fleet-columns>
+  <div class="{columns} hairline-b hidden px-4 py-2 text-micro font-semibold text-ink-3 @sm:grid" aria-hidden="true" data-fleet-columns>
     <span>{i18n.m.dashboard.fleet_col_machine}</span>
-    {@render column('cpu', i18n.m.workers.cpu_label)}
-    {@render column('card', i18n.m.workers.gpu_label)}
-    {@render column('drive', i18n.m.dashboard.fleet_col_free_space, true)}
+    <div class="flex min-w-0 items-center gap-4 @3xl:contents">
+      {@render column('cpu', i18n.m.workers.cpu_label)}
+      {@render column('card', i18n.m.workers.gpu_label)}
+    </div>
+    <span class="min-w-0 text-right">{i18n.m.dashboard.fleet_col_free_space}</span>
   </div>
 
-  <ul class="m-0 list-none divide-y divide-line-soft p-0">
+  <ul class="m-0 flex flex-1 list-none flex-col divide-y divide-line-soft p-0">
     {#each machines as machine (machine.key)}
       {@const task = machine.tasks[0]}
-      <li class="grid {columns} items-center px-4 py-3" data-fleet-machine>
-        <div class="col-span-full min-w-0 @lg:col-span-1">
+      <li class="grid flex-auto {columns} items-center px-4 py-2.5" data-fleet-machine>
+        <div class="min-w-0">
           <div class="flex items-center gap-2 text-sm font-semibold {machine.online ? 'text-ink' : 'text-ink-3'}">
             <span class="fleet-dot" class:fleet-online={machine.online} aria-hidden="true"></span>
             {#if machine.worker}<OsLogo system={machine.worker.operatingSystem} class="h-3.5 w-3.5 flex-none text-ink-3" />
             {:else}<Icon name="server" class="h-3.5 w-3.5 flex-none text-ink-3" />{/if}
             <span class="truncate" title={machine.name}>{machine.name}</span>
           </div>
-          <p class="mt-0.5 truncate pl-4 text-xs text-ink-3" title={task?.name} data-fleet-doing>
+          <div class="mt-0.5 truncate pl-4 text-xs text-ink-3" title={task?.path} data-fleet-doing>
             {#if task}
               {@const { phase } = leadActivity(task)}
               <span class="inline-block font-semibold text-accent first-letter:uppercase">{phaseLabel(phase)}{phase === 'encoding' ? ` ${percent(task.progress)}%` : ''}</span>
               · {task.name}{#if machine.tasks.length > 1}<span class="whitespace-nowrap">{' '}+{(machine.tasks.length - 1).toLocaleString()}</span>{/if}
             {:else}{standing(machine)}{/if}
-          </p>
+          </div>
         </div>
-        {@render load('cpu', machine.cpu)}
-        {@render load('gpu', machine.gpu)}
-        <div class="text-caption tabular-nums text-ink-3 @lg:text-right">
-          {@render label('drive', i18n.m.dashboard.fleet_col_free_space)}
-          {#if machine.freeBytes != null}<span class="whitespace-nowrap text-ink-2">{formatSize(machine.freeBytes)}</span>{:else}{@render unknown()}{/if}
+        <div class="grid min-w-0 gap-1.5 @3xl:contents">
+          {@render load('cpu', machine.cpu)}
+          {@render load('gpu', machine.gpu)}
+        </div>
+        <div class="flex items-baseline justify-between gap-2 text-xs tabular-nums text-ink-3 @sm:block @sm:text-right">
+          <span class="text-micro @sm:sr-only">{i18n.m.dashboard.fleet_col_free_space}</span>
+          {#if machine.freeBytes != null}<span class="whitespace-nowrap text-ink-2">{formatSize(machine.freeBytes)}</span>{:else}<span>{@render unknown()}</span>{/if}
         </div>
       </li>
     {/each}

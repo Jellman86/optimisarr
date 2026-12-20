@@ -545,6 +545,7 @@ test('remote work animates Pulse and reduced motion holds an active still', asyn
 
 async function mockJobsHub(page: Page) {
   let notify = () => {}
+  let push: (message: string) => void = () => {}
   let handshake = () => {}
   const ready = new Promise<void>(resolve => { handshake = resolve })
   await page.route('**/hubs/jobs/negotiate?*', route => json(route, {
@@ -557,10 +558,13 @@ async function mockJobsHub(page: Page) {
       socket.send('{}\u001e')
       handshake()
     })
+    push = message => socket.send(message)
     notify = () => socket.send(JSON.stringify({ type: 1, target: 'jobsChanged', arguments: [] }) + '\u001e')
   })
   // Events sent before the handshake completes are dropped, so a test can wait for `ready`.
-  return Object.assign(() => notify(), { ready })
+  const progress = (update: Record<string, unknown>) =>
+    push(JSON.stringify({ type: 1, target: 'jobProgress', arguments: [update] }) + '\u001e')
+  return Object.assign(() => notify(), { ready, progress })
 }
 
 test('a job event refreshes the dashboard list before its next poll', async ({ page }) => {
@@ -1100,7 +1104,8 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 1280, height: 800 
     expect(needsBox!.y + needsBox!.height).toBeLessThanOrEqual(savingsBox!.y + 1)
     // The figure beside each decision is a title, never a second display figure competing with the saving.
     await expect(needs.getByText('3', { exact: true })).toHaveClass(/text-title/)
-    await expect(page.locator('main .text-display')).toHaveCount(1)
+    await expect(page.locator('main .text-hero')).toHaveCount(1)
+    await expect(page.locator('main .text-display')).toHaveCount(0)
   })
 
   test(`with nothing waiting at ${viewport.width}px, the saving and the work in flight lead instead`, async ({ page }) => {
@@ -1240,6 +1245,8 @@ test('an in-flight title stays readable when the panel takes half of a laptop sc
   await expect(title).toBeVisible()
   // The full title fits: it is not cut to its first letter by a three-column row.
   expect(await title.evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true)
+  const words = title.locator('span').first()
+  expect(await words.evaluate(element => element.scrollWidth <= element.clientWidth && element.scrollHeight <= element.clientHeight + 1)).toBe(true)
 })
 
 test('the fleet names its columns and shows this server’s free work space', async ({ page }) => {
@@ -1400,7 +1407,7 @@ test('Pulse highlights the reclaimed share consistently and keeps the phone char
   await page.goto('/#/')
   const total = page.getByRole('region', { name: 'Total space saved' })
   await expect(total.locator('[data-ok-mark]')).toHaveCSS('color',
-    await total.locator('.text-display').evaluate(node => getComputedStyle(node).color))
+    await total.locator('.text-hero').evaluate(node => getComputedStyle(node).color))
   const savings = page.locator('.size-meter-saved')
   await expect(savings).toHaveCount(3)
   for (const fill of await savings.all()) await expect(fill).toHaveCSS('background-image', /linear-gradient/)
@@ -1629,4 +1636,157 @@ test('total space saved shows recent velocity, reclaimable shortcut, and per-lib
 
   await savings.getByRole('button', { name: /Reclaimable/ }).click()
   await expect(page).toHaveURL(/#\/quarantine$/)
+})
+
+const FLEET = [
+  { id: 1, name: 'Studio', operatingSystem: 'macOS', online: true, cpuBusyFraction: 0.42, gpuBusyFraction: 0.25, freeScratchBytes: 96_000_000_000,
+    activeJobs: [{ jobId: 2, relativePath: 'TV/Harborlight/Harborlight - S02E08 - The Quiet Hour WEBDL-1080p.mkv', stage: 'Encoding', progress: 0.4 }] },
+  { id: 2, name: 'Office with a rather long machine name', operatingSystem: 'Windows', online: true, cpuBusyFraction: 0.02, gpuBusyFraction: 0, freeScratchBytes: 412_000_000_000 },
+]
+const THREE_JOBS = [
+  liveJob({ id: 1, mediaFileId: 1, mediaKind: 'Video', relativePath: 'TV/Harborlight/Harborlight - S02E07 - The Long Tide WEBDL-1080p.mkv' }),
+  liveJob({ id: 2, mediaFileId: 2, mediaKind: 'Video', status: 'Leased', remoteStage: 'Encoding', workerName: 'Studio', progress: 0.4, relativePath: 'TV/Harborlight/Harborlight - S02E08 - The Quiet Hour WEBDL-1080p.mkv' }),
+  liveJob({ id: 3, mediaFileId: 3, mediaKind: 'Video', status: 'Leased', remoteStage: 'Measuring', workerName: 'Office with a rather long machine name', progress: 0, relativePath: 'TV/Harborlight/Harborlight - S02E09 - Low Tide WEBDL-1080p.mkv' }),
+]
+const MONTH = Array.from({ length: 30 }, (_, index) => ({
+  date: new Date(Date.UTC(2026, 10, 21 + index)).toISOString().slice(0, 10), bytesSaved: (index + 1) * 1024 ** 3, files: 1,
+}))
+
+test('a laptop pairs the rail of figures with the work in flight, in the order a keyboard meets them', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 })
+  await mockDashboard(page, { workersAvailable: true, workers: FLEET, jobs: THREE_JOBS, daily: MONTH })
+  await page.goto('/#/')
+  const box = async (name: string) => (await page.getByRole('region', { name, exact: true }).boundingBox())!
+  const [saved, fleet, flight, daily, recent] = await Promise.all(
+    ['Total space saved', 'Fleet', 'In flight', 'Saved per day', 'Recent results'].map(box))
+  expect(await panelHeadings(page)).toEqual(['Needs you', 'Total space saved', 'Fleet', 'In flight', 'Saved per day', 'Recent results'])
+
+  // The rail is one column, and the work beside it is the wider one.
+  expect(Math.abs(saved.x - fleet.x)).toBeLessThan(2)
+  expect(fleet.y).toBeGreaterThan(saved.y + saved.height)
+  expect(Math.abs(saved.y - flight.y)).toBeLessThan(2)
+  expect(flight.x).toBeGreaterThan(saved.x + saved.width)
+  expect(flight.width).toBeGreaterThan(saved.width)
+  expect(Math.abs(daily.y - recent.y)).toBeLessThan(2)
+  expect(daily.y).toBeGreaterThan(flight.y + flight.height)
+  expect(recent.x).toBeGreaterThan(daily.x + daily.width)
+
+  // The first job leads across its card, with the others side by side beneath it.
+  const jobs = page.getByRole('region', { name: 'In flight' }).getByRole('listitem')
+  const [lead, second, third] = await Promise.all([0, 1, 2].map(async index => (await jobs.nth(index).boundingBox())!))
+  expect(lead.width).toBeGreaterThan(second.width * 1.9)
+  expect(Math.abs(second.y - third.y)).toBeLessThan(2)
+  expect(second.y).toBeGreaterThan(lead.y + lead.height)
+})
+
+test('a full dashboard never scrolls sideways, down to the smallest phone and in the longest words', async ({ page }) => {
+  await mockDashboard(page, {
+    workersAvailable: true, workers: FLEET, jobs: THREE_JOBS, daily: MONTH,
+    stats: { readyToReplace: 3, byLibrary: [{ libraryId: 1, libraryName: 'A library with a remarkably long name', bytesSaved: 10 ** 12 }] },
+    failures: [{ category: 'SizeSaving', description: '', count: 120, samples: [] }, { category: 'Verification', description: '', count: 24, samples: [] }],
+  })
+  for (const locale of ['en', 'de', 'ru']) {
+    await page.addInitScript(code => localStorage.setItem('optimisarr:locale', code), locale)
+    for (const width of [320, 390, 768, 1024, 1280]) {
+      await page.setViewportSize({ width, height: 800 })
+      await page.goto('/#/')
+      await page.reload()
+      await expect(page.locator('.dashboard-grid')).toBeVisible()
+      await expect(page.locator('html')).toHaveAttribute('lang', locale)
+      expect(await page.locator('main').evaluate(node => node.scrollWidth - node.clientWidth), `${locale} at ${width}px`).toBe(0)
+    }
+  }
+})
+
+test('speed and time left appear only once the encoder has reported them, and leave with the encode', async ({ page }) => {
+  const fixture: Fixture = { queue: { runningJobs: 1 }, jobs: THREE_JOBS }
+  await mockDashboard(page, fixture)
+  const hub = await mockJobsHub(page)
+  await page.goto('/#/')
+  const flight = page.getByRole('region', { name: 'In flight' })
+  await expect(flight.getByText('68%', { exact: true })).toBeVisible()
+  // A job that has reported nothing shows no estimate of its own making.
+  await expect(flight.locator('[data-flight-pace]')).toHaveCount(0)
+
+  await hub.ready
+  hub.progress({ jobId: 1, progress: 0.71, fps: 88, speed: 3.2, etaSeconds: 480 })
+  await expect(flight.getByText('71%', { exact: true })).toBeVisible()
+  await expect(flight.locator('[data-flight-pace]')).toHaveText('3.20× · ~8m left')
+
+  fixture.jobs = [liveJob({ id: 1, mediaFileId: 1, mediaKind: 'Video', status: 'Verifying', progress: 0 })]
+  hub()
+  await expect(flight.getByRole('listitem')).toHaveCount(1)
+  await expect(flight.locator('[data-stage-tone]')).toHaveText('Verifying media in container')
+  await expect(flight.locator('[data-flight-pace]')).toHaveCount(0)
+})
+
+test('the words on a working card keep clear of the picture behind it', async ({ page }) => {
+  await mockDashboard(page, { workersAvailable: true, workers: FLEET, jobs: THREE_JOBS })
+  // The harshest picture a dark card can be given.
+  await page.route('**/api/media/*/frames/*', route => route.fulfill({
+    contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 9"><path fill="#fff" d="M0 0h16v9H0z"/></svg>' }))
+  for (const width of [1280, 320]) {
+    await page.setViewportSize({ width, height: 800 })
+    await page.goto('/#/')
+    const cards = page.getByRole('region', { name: 'In flight' }).getByRole('listitem')
+    await expect(cards.locator('[data-film-backdrop] img')).toHaveCount(3)
+    for (const card of await cards.all()) {
+      const measured = await card.evaluate(element => {
+        const own = element.getBoundingClientRect()
+        const title = element.querySelector('h3')!.getBoundingClientRect()
+        const foot = element.querySelector('.flight-foot')!
+        const words = foot.firstElementChild!.getBoundingClientRect()
+        const { left, right, bottom, top } = foot.getBoundingClientRect()
+        return {
+          // The tint is at full strength across the first 66% of the card.
+          title: (title.right - own.left) / own.width,
+          foot: [left - own.left, own.right - right, own.bottom - bottom],
+          // The foot's fill is solid below its first 2rem, where its words begin.
+          words: words.top - top,
+          pills: [...element.querySelectorAll('.flight-pill')].map(pill => getComputedStyle(pill).backgroundColor),
+        }
+      })
+      expect(measured.title).toBeLessThanOrEqual(0.67)
+      for (const gap of measured.foot) expect(Math.abs(gap)).toBeLessThan(1)
+      expect(measured.words).toBeGreaterThanOrEqual(32)
+      for (const fill of measured.pills) expect(fill, 'a capsule is opaque').toMatch(/^rgb\(/)
+    }
+  }
+})
+
+test('originals and now share one scale, so the freed part is the saving', async ({ page }) => {
+  await mockDashboard(page)
+  await page.goto('/#/')
+  const compare = page.locator('[data-savings-compare]')
+  await expect(compare).toHaveText(/Originals\s*2\.3 TB\s*Now\s*1\.6 TB freed\s*639 GB/)
+  const widths = await compare.evaluate(element => {
+    const [originals, now] = [...element.querySelectorAll('.size-meter')]
+    const width = (node: Element) => node.getBoundingClientRect().width
+    return { originals: width(originals.firstElementChild!), kept: width(now.firstElementChild!), track: width(now), freed: width(now.querySelector('.size-meter-saved')!) }
+  })
+  expect(widths.originals).toBeCloseTo(widths.track, 0)
+  expect(widths.kept / widths.track).toBeCloseTo(685_900_104_487 / 2_489_056_686_785, 1)
+  expect(widths.kept + widths.freed).toBeGreaterThan(widths.track - 4)
+  // Stripes and system colours are no ground for words; the figure is at the head of the card too.
+  const freed = compare.locator('.size-meter-freed')
+  await expect(freed).toBeVisible()
+  await page.emulateMedia({ forcedColors: 'active' })
+  await expect(freed).toBeHidden()
+})
+
+test('a recent result shows its sizes and age in full in the narrowest card a laptop gives it', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 })
+  await mockDashboard(page, {
+    results: [{ jobId: 1, mediaFileId: 1, relativePath: 'TV/Harborlight/Harborlight - S02E07 - The Long Tide WEBDL-1080p.mkv', libraryId: 1, libraryName: 'TV', sourceSizeBytes: 1_932_735_283, outputSizeBytes: 566_231_040, vmafHarmonicMean: 95, videoEncoder: 'libx265', workerName: null, finishedAt: new Date(Date.now() - 12 * 60_000).toISOString() }],
+  })
+  await page.goto('/#/')
+  const recent = page.getByRole('region', { name: 'Recent results', exact: true })
+  const row = recent.getByRole('row').filter({ has: page.locator('time') }).first()
+  for (const text of [row.getByText('→'), row.locator('time')]) {
+    await expect(text).toBeVisible()
+    expect(await text.evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true)
+  }
+  // The column names are there for a screen reader and take no room.
+  await expect(recent.getByRole('columnheader', { name: 'Title' })).toBeAttached()
+  expect((await recent.locator('thead').boundingBox())!.height).toBeLessThan(2)
 })

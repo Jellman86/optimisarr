@@ -60,3 +60,38 @@ export function savingsBars(days: DailySaving[]) {
     weekMarks,
   }
 }
+
+export interface TrendPoint {
+  /** Across the trend, in percent from its start. */
+  x: number
+  /** Down from the busiest day's height, in percent. */
+  y: number
+}
+
+/** A small line of daily savings, with the last seven days drawn apart from what came before.
+ *  Coordinates are percentages, so the caller draws it in a 100 by 100 box of any shape. */
+export function savingsTrend(days: DailySaving[]) {
+  const saved = days.map(day => Math.max(0, day.bytesSaved))
+  const totalBytes = saved.reduce((sum, bytes) => sum + bytes, 0)
+  if (totalBytes <= 0) return null
+  const peakBytes = Math.max(...saved)
+  const round = (value: number) => Number(value.toFixed(1))
+  const points: TrendPoint[] = saved.map((bytes, index) => ({
+    x: days.length === 1 ? 100 : round((index / (days.length - 1)) * 100),
+    y: round((1 - bytes / peakBytes) * 100),
+  }))
+  const path = (line: TrendPoint[]) => line.length > 1 ? `M${line.map(({ x, y }) => `${x},${y}`).join('L')}` : ''
+  const start = Math.max(0, days.length - 7)
+  const recent = path(points.slice(start))
+  const peakIndex = saved.lastIndexOf(peakBytes)
+  return {
+    totalBytes,
+    recentBytes: saved.slice(start).reduce((sum, bytes) => sum + bytes, 0),
+    earlier: path(points.slice(0, start + 1)),
+    recent,
+    recentArea: recent && `${recent}L100,100L${points[start].x},100Z`,
+    recentStart: points[start].x,
+    peak: { date: days[peakIndex].date, bytes: peakBytes, ...points[peakIndex] },
+    latest: points[points.length - 1],
+  }
+}

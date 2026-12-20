@@ -319,11 +319,29 @@ test('every word on a working card stays readable over any film still', () => {
   }
 })
 
+test('the foot of a working card and the name on the freed gauge stay readable', () => {
+  const css = readFileSync(join(root, 'app.css'), 'utf8')
+  for (const { name, tokens } of palettes(css)) {
+    // The foot is drawn on the plain sunken fill, never on the picture.
+    for (const ink of ['ink', 'ink-2', 'accent', 'warn', 'bad']) {
+      const ratio = contrast(tokens[ink], tokens.sunken)
+      assert.ok(ratio >= 4.5, `${name}: --${ink} on --sunken is ${ratio.toFixed(2)}:1`)
+    }
+    // The words start at the band's first colour and, at the narrowest width that shows them,
+    // end before its last.
+    const stops = tokens['pulse-spectrum'].match(/#[0-9a-f]{6}/gi) ?? []
+    for (const stop of stops.slice(0, -1)) {
+      const ratio = contrast(tokens['ok-on'], stop)
+      assert.ok(ratio >= 4.5, `${name}: --ok-on on ${stop} is ${ratio.toFixed(2)}:1`)
+    }
+  }
+})
+
 const budgets = {
   'arbitrary font sizes (text-[…px|rem])': { budget: 0, count: countArbitraryFontSizes },
   'stroked edges (border-line)': { budget: 0, count: countStrokedEdges },
   'per-control height overrides (min-h-11)': { budget: 0, count: countMinH11Overrides },
-  'lines of page-scoped CSS (<style>)': { budget: 506, count: countStyleLines },
+  'lines of page-scoped CSS (<style>)': { budget: 468, count: countStyleLines },
 }
 
 for (const [drift, { budget, count }] of Object.entries(budgets)) {

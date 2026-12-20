@@ -27,6 +27,11 @@ export function formatDuration(seconds: number | null): string {
   return hours > 0 ? `${hours}h ${minutes}m` : `${minutes}m`
 }
 
+/** A calendar day from a daily total, such as "21 Nov". Read at noon so no time zone moves it. */
+export function formatShortDay(date: string, locale?: string): string {
+  return new Date(`${date}T12:00:00`).toLocaleDateString(locale, { day: 'numeric', month: 'short' })
+}
+
 // "5 minutes ago", "3 hours ago", "2 days ago" in the reader's language. Rounded rather than
 // floored: something that finished 2 h 57 min ago is "3 hours ago" to a person.
 export function formatRelative(value: string | Date, now: Date = new Date(), locale?: string): string {
