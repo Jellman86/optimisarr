@@ -26,7 +26,8 @@ namespace Optimisarr.Api.Replacement;
 public sealed class ArtworkService(
     IServiceScopeFactory scopeFactory,
     IHttpClientFactory httpClientFactory,
-    TranscodeOptions transcodeOptions) : INotificationArtworkProvider, IDisposable
+    TranscodeOptions transcodeOptions,
+    IMediaProbeService? mediaProbe = null) : INotificationArtworkProvider, IDisposable
 {
     public const string HttpClientName = "ArtworkFetch";
 
@@ -51,6 +52,7 @@ public sealed class ArtworkService(
     private const int FfmpegErrorMaxBytes = 64 * 1024;
 
     private readonly string _ffmpeg = transcodeOptions.Ffmpeg;
+    private readonly string _imageFfmpeg = transcodeOptions.EffectiveImageFfmpeg;
     private readonly ConcurrentDictionary<int, (Resolved Value, DateTime At)> _backdropCache = new();
     private readonly ConcurrentDictionary<int, (Resolved Value, DateTime At)> _posterCache = new();
     private readonly ConcurrentDictionary<int, (string Json, DateTime At)> _arrListCache = new();
@@ -95,10 +97,45 @@ public sealed class ArtworkService(
 
         return media.Kind switch
         {
-            MediaKind.Audio => await GetExtractedThumbnailCachedAsync(mediaFileId, media, MediaThumbnail.CoverArtArguments(media.Path), downscaleOversized: true, cancellationToken),
-            MediaKind.Image => await GetExtractedThumbnailCachedAsync(mediaFileId, media, MediaThumbnail.ImageThumbnailArguments(media.Path, ThumbnailHeight), downscaleOversized: false, cancellationToken),
+            MediaKind.Audio => await GetExtractedThumbnailCachedAsync(mediaFileId, media, MediaThumbnail.CoverArtArguments(media.Path), downscaleOversized: true, useImageFfmpeg: false, cancellationToken),
+            MediaKind.Image => await GetImageThumbnailCachedAsync(mediaFileId, media, cancellationToken),
             _ => await GetVideoPosterAsync(mediaFileId, cancellationToken),
         };
+    }
+
+    private async Task<(byte[] Bytes, string ContentType)?> GetImageThumbnailCachedAsync(
+        int mediaFileId, SourceMedia media, CancellationToken cancellationToken)
+    {
+        var cacheKey = $"media:{mediaFileId}:{media.SizeBytes}:{media.ModifiedAt.UtcTicks}";
+        if (_thumbnails.TryGetValue(cacheKey, out (byte[] Bytes, string ContentType) cached))
+        {
+            return cached;
+        }
+
+        int? tileGridIndex = null;
+        if (mediaProbe is not null && IsHeifContainer(media.Path))
+        {
+            var probed = await mediaProbe.ProbeAsync(media.Path, cancellationToken);
+            if (probed.Success)
+            {
+                tileGridIndex = probed.TileGridStreamGroupIndex;
+            }
+        }
+
+        return await GetExtractedThumbnailCachedAsync(
+            mediaFileId,
+            media,
+            MediaThumbnail.ImageThumbnailArguments(media.Path, ThumbnailHeight, tileGridIndex),
+            downscaleOversized: false,
+            useImageFfmpeg: true,
+            cancellationToken);
+    }
+
+    private static bool IsHeifContainer(string path)
+    {
+        var ext = Path.GetExtension(path);
+        return ext.Equals(".heic", StringComparison.OrdinalIgnoreCase)
+            || ext.Equals(".heif", StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>
@@ -172,7 +209,7 @@ public sealed class ArtworkService(
     }
 
     private async Task<(byte[] Bytes, string ContentType)?> GetExtractedThumbnailCachedAsync(
-        int mediaFileId, SourceMedia media, IReadOnlyList<string> arguments, bool downscaleOversized, CancellationToken cancellationToken)
+        int mediaFileId, SourceMedia media, IReadOnlyList<string> arguments, bool downscaleOversized, bool useImageFfmpeg, CancellationToken cancellationToken)
     {
         var cacheKey = $"media:{mediaFileId}:{media.SizeBytes}:{media.ModifiedAt.UtcTicks}";
         if (_thumbnails.TryGetValue(cacheKey, out (byte[] Bytes, string ContentType) cached))
@@ -189,7 +226,8 @@ public sealed class ArtworkService(
                 return cached;
             }
 
-            var extracted = await ExtractAsync((mediaFileId, null), media.Path, arguments, cancellationToken);
+            var extracted = await ExtractAsync((mediaFileId, null), media.Path, arguments, cancellationToken,
+                useImageFfmpeg ? _imageFfmpeg : _ffmpeg);
             if (extracted is not { } image)
             {
                 return null;
@@ -438,7 +476,8 @@ public sealed class ArtworkService(
     // not respawn ffmpeg for it on every scroll. The source path is always a discrete ffmpeg argument
     // (never a shell string), and the process runs with a timeout and captured stdout/stderr.
     private async Task<(byte[] Bytes, string ContentType)?> ExtractAsync(
-        (int MediaFileId, int? FrameStep) image, string path, IReadOnlyList<string> arguments, CancellationToken cancellationToken)
+        (int MediaFileId, int? FrameStep) image, string path, IReadOnlyList<string> arguments, CancellationToken cancellationToken,
+        string? ffmpegOverride = null)
     {
         if (_noThumbnail.TryGetValue(image, out var at) && DateTime.UtcNow - at < NegativeTtl)
         {
@@ -458,7 +497,7 @@ public sealed class ArtworkService(
 
             var info = new ProcessStartInfo
             {
-                FileName = _ffmpeg,
+                FileName = string.IsNullOrWhiteSpace(ffmpegOverride) ? _ffmpeg : ffmpegOverride,
                 RedirectStandardOutput = true,
                 RedirectStandardError = true,
                 UseShellExecute = false,

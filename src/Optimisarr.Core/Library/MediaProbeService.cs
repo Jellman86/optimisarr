@@ -79,6 +79,17 @@ public sealed record MediaProbeResult(
     /// one. <see cref="IsDolbyVision"/> can be true without it, for a stream marked only by its codec tag.
     /// </summary>
     public DolbyVisionConfiguration? DolbyVision { get; init; }
+    /// <summary>
+    /// Zero-based stream-group index of the primary Tile Grid for a tiled still image (such as an
+    /// Apple HEIC), or null when the file is not a tiled image. When set, <see cref="Width"/> and
+    /// <see cref="Height"/> are the composed grid's display dimensions rather than a single tile's.
+    /// </summary>
+    public int? TileGridStreamGroupIndex { get; init; }
+    /// <summary>
+    /// True when the probe saw a Display Matrix rotation on the image's Tile Grid, stream, or
+    /// decoded frame and already applied any quarter-turn swap to <see cref="Width"/> and <see cref="Height"/>.
+    /// </summary>
+    public bool DisplayMatrixSeen { get; init; }
     [System.Text.Json.Serialization.JsonIgnore]
     public string? RawJson { get; init; }
 
@@ -154,14 +165,33 @@ public sealed class MediaProbeService : IMediaProbeService
         "-print_format", "json",
         "-show_format",
         "-show_streams",
+        "-show_stream_groups",
+        path
+    ];
+
+    /// <summary>
+    /// Lightweight single-frame probe that reads decoded frame side data (such as a JPEG's EXIF
+    /// orientation Display Matrix, which ffprobe omits from stream-level headers).
+    /// </summary>
+    public static IReadOnlyList<string> StillOrientationProbeArguments(string path) =>
+    [
+        "-v", "error",
+        "-protocol_whitelist", "file",
+        "-format_whitelist", LocalMediaFormats,
+        "-print_format", "json",
+        "-read_intervals", "%+#1",
+        "-select_streams", "v:0",
+        "-show_entries", "frame_side_data=side_data_type,rotation",
         path
     ];
 
     private readonly string _ffprobe;
+    private readonly string? _tileGridFfprobe;
 
-    public MediaProbeService(string? ffprobeCommand = null)
+    public MediaProbeService(string? ffprobeCommand = null, string? tileGridFfprobeCommand = null)
     {
         _ffprobe = string.IsNullOrWhiteSpace(ffprobeCommand) ? "ffprobe" : ffprobeCommand;
+        _tileGridFfprobe = string.IsNullOrWhiteSpace(tileGridFfprobeCommand) ? null : tileGridFfprobeCommand;
     }
 
     public async Task<MediaProbeResult> ProbeAsync(string path, CancellationToken cancellationToken)
@@ -171,22 +201,86 @@ public sealed class MediaProbeService : IMediaProbeService
             return MediaProbeResult.Failure($"File does not exist: {path}");
         }
 
-        string stdout;
-        string stderr;
-        int exitCode;
+        var (exitCode, stdout, stderr, launchError) = await RunFfprobeAsync(_ffprobe, ProbeArguments(path), cancellationToken);
+        if (launchError is not null)
+        {
+            return MediaProbeResult.Failure(launchError);
+        }
 
+        if (exitCode != 0)
+        {
+            var message = FirstLine(stderr) ?? $"ffprobe exited with code {exitCode}";
+            return MediaProbeResult.Failure(message);
+        }
+
+        MediaProbeResult result;
+        try
+        {
+            stdout = await FlacStreamInfoProbe.ProbeAsync(_ffprobe, path, stdout, cancellationToken);
+            result = Parse(stdout, Path.GetExtension(path));
+        }
+        catch (JsonException ex)
+        {
+            return MediaProbeResult.Failure($"Could not parse ffprobe output: {ex.Message}");
+        }
+
+        if (result.MediaKind == MediaKind.Image && result.Width is > 0 && result.Height is > 0 && !result.DisplayMatrixSeen)
+        {
+            if (result.TileGridStreamGroupIndex is not null)
+            {
+                // Older ffprobe builds (e.g. 7.1) parse Tile Grid dimensions but omit stream-group
+                // Display Matrix side data. Re-probe with the newer static ffprobe when configured.
+                if (_tileGridFfprobe is not null && !string.Equals(_tileGridFfprobe, _ffprobe, StringComparison.Ordinal))
+                {
+                    var groupProbe = await RunFfprobeAsync(_tileGridFfprobe, ProbeArguments(path), cancellationToken);
+                    if (groupProbe.LaunchError is null && groupProbe.ExitCode == 0)
+                    {
+                        try
+                        {
+                            var refined = Parse(groupProbe.Stdout, Path.GetExtension(path));
+                            if (refined.Success && refined.Width is > 0 && refined.Height is > 0)
+                            {
+                                return refined;
+                            }
+                        }
+                        catch (JsonException)
+                        {
+                            // Keep the primary probe result if the secondary probe output is malformed.
+                        }
+                    }
+                }
+            }
+            else
+            {
+                var frameProbe = await RunFfprobeAsync(_ffprobe, StillOrientationProbeArguments(path), cancellationToken);
+                if (frameProbe.LaunchError is null && frameProbe.ExitCode == 0
+                    && TryParseFrameDisplayMatrixRotation(frameProbe.Stdout, out var rotation))
+                {
+                    result = IsQuarterTurnRotation(rotation)
+                        ? result with { Width = result.Height, Height = result.Width, DisplayMatrixSeen = true }
+                        : result with { DisplayMatrixSeen = true };
+                }
+            }
+        }
+
+        return result;
+    }
+
+    private static async Task<(int ExitCode, string Stdout, string Stderr, string? LaunchError)> RunFfprobeAsync(
+        string command, IReadOnlyList<string> arguments, CancellationToken cancellationToken)
+    {
         try
         {
             using var process = new Process();
             process.StartInfo = new ProcessStartInfo
             {
-                FileName = _ffprobe,
+                FileName = command,
                 RedirectStandardOutput = true,
                 RedirectStandardError = true,
                 UseShellExecute = false,
                 CreateNoWindow = true
             };
-            foreach (var argument in ProbeArguments(path))
+            foreach (var argument in arguments)
                 process.StartInfo.ArgumentList.Add(argument);
 
             using var trace = ToolTrace.Start(process.StartInfo);
@@ -196,30 +290,15 @@ public sealed class MediaProbeService : IMediaProbeService
             var stderrTask = process.StandardError.ReadToEndAsync(cancellationToken);
             await process.WaitForExitAsync(cancellationToken);
 
-            stdout = await stdoutTask;
-            stderr = await stderrTask;
-            exitCode = process.ExitCode;
+            var stdout = await stdoutTask;
+            var stderr = await stderrTask;
+            var exitCode = process.ExitCode;
             trace.Completed(exitCode, stderr, stdout);
+            return (exitCode, stdout, stderr, null);
         }
         catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException)
         {
-            return MediaProbeResult.Failure(ex.Message);
-        }
-
-        if (exitCode != 0)
-        {
-            var message = FirstLine(stderr) ?? $"ffprobe exited with code {exitCode}";
-            return MediaProbeResult.Failure(message);
-        }
-
-        try
-        {
-            stdout = await FlacStreamInfoProbe.ProbeAsync(_ffprobe, path, stdout, cancellationToken);
-            return Parse(stdout, Path.GetExtension(path));
-        }
-        catch (JsonException ex)
-        {
-            return MediaProbeResult.Failure($"Could not parse ffprobe output: {ex.Message}");
+            return (-1, string.Empty, string.Empty, ex.Message);
         }
     }
 
@@ -304,6 +383,8 @@ public sealed class MediaProbeService : IMediaProbeService
         double? videoFrameRate = null;
 
         var statisticsDescribeThisFile = MatroskaStatisticsDescribeThisFile(root);
+        var tileGrid = ReadPrimaryTileGrid(root);
+        double? streamDisplayMatrixRotation = null;
 
         if (root.TryGetProperty("streams", out var streams) && streams.ValueKind == JsonValueKind.Array)
         {
@@ -326,7 +407,14 @@ public sealed class MediaProbeService : IMediaProbeService
                         break;
                     case "video":
                         hasRealVideoStream = true;
-                        if (videoCodec is not null)
+                        var streamIndex = stream.TryGetProperty("index", out var streamIdx)
+                            && streamIdx.ValueKind == JsonValueKind.Number
+                            && streamIdx.TryGetInt32(out var idxValue)
+                                ? idxValue
+                                : (int?)null;
+                        var matchesTileGridPrimary = tileGrid?.FirstTileStreamIndex is { } targetTileIndex
+                            && streamIndex == targetTileIndex;
+                        if (videoCodec is not null && !matchesTileGridPrimary)
                         {
                             break;
                         }
@@ -369,6 +457,9 @@ public sealed class MediaProbeService : IMediaProbeService
                         fieldOrder = ReadString(stream, "field_order");
                         pixelAspect = SampleAspectRatio.Parse(ReadString(stream, "sample_aspect_ratio"));
                         videoStart = ReadStartTime(stream);
+                        streamDisplayMatrixRotation = TryReadDisplayMatrixRotation(stream, out var streamRot)
+                            ? streamRot
+                            : null;
                         break;
                     case "audio":
                         audioCodecs.Add(codecName ?? "unknown");
@@ -432,6 +523,35 @@ public sealed class MediaProbeService : IMediaProbeService
             audioBitrateKbps = formatBitrateKbps;
         }
 
+        var mediaKind = MediaKindClassifier.Classify(extension, hasRealVideoStream, audioCodecs.Count > 0);
+        int? tileGridStreamGroupIndex = null;
+        var displayMatrixSeen = false;
+
+        if (mediaKind == MediaKind.Image)
+        {
+            if (tileGrid is { } grid)
+            {
+                tileGridStreamGroupIndex = grid.Index;
+                width = grid.Width;
+                height = grid.Height;
+            }
+
+            double? imageRotation = tileGrid?.Rotation ?? streamDisplayMatrixRotation;
+            if (imageRotation is null && TryReadFirstFrameDisplayMatrixRotation(root, out var frameRot))
+            {
+                imageRotation = frameRot;
+            }
+
+            if (imageRotation is { } rotation)
+            {
+                displayMatrixSeen = true;
+                if (IsQuarterTurnRotation(rotation) && width is > 0 && height is > 0)
+                {
+                    (width, height) = (height, width);
+                }
+            }
+        }
+
         return new MediaProbeResult(
             true,
             container,
@@ -458,7 +578,7 @@ public sealed class MediaProbeService : IMediaProbeService
             videoStart,
             audioStart,
             optimisedMarker,
-            MediaKindClassifier.Classify(extension, hasRealVideoStream, audioCodecs.Count > 0),
+            mediaKind,
             pixelFormat,
             bitsPerRawSample,
             attachedPictureCount,
@@ -473,8 +593,177 @@ public sealed class MediaProbeService : IMediaProbeService
         {
             SubtitleCodecs = subtitleCodecs, SubtitleStreamIndexes = subtitleStreamIndexes,
             AudioTrackBytes = audioTrackBytes, SubtitleTrackBytes = subtitleTrackBytes, PixelAspect = pixelAspect,
-            TagLanguage = tagLanguage?.Trim(), DolbyVision = dolbyVision, RawJson = json,
+            TagLanguage = tagLanguage?.Trim(), DolbyVision = dolbyVision,
+            TileGridStreamGroupIndex = tileGridStreamGroupIndex, DisplayMatrixSeen = displayMatrixSeen, RawJson = json,
         };
+    }
+
+    private readonly record struct TileGridInfo(int Index, int Width, int Height, int? FirstTileStreamIndex, double? Rotation);
+
+    private static TileGridInfo? ReadPrimaryTileGrid(JsonElement root)
+    {
+        if (!root.TryGetProperty("stream_groups", out var groups) || groups.ValueKind != JsonValueKind.Array)
+        {
+            return null;
+        }
+
+        TileGridInfo? defaultGrid = null;
+        TileGridInfo? nonDependentGrid = null;
+        TileGridInfo? firstGrid = null;
+
+        var ordinal = 0;
+        foreach (var group in groups.EnumerateArray())
+        {
+            var index = group.TryGetProperty("index", out var indexElement) && indexElement.TryGetInt32(out var parsedIndex)
+                ? parsedIndex
+                : ordinal;
+            ordinal++;
+
+            if (!group.TryGetProperty("type", out var typeElement)
+                || !string.Equals(typeElement.GetString(), "Tile Grid", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            if (!TryReadTileGridComponent(group, out var gridWidth, out var gridHeight, out var firstTileStreamIndex))
+            {
+                continue;
+            }
+
+            double? rotation = TryReadDisplayMatrixRotation(group, out var groupRotation) ? groupRotation : null;
+            var info = new TileGridInfo(index, gridWidth, gridHeight, firstTileStreamIndex, rotation);
+
+            firstGrid ??= info;
+            var isDefault = ReadDispositionFlag(group, "default");
+            var isDependent = ReadDispositionFlag(group, "dependent");
+            if (isDefault && defaultGrid is null)
+            {
+                defaultGrid = info;
+            }
+            if (!isDependent && nonDependentGrid is null)
+            {
+                nonDependentGrid = info;
+            }
+        }
+
+        return defaultGrid ?? nonDependentGrid ?? firstGrid;
+    }
+
+    private static bool TryReadTileGridComponent(
+        JsonElement group, out int width, out int height, out int? firstTileStreamIndex)
+    {
+        width = 0;
+        height = 0;
+        firstTileStreamIndex = null;
+
+        if (!group.TryGetProperty("components", out var components) || components.ValueKind != JsonValueKind.Array)
+        {
+            return false;
+        }
+
+        foreach (var component in components.EnumerateArray())
+        {
+            if (component.TryGetProperty("width", out var w) && w.TryGetInt32(out var parsedWidth) && parsedWidth > 0
+                && component.TryGetProperty("height", out var h) && h.TryGetInt32(out var parsedHeight) && parsedHeight > 0)
+            {
+                width = parsedWidth;
+                height = parsedHeight;
+                if (component.TryGetProperty("subcomponents", out var subs) && subs.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var sub in subs.EnumerateArray())
+                    {
+                        if (sub.TryGetProperty("stream_index", out var streamIdx) && streamIdx.TryGetInt32(out var idx))
+                        {
+                            firstTileStreamIndex = idx;
+                            break;
+                        }
+                    }
+                }
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool ReadDispositionFlag(JsonElement element, string flagName) =>
+        element.TryGetProperty("disposition", out var disposition)
+        && disposition.ValueKind == JsonValueKind.Object
+        && disposition.TryGetProperty(flagName, out var flag)
+        && flag.TryGetInt32(out var value)
+        && value == 1;
+
+    internal static bool TryParseFrameDisplayMatrixRotation(string json, out double rotation)
+    {
+        rotation = 0;
+        if (string.IsNullOrWhiteSpace(json))
+        {
+            return false;
+        }
+
+        try
+        {
+            using var document = JsonDocument.Parse(json);
+            return TryReadFirstFrameDisplayMatrixRotation(document.RootElement, out rotation);
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
+    }
+
+    private static bool TryReadFirstFrameDisplayMatrixRotation(JsonElement root, out double rotation)
+    {
+        rotation = 0;
+        if (!root.TryGetProperty("frames", out var frames) || frames.ValueKind != JsonValueKind.Array)
+        {
+            return false;
+        }
+
+        foreach (var frame in frames.EnumerateArray())
+        {
+            return TryReadDisplayMatrixRotation(frame, out rotation);
+        }
+
+        return false;
+    }
+
+    private static bool TryReadDisplayMatrixRotation(JsonElement container, out double rotation)
+    {
+        rotation = 0;
+        if (!container.TryGetProperty("side_data_list", out var sideData) || sideData.ValueKind != JsonValueKind.Array)
+        {
+            return false;
+        }
+
+        foreach (var entry in sideData.EnumerateArray())
+        {
+            if (entry.TryGetProperty("rotation", out var rotElement))
+            {
+                if (rotElement.ValueKind == JsonValueKind.Number && rotElement.TryGetDouble(out var numeric)
+                    && double.IsFinite(numeric))
+                {
+                    rotation = numeric;
+                    return true;
+                }
+
+                if (rotElement.ValueKind == JsonValueKind.String
+                    && double.TryParse(rotElement.GetString(), NumberStyles.Float, CultureInfo.InvariantCulture, out var parsed)
+                    && double.IsFinite(parsed))
+                {
+                    rotation = parsed;
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    internal static bool IsQuarterTurnRotation(double degrees)
+    {
+        var normalised = ((Math.Round(degrees) % 360) + 360) % 360;
+        return normalised is 90 or 270;
     }
 
     // A cover-art / attached-picture stream is flagged by its disposition; it is a still
