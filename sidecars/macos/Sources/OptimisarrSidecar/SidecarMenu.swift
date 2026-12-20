@@ -331,8 +331,9 @@ struct SidecarMenu: View {
                     .font(.system(size: 12))
                     .monospacedDigit()
                     .foregroundStyle(Instrument.ink3)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
+                    .lineLimit(2)
+                    .truncationMode(.tail)
+                    .fixedSize(horizontal: false, vertical: true)
             }
 
             }

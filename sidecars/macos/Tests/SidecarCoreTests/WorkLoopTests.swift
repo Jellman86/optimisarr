@@ -1932,6 +1932,38 @@ struct AdaptiveSearchWorkLoopTests {
         #expect(storage.value?.inMemory == false)
         #expect(storage.value?.fallbackReason?.contains("no safe size limit") == true)
     }
+
+    @Test("quality search emits preview frames while the menu is open even when sample commands emit no progress")
+    func qualitySearchEmitsPreviewWhileMenuOpen() async throws {
+        let server = FakeWorkerServer(sourceBytes: Data(repeating: 3, count: 64))
+        server.probeAnswers = [["selectedQuality": 27, "arguments": settledCommand]]
+        let frameBytes = Data([0xFF, 0xD8, 0xFF, 0xE0])
+        let previewSampler = FramePreviewSampler(
+            ffmpeg: URL(fileURLWithPath: "/usr/bin/true"),
+            runner: CountingBinaryRunner(output: frameBytes),
+            interval: 0)
+        let collected = FramesRecorder()
+        let root = scratch()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let runner = JobRunner(
+            client: SidecarClient(transport: server),
+            ffmpeg: URL(fileURLWithPath: "/usr/bin/true"),
+            runner: FakeTranscodeRunner(delay: 0.05),
+            scratchRoot: root,
+            previewSampler: previewSampler,
+            wantsPreviews: { true },
+            sleep: { _ in try await Task.sleep(nanoseconds: 5_000_000) })
+
+        let outcome = await runner.execute(
+            Self.searching(Self.step(quality: 24)),
+            pairing: pairing,
+            progress: { _ in },
+            preview: { collected.append($0) })
+
+        #expect(outcome == .delivered(jobId: 12, bytes: 15))
+        #expect(!collected.frames.isEmpty)
+        #expect(collected.frames.first == frameBytes)
+    }
 }
 
 @Suite("Timeline alignment choice")
@@ -1966,4 +1998,11 @@ private final class BytesRecorder: @unchecked Sendable {
     private var recorded: Int64?
     var value: Int64? { lock.withLock { recorded } }
     func set(_ bytes: Int64) { lock.withLock { recorded = bytes } }
+}
+
+private final class FramesRecorder: @unchecked Sendable {
+    private let lock = NSLock()
+    private var recorded: [Data] = []
+    var frames: [Data] { lock.withLock { recorded } }
+    func append(_ frame: Data) { lock.withLock { recorded.append(frame) } }
 }

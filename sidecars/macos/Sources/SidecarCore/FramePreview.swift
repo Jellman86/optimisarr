@@ -8,6 +8,10 @@ import Darwin
 /// machine's own disk. Seeking it to the encoder's current output position shows the picture the
 /// encoder is working on, which is the thing worth watching.
 public enum FramePreviewCommand {
+    /// Ceiling for a single 320px preview JPEG. High enough for grainy 1080p Blu-ray frames while
+    /// still bounding runaway ffmpeg stdout; 24 frames in a FilmStrip stay well under 1.6 MiB.
+    public static let maximumFrameBytes = 65_536
+
     /// `-ss` before `-i` so the seek is a cheap keyframe jump rather than a decode from the top.
     public static func arguments(source: URL, atSeconds seconds: Double, width: Int, audio: Bool = false) -> [String] {
         if audio {
@@ -26,6 +30,7 @@ public enum FramePreviewCommand {
             "-i", source.path,
             "-frames:v", "1",
             "-vf", "scale=\(max(16, width)):-2",
+            "-q:v", "8",
             "-f", "mjpeg", "-",
         ]
     }
@@ -62,7 +67,7 @@ public struct ProcessBinaryCommandRunner: BinaryCommandRunner {
                         defer { deadline.cancel() }
                         var data = Data()
                         while let chunk = try pipe.fileHandleForReading.read(upToCount: 4096), !chunk.isEmpty {
-                            guard data.count + chunk.count <= 8192 else {
+                            guard data.count + chunk.count <= FramePreviewCommand.maximumFrameBytes else {
                                 child.stop()
                                 process.waitUntilExit()
                                 continuation.resume(returning: (-1, Data()))
@@ -141,7 +146,7 @@ public actor FramePreviewSampler {
         lastSampled = now
         let result = await runner.run(
             ffmpeg, FramePreviewCommand.arguments(source: source, atSeconds: seconds, width: width, audio: audio))
-        guard !Task.isCancelled, result.exitCode == 0, !result.output.isEmpty, result.output.count <= 8192 else { return nil }
+        guard !Task.isCancelled, result.exitCode == 0, !result.output.isEmpty, result.output.count <= FramePreviewCommand.maximumFrameBytes else { return nil }
         return result.output
     }
 }

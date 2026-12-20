@@ -1031,20 +1031,20 @@ public struct JobRunner: WorkExecutor {
             // seconds cut from the middle of a title, so its own clock says nothing about where in
             // the film it came from.
             let windowStart = step.measurement.sampling
+            let windowPosition = Self.seconds(intoWindow: index, of: windowStart)
+            let previewLoop = startPreviewLoop(
+                source: source,
+                isAudio: assignment.isAudio,
+                baseSeconds: windowPosition,
+                preview: preview)
+            defer { previewLoop?.cancel() }
+
             let run: (exitCode: Int32, stderr: String)
             do {
                 run = try await runner.run(
                     ffmpeg, sample.materialise(input: source, output: encoded),
                     sizeBudget: assignment.maxCandidateBytes.map { OutputSizeBudget(output: encoded, maxBytes: $0) },
-                    progress: { [previewSampler, wantsPreviews] _ in
-                        guard let previewSampler, wantsPreviews() else { return }
-                        Task {
-                            if let frame = await previewSampler.frame(
-                                from: source, atSeconds: Self.seconds(intoWindow: index, of: windowStart)) {
-                                preview(frame)
-                            }
-                        }
-                    })
+                    progress: { _ in })
             } catch let exceeded as OutputSizeExceeded {
                 return .failed("sample \(index + 1) at quality \(step.quality) exceeded the \(exceeded.maxBytes)-byte budget")
             } catch {
@@ -1196,6 +1196,37 @@ public struct JobRunner: WorkExecutor {
     /// is exactly what it should show.
     static func seconds(intoWindow index: Int, of sampling: String) -> Double {
         Double(120 + (index * 600))
+    }
+
+    /// Keeps the menu's filmstrip alive during stages whose FFmpeg commands do not emit
+    /// `-progress` lines (libvmaf scoring during quality search and post-encode verification).
+    /// Frames are still only grabbed while the menu is open (`wantsPreviews()`).
+    private func startPreviewLoop(
+        source: URL,
+        isAudio: Bool,
+        baseSeconds: Double,
+        preview: @escaping @Sendable (Data) -> Void
+    ) -> Task<Void, Never>? {
+        guard let previewSampler else { return nil }
+        let wantsPreviews = self.wantsPreviews
+        let sleep = self.sleep
+        return Task {
+            var step = 0
+            while !Task.isCancelled {
+                if wantsPreviews() {
+                    let position = baseSeconds + Double(step * 15)
+                    if let frame = await previewSampler.frame(from: source, atSeconds: position, audio: isAudio) {
+                        preview(frame)
+                        step += 1
+                    }
+                }
+                do {
+                    try await sleep(1.5)
+                } catch {
+                    break
+                }
+            }
+        }
     }
 
     /// Says once, per reason, why no picture is appearing.
@@ -1366,6 +1397,9 @@ public struct JobRunner: WorkExecutor {
             JobLog.say("measure", "Measuring quality on this Mac")
             progress(.measuring)
             latest.set(.measuring)
+            let previewLoop = startPreviewLoop(
+                source: source, isAudio: assignment.isAudio, baseSeconds: 120, preview: preview)
+            defer { previewLoop?.cancel() }
             let logs = try await whileRenewingLease(
                 assignment, pairing: pairing, progress: latest.get
             ) {
@@ -1383,6 +1417,9 @@ public struct JobRunner: WorkExecutor {
             JobLog.say("measure", "Checking the result on this Mac")
             progress(.measuring)
             latest.set(.measuring)
+            let previewLoop = startPreviewLoop(
+                source: source, isAudio: assignment.isAudio, baseSeconds: 120, preview: preview)
+            defer { previewLoop?.cancel() }
             let evidence = try await whileRenewingLease(assignment, pairing: pairing, progress: latest.get) {
                 try await FullVerification(runner: runner).measure(contract: verification, ffmpeg: ffmpeg,
                     ffprobe: ffprobe, source: source, candidate: candidate, scratch: scratch,

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Fix blank preview thumbnails during macOS sidecar quality measurement and verification: pass `-q:v 8` on video preview grabs, raise the per-frame preview cap from 8 KiB to 64 KiB so detailed 1080p frames are no longer dropped, sample frames periodically while the menu popover is open during libvmaf scoring and verification, and allow the active job subline (`Quality & verification · <encoder>`) to wrap cleanly onto two lines instead of middle-truncating. No migration.
+
 - Enrich the Dashboard **Total space saved** card with a subtle theme-aware accent wash, 7-day and 30-day savings velocity with a mini sparkline, average saving per file, a clickable **Reclaimable** quarantine shortcut, and a per-library savings breakdown (`byLibrary` on `GET /api/stats`), while tightening **In flight** job rows so parallel encodes sit cleanly beside the summary without large empty voids. **Settings → Remote workers** now shows the **Remove** button on revoked sidecars once they hold no leases, and the macOS sidecar now uses the configured RAM disk for adaptive quality-search encodes whenever a candidate size limit fits in the shared memory budget (enforcing the budget and cleaning up each sample clip as it goes). No migration.
 
 - Stream on-device operational logs from paired Linux, Windows, and macOS sidecars to the main server (`POST /api/workers/log`), stored with automatic rotation, deduplication, secret filtering, and retention alongside the server log. View, filter, search, copy, or download any worker's operational log from **Settings → Workers** or **Settings → System → Logging** (`GET /api/workers/{id}/log` and `/entries`). No migration.
