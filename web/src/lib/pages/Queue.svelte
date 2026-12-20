@@ -11,7 +11,8 @@
   import JobDetails from '../components/JobDetails.svelte'
   import WorkingJob from '../components/WorkingJob.svelte'
   import MediaCompare from '../components/MediaCompare.svelte'
-  import { api, type BatchFailure, type BulkReplacementResult, type Job, type QueueStatus } from '../api'
+  import { api, type BatchFailure, type BulkReplacementResult, type Job, type Library, type QueueStatus } from '../api'
+  import { defaultQueueSort, matchesQueueQuery, sortQueueJobs, type QueueFilter, type QueueSort } from '../queue-controls'
   import { formatSize } from '../format'
   import type { JobProgress as Telemetry } from '../realtime'
   import { i18n, t, plural } from '../i18n/i18n.svelte'
@@ -38,6 +39,7 @@
   import { createSelection } from '../selection.svelte'
 
   let jobs = $state<Job[]>([])
+  let libraries = $state<Library[]>([])
   let queueStatus = $state<QueueStatus | null>(null)
   // Live transcode telemetry keyed by job id, pushed over SignalR between reloads.
   let live = $state<Record<number, Telemetry>>({})
@@ -91,7 +93,12 @@
   let excludingId = $state<number | null>(null)
   let clearingScope = $state<'errored' | 'finished' | null>(null)
   let clearingPending = $state(false)
-  let filter = $state<'all' | 'active' | 'review' | 'ready' | 'completed' | 'failed'>('all')
+  let filter = $state<QueueFilter>('all')
+  let sortChoice = $state<QueueSort | null>(null)
+  let libraryFilter = $state<number | 'all'>('all')
+  let searchText = $state('')
+  let searchField: HTMLInputElement | undefined = $state()
+  const activeSort = $derived<QueueSort>(sortChoice ?? defaultQueueSort(filter))
   // Queue (live work) vs Failures (failed jobs grouped by reason, with the captured ffmpeg log).
   // /queue/failures opens straight onto the Failures tab, so the Dashboard can link to the why.
   let activeTab = $state<'queue' | 'failures'>(router.path === '/queue/failures' ? 'failures' : 'queue')
@@ -194,6 +201,7 @@
     // The settings decide whether a toolbar button carries a reason beside it, so the first list
     // waits for both rather than moving when the second arrives.
     void Promise.all([loadReplacementSettings(), load()]).then(() => { if (!disposed) loading = false })
+    void api.libraries().then(list => { if (!disposed) libraries = list }, () => {})
     const unsubscribe = activity.subscribe({
       onChanged: loadSoon,
       onProgress: applyProgress,
@@ -439,19 +447,23 @@
   $effect(() => { if (!processingJobs.some(job => job.id === leadId)) leadId = processingJobs[0]?.id ?? null })
   let leadJob = $derived(processingJobs.find(job => job.id === leadId) ?? processingJobs[0] ?? null)
   let remainingJobs = $derived(jobs.filter(job => !isWorkingJob(job)))
+  let scopedJobs = $derived(remainingJobs.filter(job =>
+    (libraryFilter === 'all' || job.libraryId === libraryFilter) && matchesQueueQuery(job, searchText),
+  ))
   let failedCount = $derived(jobs.filter(job => job.status === 'Failed').length)
   // What "Clear errored" really removes: the server clears failed and cancelled jobs, except
   // those still holding a rollback, so the button is shown and counted from the same rows.
   let erroredClearable = $derived(jobs.filter(job => (job.status === 'Failed' || job.status === 'Cancelled') && job.clearable).length)
   let counts = $derived({
-    all: remainingJobs.length,
-    active: remainingJobs.filter(job => isInProgress(job.status)).length,
-    review: remainingJobs.filter(job => job.status === 'AwaitingSizeReview').length,
-    ready: remainingJobs.filter(job => job.status === 'ReadyToReplace').length,
-    completed: remainingJobs.filter(job => job.status === 'Completed').length,
-    failed: remainingJobs.filter(job => job.status === 'Failed').length,
+    all: scopedJobs.length,
+    active: scopedJobs.filter(job => isInProgress(job.status)).length,
+    review: scopedJobs.filter(job => job.status === 'AwaitingSizeReview').length,
+    ready: scopedJobs.filter(job => job.status === 'ReadyToReplace').length,
+    completed: scopedJobs.filter(job => job.status === 'Completed').length,
+    failed: scopedJobs.filter(job => job.status === 'Failed').length,
   })
-  let visibleJobs = $derived(remainingJobs.filter(matchesFilter))
+  let visibleJobs = $derived(sortQueueJobs(scopedJobs.filter(matchesFilter), activeSort))
+  let hasActiveSearchOrLibrary = $derived(libraryFilter !== 'all' || searchText.trim().length > 0)
 
   // Render the table one page at a time so a large queue (thousands of jobs) stays responsive; the
   // chips above still count the whole set. The page is clamped, so it stays valid as jobs change.
@@ -520,8 +532,46 @@
     }
   }
 
-  function selectFilter(key: typeof filter) {
+  function selectFilter(key: QueueFilter) {
     filter = key
+    // Reset explicit sort on tab switch so Completed/Failed land on newest-finished and Active/All on queue order.
+    sortChoice = null
+    queuePage = 1
+  }
+
+  function selectSort(event: Event) {
+    sortChoice = (event.currentTarget as HTMLSelectElement).value as QueueSort
+    queuePage = 1
+  }
+
+  function selectLibrary(event: Event) {
+    const raw = (event.currentTarget as HTMLSelectElement).value
+    libraryFilter = raw === 'all' ? 'all' : Number(raw)
+    queuePage = 1
+  }
+
+  function updateSearch(event: Event) {
+    searchText = (event.currentTarget as HTMLInputElement).value
+    queuePage = 1
+  }
+
+  function clearSearch() {
+    searchText = ''
+    queuePage = 1
+    searchField?.focus()
+  }
+
+  function searchKey(event: KeyboardEvent) {
+    if (event.key !== 'Escape' || searchText === '') return
+    event.preventDefault()
+    clearSearch()
+  }
+
+  function clearQueueFilters() {
+    searchText = ''
+    libraryFilter = 'all'
+    filter = 'all'
+    sortChoice = null
     queuePage = 1
   }
 
@@ -743,6 +793,29 @@
         <!-- The housekeeping the queue used to hide behind a toggle: it is always on show, and it
              only appears when it would do something. -->
         <div class="queue-heading-actions">
+          {#if jobs.length > 0}
+            <div class="relative w-full min-w-0 sm:w-52">
+              <label class="sr-only" for="queue-search">{i18n.m.queue.search_label}</label>
+              <Icon name="search" class="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-ink-4" />
+              <input id="queue-search" bind:this={searchField} type="search" class={['input sm:h-8 sm:py-1 pl-8 text-xs [&::-webkit-search-cancel-button]:appearance-none', searchText && 'pr-8']} placeholder={i18n.m.queue.search_placeholder} value={searchText} oninput={updateSearch} onkeydown={searchKey} autocomplete="off" spellcheck="false" data-queue-search />
+              {#if searchText}<button type="button" class="btn btn-ghost btn-icon btn-sm absolute top-1/2 right-0.5 -translate-y-1/2" aria-label={i18n.m.inventory.clear_search} onclick={clearSearch}><Icon name="x" class="h-3.5 w-3.5" /></button>{/if}
+            </div>
+            {#if libraries.length > 1}
+              <label class="sr-only" for="queue-library">{i18n.m.inventory.library_label}</label>
+              <select id="queue-library" class="input sm:h-8 w-auto max-w-44 sm:py-1 text-xs" value={libraryFilter} onchange={selectLibrary} data-queue-library>
+                <option value="all">{i18n.m.inventory.all_libraries}</option>
+                {#each libraries as library (library.id)}<option value={library.id}>{library.name}</option>{/each}
+              </select>
+            {/if}
+            <label class="sr-only" for="queue-sort">{i18n.m.queue.sort_label}</label>
+            <select id="queue-sort" class="input sm:h-8 w-auto sm:py-1 text-xs" value={activeSort} onchange={selectSort} data-queue-sort>
+              <option value="queue">{i18n.m.queue.sort_queue}</option>
+              <option value="newest_finished">{i18n.m.queue.sort_newest_finished}</option>
+              <option value="newest_queued">{i18n.m.queue.sort_newest_queued}</option>
+              <option value="largest_saving">{i18n.m.queue.sort_largest_saving}</option>
+              <option value="largest_file">{i18n.m.queue.sort_largest_file}</option>
+            </select>
+          {/if}
           {#if pendingCount > 0}<button class="btn btn-sm btn-ghost" onclick={clearPending} disabled={clearingPending}>{clearingPending ? i18n.m.queue.clearing : t(i18n.m.queue.clear_queue, { count: pendingCount.toLocaleString() })}</button>{/if}
           {#if counts.completed > 0}<span class="inline-flex items-center gap-4"><button class="btn btn-sm btn-ghost" onclick={() => clear('finished')} disabled={clearingScope !== null || finishedClearable === 0} aria-describedby="clear-completed-effect">{clearingScope === 'finished' ? i18n.m.queue.clearing : finishedClearable > 0 ? t(i18n.m.queue.clear_completed, { count: finishedClearable }) : t(i18n.m.queue.completed_protected, { count: finishedProtected })}</button><InfoTip id="clear-completed-effect" label={t(i18n.m.common.about_information, { label: finishedClearable > 0 ? t(i18n.m.queue.clear_completed, { count: finishedClearable }) : t(i18n.m.queue.completed_protected, { count: finishedProtected }) })} text={finishedClearable > 0 ? i18n.m.queue.clear_completed_title_available : i18n.m.queue.clear_completed_title_protected} /></span>{/if}
         </div>
@@ -815,7 +888,10 @@
             <td class="action-column hidden sm:table-cell"><div class="flex items-center justify-end gap-1">{#if job.status === 'ReadyToReplace' && job.verificationPassed && !job.finalizing && dryRun}<a class="btn btn-sm btn-ghost max-w-full whitespace-normal" href={`#/queue/${job.id}`} onclick={() => detailPage.remember(job.id)}>{i18n.m.queue.view_job}</a>{:else if job.status === 'ReadyToReplace' && job.verificationPassed && !job.finalizing}<button class="btn btn-sm btn-primary max-w-full whitespace-normal" onclick={() => replace(job)} disabled={replacingAll || replacingId !== null}>{replacingId === job.id ? i18n.m.queue.action_replacing : i18n.m.queue.action_replace}</button>{:else if job.status === 'Failed' || job.status === 'Cancelled'}<a class="btn btn-sm btn-ghost max-w-full whitespace-normal" href={`#/queue/${job.id}`} onclick={() => detailPage.remember(job.id)}>{i18n.m.queue.view_job}</a>{/if}<button class="btn btn-sm btn-ghost btn-icon flex-none" onclick={() => (logJobId = job.id)} aria-label={t(i18n.m.log.open_for, { name: jobName(job) })} title={i18n.m.log.open}><Icon name="log" class="h-4 w-4" /></button></div></td>
           </tr>
         {/each}
-        {#snippet empty()}{jobs.length > 0 ? i18n.m.queue.no_matches : i18n.m.queue.empty}{/snippet}
+        {#snippet empty()}
+          <p>{jobs.length > 0 ? i18n.m.queue.no_matches : i18n.m.queue.empty}</p>
+          {#if hasActiveSearchOrLibrary}<button type="button" class="btn mt-2" onclick={clearQueueFilters}>{i18n.m.queue.clear_filters}</button>{/if}
+        {/snippet}
       </DataTable>
     </section>
   {/if}

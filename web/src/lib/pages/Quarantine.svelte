@@ -21,6 +21,8 @@
   import ImagePerceptualReport from '../components/ImagePerceptualReport.svelte'
   import PerceptualSearchReport from '../components/PerceptualSearchReport.svelte'
   import MediaCompare from '../components/MediaCompare.svelte'
+  import JobLogSection from '../components/JobLogSection.svelte'
+  import LogDialog from '../components/LogDialog.svelte'
 
   let replacements = $state<Replacement[]>([])
   let duplicates = $state<QuarantinedDuplicates[]>([])
@@ -40,6 +42,7 @@
   let detail = $state<ReplacementDetail | null>(null)
   let detailError = $state<string | null>(null)
   let detailLoading = $state(false)
+  let logOpen = $state(false)
   let detailRequest = 0
   let listRequest = 0
   let heading: HTMLHeadingElement | undefined = $state()
@@ -53,6 +56,7 @@
     detail = null
     detailError = null
     detailLoading = id !== null
+    logOpen = false
     error = null
     if (id !== null) void loadDetail(id)
     return () => { detailRequest++ }
@@ -255,6 +259,12 @@
         <PerceptualSearchReport report={searchReport(detail)} />
         <ImagePerceptualReport report={imageReport(detail)} />
       </section>
+      <section class="card p-5 sm:p-6" aria-labelledby="job-log-heading">
+        <JobLogSection jobId={r.jobId} version={`${r.status}#${r.replacedAt}`} onopen={() => { logOpen = true }} />
+        <div class="hairline-t mt-4 pt-3">
+          <a class="btn btn-sm btn-ghost" href={`#/queue/${r.jobId}`} data-view-job-details>{i18n.m.quarantine.view_job_details}<Icon name="arrow-right" /></a>
+        </div>
+      </section>
       {#if r.status === 'Replaced'}
         <!-- The decision follows the evidence and stays pinned to the bottom of the view while the
              comparison and the checks scroll by, so the choice and what it costs are always in sight. -->
@@ -273,6 +283,9 @@
     {:else}<div class="card p-8 text-sm text-ink-3">{i18n.m.quarantine.unavailable}</div>{/if}
     <a class="btn" href="#/quarantine"><Icon name="arrow-left" />{i18n.m.nav.quarantine}</a>
   </div>
+  {#if logOpen && selected}
+    <LogDialog source={{ job: selected.jobId }} name={fileName(selected.finalPath)} onclose={() => { logOpen = false }} />
+  {/if}
 {:else}
 <PageHeader title={i18n.m.nav.quarantine}>
   {#snippet description()}

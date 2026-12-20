@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add **Sort** (Queue order, Newest finished, Newest queued, Biggest saving, Largest file), **Search**, and **Library** filter controls to Queue, with **Completed** and **Failed** defaulting to **Newest finished** so recently finished jobs appear immediately at the top. Quarantine review pages now include the **Job log** card with an **Open log** button and a **View job details** link, and completed job detail pages link directly to **Review in Quarantine** when a replacement record exists. No migration.
+
 - Choose **Green** or **Blue** alongside the default **Pulse** in **Settings → System → Appearance**. The app icon and browser tab follow your choice in light and dark mode. Each browser remembers its own colours. No migration.
 
 - Fix tiled HEIC/HEIF photos being silently cropped to a single tile and EXIF-rotated portrait photos failing dimension verification. `MediaProbeService` now inspects `stream_groups` for HEIF `Tile Grid` dimensions and applies quarter-turn Display Matrix orientation swaps (from Tile Grid side data or decoded still-frame headers) so still images record their true display geometry. Tiled still images now route through FFmpeg's stream-group filtergraph (`[0:g:N]`) across encoding, downscaling, SSIM verification, blind-calibration references, and thumbnails using the bundled FFmpeg 9.1 static toolchain (with `ffprobe-vmaf` shipped alongside `ffmpeg-vmaf` in Docker), so full-resolution rotated HEICs and EXIF-rotated JPEGs encode upright and pass dimension and SSIM checks cleanly while older decoders fail closed rather than passing a single tile. No migration.

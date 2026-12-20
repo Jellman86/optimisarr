@@ -1,7 +1,7 @@
 <script lang="ts">
   // One job's own page: where it stands, the proof behind that, how it ran, and what can be done
   // about it. The queue owns the job and everything that changes it; this only shows and asks.
-  import type { Job, JobAttemptSnapshot, PerceptualSearchSummary, QueueStatus, SoundtrackSearchSummary, VerificationCheck, VerificationReport } from '../api'
+  import { api, type Job, type JobAttemptSnapshot, type PerceptualSearchSummary, type QueueStatus, type SoundtrackSearchSummary, type VerificationCheck, type VerificationReport } from '../api'
   import { formatAbsoluteDateTime, formatDateTime, formatSize, sizeChangePercent } from '../format'
   import { i18n, t } from '../i18n/i18n.svelte'
   import { jobFailureStory } from '../i18n/jobErrors'
@@ -70,6 +70,27 @@
     || (retryUnderWay && (job.retryReason === 'SoftwareDecode' || job.retryReason === 'AvoidIntelQsv'))
     || !!job.acceptedBelowTargetAt))
   const hasEvidence = $derived(job !== null && (report !== null || searchReport(job) !== null || soundtrackSearch(job) !== null))
+
+  let replacementId = $state<number | null>(null)
+  let replacementCheckedJobId: number | null = null
+  $effect(() => {
+    const id = job?.status === 'Completed' ? job.id : null
+    if (id === null) {
+      replacementId = null
+      replacementCheckedJobId = null
+      return
+    }
+    if (id === replacementCheckedJobId) return
+    replacementCheckedJobId = id
+    replacementId = null
+    let current = true
+    // Best-effort lookup so completed jobs with a Quarantine entry offer a direct review link.
+    api.replacements().then(
+      list => { if (current) replacementId = list.find(item => item.jobId === id)?.id ?? null },
+      () => { if (current) replacementId = null },
+    )
+    return () => { current = false }
+  })
 
   function belowTargetRefusal(refusal: string): string | null {
     if (refusal === 'NotVideo') return i18n.m.queue.accept_refused_not_video
@@ -418,7 +439,10 @@
       </section>
     {/if}
   {/if}
-  <a class="btn" href="#/queue"><Icon name="arrow-left" />{i18n.m.nav.queue}</a>
+  <div class="flex flex-wrap items-center gap-2">
+    <a class="btn" href="#/queue"><Icon name="arrow-left" />{i18n.m.nav.queue}</a>
+    {#if replacementId !== null}<a class="btn btn-ghost" href={`#/quarantine/${replacementId}`} data-review-in-quarantine>{i18n.m.queue.review_in_quarantine}<Icon name="arrow-right" /></a>{/if}
+  </div>
 </div>
 
 {#snippet meta()}
