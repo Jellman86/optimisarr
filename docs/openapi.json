@@ -2742,6 +2742,10 @@
               "string"
             ]
           },
+          "savedElsewhereOutput": {
+            "default": false,
+            "type": "boolean"
+          },
           "sidecarVerification": {
             "default": false,
             "type": "boolean"

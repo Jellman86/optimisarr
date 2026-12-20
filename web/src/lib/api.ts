@@ -860,6 +860,8 @@ export type Job = {
   acceptedBelowTargetAt?: string | null
   /** For a failed job whose only miss is picture quality: whether it may be accepted, and by how much it fell short. */
   belowTarget?: BelowTarget | null
+  /** True on job detail when a completed save-elsewhere output still exists and can be compared against the original. */
+  savedElsewhereOutput?: boolean
 }
 
 export type BelowTargetShortfall = { target: 'HarmonicMean' | 'FifthPercentile'; score: number; minimum: number }

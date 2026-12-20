@@ -2035,7 +2035,7 @@ export const zh: Messages = {
     original_deleted_other: "{count} 天后会被删除。空间随之释放，且无法撤销。",
     original_kept: "它会一直留在那里，直到您批准，因此空间需要您自己释放。批准后即被删除，且无法撤销。",
     optimised_replaces: "在媒体库的同一文件夹中取代原文件。",
-    original_stays: "留在您的媒体库中，绝不会被移动或删除。",
+    original_stays: "留在您的媒体库中，绝不会被移动或删除，也不会送入隔离区。",
     optimised_saved: "保存在您选择的文件夹下，子文件夹结构与原文件相同。",
     not_told: "Plex、Jellyfin、Emby、Sonarr 和 Radarr 不会收到这些副本的通知。",
     retention_scope: "原文件保留多久是所有媒体库共用的一项设置，位于 {place}。隔离区不是备份。",

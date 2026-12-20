@@ -341,9 +341,9 @@ internal static class MediaAndQueueEndpoints
         })
         .WithName("GetPreviewContent");
 
-        // Streams an output that Replace or Accept anyway could put in place of its original, so the two
-        // can be compared before either is pressed: a verified output waiting to replace, or a failed
-        // one whose only fault is a picture-quality score under target. Anything else has nothing to compare.
+        // Streams an output that can be compared against its original: a verified output waiting
+        // to replace, a verified output saved elsewhere into a target folder, or a failed output
+        // whose only fault is a picture-quality score under target. Anything else has nothing to compare.
         app.MapGet("/api/jobs/{id:int}/output/content", async (
             int id,
             OptimisarrDbContext db,
@@ -354,6 +354,9 @@ internal static class MediaAndQueueEndpoints
             var comparable = job switch
             {
                 { Status: JobStatus.ReadyToReplace, VerificationPassed: true } => true,
+                { Status: JobStatus.Completed, VerificationPassed: true, WorkOutputPath: { Length: > 0 } outputPath,
+                    MediaFile.Library: { MoveOnComplete: true, TargetFolder: { Length: > 0 } targetFolder } }
+                    => LibraryPathSafety.IsSafeFile(outputPath, targetFolder),
                 { Status: JobStatus.Failed, MediaFile: { } media } => BelowTargetEligibility.Decide(
                     job, media.MediaKind, media.Library?.MoveOnComplete == true, dryRun: false).Eligible,
                 _ => false
