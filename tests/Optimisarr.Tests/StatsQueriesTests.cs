@@ -94,12 +94,74 @@ public sealed class StatsQueriesTests : IDisposable
         Assert.Equal(1, stats.EnabledLibraries);
     }
 
-    private static async Task<int> AddFileAsync(OptimisarrDbContext db, int libraryId)
+    [Fact]
+    public async Task Breaks_down_completed_savings_by_library_excluding_rollbacks_and_non_savings()
+    {
+        await using (var db = CreateDb())
+        {
+            var films = new Library { Name = "Films", Path = "/data/films", MediaType = MediaType.Film };
+            var tv = new Library { Name = "TV", Path = "/data/tv", MediaType = MediaType.Tv };
+            var photos = new Library { Name = "Photos", Path = "/data/photos", MediaType = MediaType.Photo };
+            db.Libraries.AddRange(films, tv, photos);
+            await db.SaveChangesAsync();
+
+            var filmFile = await AddFileAsync(db, films.Id);
+            var tvFile = await AddFileAsync(db, tv.Id);
+            var photoFile = await AddFileAsync(db, photos.Id);
+
+            // TV saves 3000 bytes across 2 completed jobs (should sort first).
+            db.Jobs.AddRange(
+                new Job { MediaFileId = tvFile, LibraryId = tv.Id, Status = JobStatus.Completed, SourceSizeBytes = 2500, OutputSizeBytes = 500 },
+                new Job { MediaFileId = tvFile, LibraryId = tv.Id, Status = JobStatus.Completed, SourceSizeBytes = 1500, OutputSizeBytes = 500 });
+
+            // Films has one kept job (saves 800) and one rolled-back job (must be excluded), plus a Preview job (excluded).
+            db.Jobs.Add(new Job { MediaFileId = filmFile, LibraryId = films.Id, Status = JobStatus.Completed, SourceSizeBytes = 1200, OutputSizeBytes = 400 });
+            db.Jobs.Add(new Job { MediaFileId = filmFile, LibraryId = films.Id, Type = JobType.Preview, Status = JobStatus.Completed, SourceSizeBytes = 5000, OutputSizeBytes = 100 });
+            var rolledBackJob = new Job { MediaFileId = filmFile, LibraryId = films.Id, Status = JobStatus.Completed, SourceSizeBytes = 9000, OutputSizeBytes = 1000 };
+            db.Jobs.Add(rolledBackJob);
+            await db.SaveChangesAsync();
+            db.Replacements.Add(new Replacement
+            {
+                JobId = rolledBackJob.Id,
+                MediaFileId = filmFile,
+                OriginalPath = "/data/films/rb.mkv",
+                QuarantinePath = "/trash/rb.mkv",
+                FinalPath = "/data/films/rb.mkv",
+                OriginalSizeBytes = 9000,
+                NewSizeBytes = 1000,
+                Status = ReplacementStatus.RolledBack,
+            });
+
+            // Photos grew (negative net savings) -> omitted.
+            db.Jobs.Add(new Job { MediaFileId = photoFile, LibraryId = photos.Id, Status = JobStatus.Completed, SourceSizeBytes = 500, OutputSizeBytes = 600 });
+            await db.SaveChangesAsync();
+        }
+
+        await using var readDb = CreateDb();
+        var stats = await StatsQueries.GetAsync(readDb, LifetimeStats.Empty, CancellationToken.None);
+
+        Assert.NotNull(stats.ByLibrary);
+        Assert.Equal(2, stats.ByLibrary!.Count);
+
+        Assert.Equal("TV", stats.ByLibrary[0].LibraryName);
+        Assert.Equal("Tv", stats.ByLibrary[0].MediaType);
+        Assert.Equal(3000, stats.ByLibrary[0].BytesSaved);
+        Assert.Equal(4000, stats.ByLibrary[0].OriginalBytes);
+        Assert.Equal(1000, stats.ByLibrary[0].OptimisedBytes);
+        Assert.Equal(2, stats.ByLibrary[0].FilesOptimised);
+
+        Assert.Equal("Films", stats.ByLibrary[1].LibraryName);
+        Assert.Equal("Film", stats.ByLibrary[1].MediaType);
+        Assert.Equal(800, stats.ByLibrary[1].BytesSaved);
+        Assert.Equal(1, stats.ByLibrary[1].FilesOptimised);
+    }
+
+    private static async Task<int> AddFileAsync(OptimisarrDbContext db, int libraryId, string? path = null)
     {
         var file = new MediaFile
         {
             LibraryId = libraryId,
-            Path = "/data/film/x.mkv",
+            Path = path ?? $"/data/lib-{libraryId}/x.mkv",
             RelativePath = "x.mkv",
             SizeBytes = 1000,
         };

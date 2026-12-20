@@ -205,7 +205,7 @@
   <div class="dashboard-grid grid grid-cols-1 gap-4 *:min-w-0" class:needs-first={needsAttention}>
     {#if needsAttention}{@render needsYou()}{/if}
     <div class="area-savings">
-      <SavingsPanel {stats} {healthy} {healthDetail} bind:confirmingReset {resetting} onreset={resetSavings} />
+      <SavingsPanel {stats} days={dailySavings} {healthy} {healthDetail} bind:confirmingReset {resetting} onreset={resetSavings} />
     </div>
     <div class="area-inflight"><InFlightPanel {jobs} {queue} state={queueState} lastResult={results?.[0] ?? null} /></div>
     <div class="area-fleet"><FleetPanel {workers} {workersAvailable} {jobs} localFreeBytes={queue?.freeDiskBytes ?? null} /></div>

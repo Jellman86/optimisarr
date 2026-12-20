@@ -135,7 +135,7 @@
         {@const pct = jobPercent(job)}
         {@const encoding = job.status === 'Transcoding' || (job.status === 'Leased' && job.remoteStage === 'Encoding')}
         {@const modeLabel = qualityMode(job.videoQualityMode)}
-        <li class="grid gap-3 px-4 py-3 @2xl:grid-cols-[1fr_200px_140px] @2xl:items-center">
+        <li class="grid gap-x-3 gap-y-2 px-4 py-2.5 @2xl:grid-cols-[1fr_200px_140px] @2xl:items-center">
           <div class="min-w-0">
             <div class="flex min-w-0 items-center gap-3">
               <Thumbnail mediaFileId={job.mediaFileId} size="sm" />
@@ -154,10 +154,17 @@
           </div>
 
           <div>
-            <div class="mb-1.5 flex items-center gap-1.5 text-micro font-semibold {STAGE_TONE[tone]}" data-stage-tone={tone}>
-              {#if tone === 'live'}<span class="h-1.5 w-1.5 flex-none live-marker animate-pulse rounded-full bg-accent" aria-hidden="true"></span>
-              {:else if tone === 'paused'}<span class="h-1.5 w-1.5 flex-none rounded-full bg-warn" aria-hidden="true"></span>{/if}
-              {stageLabel(job)}
+            <div class="mb-1 flex items-center justify-between gap-2">
+              <span class="flex min-w-0 items-center gap-1.5 truncate text-micro font-semibold {STAGE_TONE[tone]}" data-stage-tone={tone}>
+                {#if tone === 'live'}<span class="h-1.5 w-1.5 flex-none live-marker animate-pulse rounded-full bg-accent" aria-hidden="true"></span>
+                {:else if tone === 'paused'}<span class="h-1.5 w-1.5 flex-none rounded-full bg-warn" aria-hidden="true"></span>{/if}
+                {stageLabel(job)}
+              </span>
+              {#if (pct !== null && pct > 0) || tone === 'live'}
+                <span class="flex-none text-xs tabular-nums text-ink-3">
+                  {pct !== null && pct > 0 ? `${pct}%` : i18n.m.dashboard.no_percentage}
+                </span>
+              {/if}
             </div>
             <div
               class="progress-track"
@@ -180,15 +187,10 @@
                 <div class="progress-indeterminate"></div>
               {/if}
             </div>
-            {#if (pct !== null && pct > 0) || tone === 'live'}
-              <div class="mt-1.5 text-xs tabular-nums text-ink-3">
-                {pct !== null && pct > 0 ? `${pct}%` : i18n.m.dashboard.no_percentage}
-              </div>
-            {/if}
           </div>
 
           {#if modeLabel || job.qualityRetryCount > 0}
-            <div class="text-xs tabular-nums text-ink-3 @2xl:text-right">
+            <div class="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5 text-xs tabular-nums text-ink-3 @2xl:block @2xl:text-right">
               {#if modeLabel}
                 <!-- A value is never left to explain itself: on a phone this column stacks under the
                      progress bar, where a bare "ICQ" read as a stray word. -->

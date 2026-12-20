@@ -437,13 +437,13 @@
                 <button class="btn btn-ghost text-bad" disabled={busy} onclick={() => revoke(worker)}>
                   {i18n.m.workers.revoke}
                 </button>
-                <!-- Only for a sidecar that is not coming back. A live one should be revoked, which
-                     stops it working while keeping the record of what it did. -->
-                {#if !worker.online}
-                  <button class="btn btn-ghost text-ink-3" disabled={busy} onclick={() => forget(worker)}>
-                    {i18n.m.workers.forget}
-                  </button>
-                {/if}
+              {/if}
+              <!-- Available once a sidecar is offline or revoked and holds no leases, so retired or
+                   re-paired entries can be cleared from the list without keeping dead cards around. -->
+              {#if worker.revokedAt || !worker.online}
+                <button class="btn btn-ghost text-ink-3" disabled={busy || worker.heldLeases > 0} onclick={() => forget(worker)}>
+                  {i18n.m.workers.forget}
+                </button>
               {/if}
             </div>
           </article>
