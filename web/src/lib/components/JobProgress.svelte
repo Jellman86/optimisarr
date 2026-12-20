@@ -2,8 +2,8 @@
   import type { Job, QueueStatus } from '../api'
   import type { JobProgress } from '../realtime'
   import { jobPercent, isJobSuspended, verificationPhase } from '../job-presentation'
-  import { formatDuration } from '../format'
   import { i18n, t } from '../i18n/i18n.svelte'
+  import { remainingLabel, speedLabel } from '../lead-labels'
   // `inline` puts the figures beside the bar instead of under it, for a one-line strip.
   let { job, queue, telemetry, compact = false, inline = false }: { job: Job; queue: QueueStatus | null; telemetry?: JobProgress; compact?: boolean; inline?: boolean } = $props()
   let percent = $derived(jobPercent(job))
@@ -31,7 +31,6 @@
     if (phase === 'media') return job.workerName ? t(i18n.m.queue.verifying_returned, { worker: job.workerName }) : i18n.m.queue.verifying_output
     return ''
   })
-  function eta(seconds: number) { return seconds < 60 ? t(i18n.m.queue.eta_seconds, { seconds: Math.round(seconds) }) : t(i18n.m.queue.eta_duration, { duration: formatDuration(seconds) }) }
 </script>
 
 <div class="job-progress" class:compact class:paused class:progress-inline={inline}>
@@ -46,10 +45,10 @@
   <div class="progress-readout">
     {#if percent !== null}<strong>{percent}%</strong>{/if}
     {#if !paused && encoding && telemetry}
-      {#if telemetry.speed != null}<span>{telemetry.speed.toFixed(telemetry.speed < 10 ? 2 : 1)}×</span>{/if}
+      {#if telemetry.speed != null}<span>{speedLabel(telemetry.speed)}</span>{/if}
       {#if !compact && telemetry.fps != null}<span>{telemetry.fps.toFixed(0)} fps</span>{/if}
       {#if telemetry.finishing}<span class="remaining">{i18n.m.queue.finishing}</span>
-      {:else if telemetry.etaSeconds != null}<span class="remaining">{eta(telemetry.etaSeconds)}</span>{/if}
+      {:else if telemetry.etaSeconds != null}<span class="remaining">{remainingLabel(telemetry.etaSeconds)}</span>{/if}
     {/if}
   </div>
   {#if description && !(compact && job.status === 'Leased' && job.remoteStage === 'Encoding')}<p>{description}</p>{/if}

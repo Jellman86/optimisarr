@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { savingsBars } from './savings-chart.ts'
+import { savingsBars, savingsTrend } from './savings-chart.ts'
 
 const day = (date: string, bytesSaved: number, files = bytesSaved > 0 ? 1 : 0) => ({ date, bytesSaved, files })
 
@@ -51,4 +51,33 @@ test('the daily average counts the quiet days, because it is an average per day'
 test('week marks count back from today so the last one is always today', () => {
   const days = Array.from({ length: 30 }, (_, index) => day(`2026-09-${String(index + 1).padStart(2, '0')}`, 0))
   assert.deepEqual(savingsBars(days).weekMarks, [1, 8, 15, 22, 29])
+})
+
+test('the trend totals the last seven days and the whole period, and draws the two apart', () => {
+  const trend = savingsTrend(Array.from({ length: 30 }, (_, index) => day(`d${index}`, index >= 23 ? 20 : 10)))
+  assert.ok(trend)
+  assert.equal(trend.recentBytes, 140)
+  assert.equal(trend.totalBytes, 370)
+  // The two lines meet where the last seven days begin, so the trend has no gap in it.
+  const meeting = trend.earlier.split('L').at(-1)
+  assert.ok(trend.recent.startsWith(`M${meeting}`), `${trend.recent} should start at ${meeting}`)
+  assert.equal(trend.recent.split('L').length, 7)
+})
+
+test('the trend marks the busiest day, the later one when two tie, inside its own box', () => {
+  const trend = savingsTrend([day('a', 5), day('b', 50), day('c', 50), day('d', 0), day('e', 1)])
+  assert.ok(trend)
+  assert.equal(trend.peak.date, 'c')
+  assert.deepEqual([trend.peak.x, trend.peak.y], [50, 0])
+  assert.equal(trend.latest.x, 100)
+})
+
+test('a short history is all recent, and one with nothing saved has no trend to draw', () => {
+  const trend = savingsTrend([day('a', 1), day('b', 2)])
+  assert.ok(trend)
+  assert.equal(trend.earlier, '')
+  assert.equal(trend.recentBytes, trend.totalBytes)
+  assert.equal(savingsTrend([]), null)
+  assert.equal(savingsTrend([day('a', 0), day('b', 0)]), null)
+  assert.equal(savingsTrend([day('a', 7)])?.latest.x, 100)
 })

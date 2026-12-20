@@ -1,8 +1,9 @@
 <script lang="ts">
   import SizeMeter from './SizeMeter.svelte'
   import type { DailySaving, Stats } from '../api'
-  import { formatSize } from '../format'
+  import { formatShortDay, formatSize, sizeBarShares } from '../format'
   import { i18n, t } from '../i18n/i18n.svelte'
+  import { savingsTrend } from '../savings-chart'
   import { router } from '../stores/ui.svelte'
   import Icon from './Icon.svelte'
   import InfoTip from './InfoTip.svelte'
@@ -39,27 +40,15 @@
   )
   let hasReclaimable = $derived(stats != null && stats.inQuarantine > 0 && stats.quarantineReclaimableBytes > 0)
   let hasQueued = $derived(!hasReclaimable && (stats?.queued ?? 0) > 0)
-  let hasSecondMetric = $derived(hasReclaimable || hasQueued)
+  let pairedReadouts = $derived(avgPerFile !== null && (hasReclaimable || hasQueued))
 
-  let velocity = $derived.by(() => {
-    if (!days || days.length === 0) return null
-    const total30 = days.reduce((sum, d) => sum + Math.max(0, d.bytesSaved), 0)
-    if (total30 <= 0) return null
-    const last7 = days.slice(-7).reduce((sum, d) => sum + Math.max(0, d.bytesSaved), 0)
-    const peak = Math.max(...days.map((d) => Math.max(0, d.bytesSaved)), 1)
-    const w = 112
-    const h = 32
-    const padY = 3
-    const usableH = h - padY * 2
-    const points = days.map((d, i) => {
-      const x = days.length === 1 ? w : (i / (days.length - 1)) * w
-      const y = h - padY - (Math.max(0, d.bytesSaved) / peak) * usableH
-      return { x: Number(x.toFixed(1)), y: Number(y.toFixed(1)) }
-    })
-    const line = points.map((p, i) => `${i === 0 ? 'M' : 'L'}${p.x},${p.y}`).join(' ')
-    const area = `${line} L${w},${h} L0,${h} Z`
-    return { last7, total30, line, area, w, h }
-  })
+  let trend = $derived(days ? savingsTrend(days) : null)
+
+  // The unit is set smaller beside its figure, so the number itself is what carries.
+  let total = $derived(stats ? formatSize(stats.bytesSaved).split(' ') : null)
+
+  // Both bars share one scale: the larger of what the originals took and what the copies take.
+  let originalsShare = $derived(stats ? sizeBarShares(stats.originalBytes, stats.optimisedBytes)?.source ?? 0 : 0)
 
   type LibraryRow = {
     key: string
@@ -98,6 +87,8 @@
 </script>
 
 {#snippet resetControls()}
+  <!-- Taller than the bar's text, so it is drawn into the bar's padding to keep headers level. -->
+  <div class="-my-1.5 flex items-center gap-1">
   {#if confirmingReset}
     <button class="btn btn-sm btn-danger" onclick={onreset} disabled={resetting}>{resetting ? i18n.m.dashboard.resetting : i18n.m.dashboard.reset}</button>
     <button class="btn btn-sm" onclick={() => (confirmingReset = false)} disabled={resetting}>{i18n.m.common.cancel}</button>
@@ -109,129 +100,134 @@
       onclick={() => (confirmingReset = true)}
     ><Icon name="trash" class="h-3.5 w-3.5" /></button>
   {/if}
+  </div>
 {/snippet}
 
-<section class="card savings-hero flex h-full flex-col overflow-hidden" aria-labelledby="savings-heading">
+<!-- A figure that is also the way to where it can be acted on. -->
+{#snippet shortcut(label: string, note: string | null, value: string, href: string, accent: boolean)}
+  <button type="button" class="touch-target group min-w-0 rounded-xl px-3.5 py-2.5 text-left transition-colors hover:bg-raised focus-ring" onclick={() => router.go(href)}>
+    <span class="flex items-center justify-between gap-1 text-xs text-ink-3">
+      <span class="truncate">{label}{#if note}<span class="hidden @md:inline">{' · '}{note}</span>{/if}</span>
+      <span class="text-ink-4 transition-colors group-hover:text-accent" aria-hidden="true">→</span>
+    </span>
+    <span class="mt-0.5 block truncate text-title font-semibold tabular-nums {accent ? 'text-accent' : 'text-ink'}">{value}</span>
+  </button>
+{/snippet}
+
+{#snippet readout(label: string, value: string)}
+  <div class="min-w-0 px-3.5 py-2.5">
+    <div class="truncate text-xs text-ink-3">{label}</div>
+    <div class="mt-0.5 truncate text-title font-semibold tabular-nums text-ink">{value}</div>
+  </div>
+{/snippet}
+
+<section class="@container card savings-hero flex flex-col overflow-hidden" aria-labelledby="savings-heading">
   <PanelHeader as="h2" id="savings-heading" title={i18n.m.dashboard.total_saved} trailing={optimised ? resetControls : undefined} />
 
   <div class="flex flex-1 flex-col gap-4 p-4">
-    <div>
-      <div class="text-display font-bold tracking-[-0.03em] tabular-nums" class:text-accent={stats && stats.bytesSaved > 0}>
-        {stats ? formatSize(stats.bytesSaved) : '—'}
+    <div class="flex flex-wrap items-end justify-between gap-x-4 gap-y-2">
+      <div class="text-hero font-bold whitespace-nowrap proportional-nums" class:text-accent={stats && stats.bytesSaved > 0}>
+        {#if total}{total[0]}{' '}<span class="savings-unit">{total[1]}</span>{:else}—{/if}
       </div>
-      <p class="mt-1.5 text-sm text-ink-2">
-        {optimised && stats
-          ? t(stats.filesOptimised === 1 ? i18n.m.dashboard.saved_detail_one : i18n.m.dashboard.saved_detail_other, { count: stats.filesOptimised.toLocaleString(), percent: Math.round(stats.averageSavingPercent) })
-          : i18n.m.dashboard.empty_short}
-      </p>
+      {#if optimised && stats}
+        {@const one = stats.filesOptimised === 1}
+        <p class="text-sm tabular-nums text-ink-2 @sm:text-right">
+          <span class="block font-semibold text-ink">{t(one ? i18n.m.dashboard.savings_files_one : i18n.m.dashboard.savings_files_other, { count: stats.filesOptimised.toLocaleString() })}</span>
+          {t(one ? i18n.m.dashboard.savings_smaller_one : i18n.m.dashboard.savings_smaller_other, { percent: Math.round(stats.averageSavingPercent) })}
+        </p>
+      {:else}
+        <p class="text-sm text-ink-2">{i18n.m.dashboard.empty_short}</p>
+      {/if}
     </div>
 
-    {#if optimised && velocity}
-      <div class="flex items-center justify-between gap-3 rounded-xl bg-sunken px-3.5 py-2.5" data-savings-velocity>
-        <div class="flex min-w-0 flex-wrap items-center gap-x-5 gap-y-1.5">
-          <div class="min-w-0">
-            <div class="label">{i18n.m.dashboard.savings_last_7d}</div>
-            <div class="mt-0.5 text-sm font-semibold tabular-nums text-ink">{formatSize(velocity.last7)}</div>
-          </div>
-          <div class="min-w-0">
-            <div class="label">{i18n.m.dashboard.savings_last_30d}</div>
-            <div class="mt-0.5 text-sm font-semibold tabular-nums text-ink-2">{formatSize(velocity.total30)}</div>
-          </div>
+    {#if optimised && stats}
+      <!-- What the originals took over what the copies take now, so the space freed is the part
+           of the second bar that the first one needed. -->
+      <dl class="savings-compare" data-savings-compare>
+        <div>
+          <dt>{i18n.m.dashboard.savings_originals}</dt>
+          <dd><span class="size-meter size-meter-gauge flex" aria-hidden="true"><span class="bg-ink-4" style:width={originalsShare + '%'}></span></span></dd>
+          <dd>{formatSize(stats.originalBytes)}</dd>
         </div>
-        <svg
-          class="h-8 w-24 flex-none overflow-visible"
-          viewBox={`0 0 ${velocity.w} ${velocity.h}`}
-          preserveAspectRatio="none"
-          aria-hidden="true"
-        >
-          <path class="savings-spark-area" d={velocity.area} />
-          <path class="savings-spark-line" d={velocity.line} />
-        </svg>
-      </div>
+        <div>
+          <dt>{i18n.m.dashboard.savings_now}</dt>
+          <dd><SizeMeter source={stats.originalBytes} output={stats.optimisedBytes} freed={t(i18n.m.dashboard.savings_freed, { size: formatSize(stats.bytesSaved) })} /></dd>
+          <dd>{formatSize(stats.optimisedBytes)}</dd>
+        </div>
+      </dl>
     {/if}
 
-    {#if optimised && stats && (avgPerFile !== null || hasSecondMetric)}
-      <div class="grid gap-2.5 {avgPerFile !== null && hasSecondMetric ? 'grid-cols-2' : 'grid-cols-1'}">
-        {#if avgPerFile !== null}
-          <div class="min-w-0 rounded-xl bg-sunken px-3.5 py-2.5">
-            <div class="label truncate">{i18n.m.dashboard.savings_avg_per_file}</div>
-            <div class="mt-0.5 truncate text-sm font-semibold tabular-nums text-ink">{formatSize(avgPerFile)}</div>
+    {#if optimised && stats && (trend || avgPerFile !== null || hasReclaimable || hasQueued)}
+      <div class="space-y-2">
+        {#if trend}
+          <div class="rounded-xl bg-sunken pb-3" data-savings-velocity>
+            <div class="grid grid-cols-2 divide-x divide-line-soft">
+              {@render readout(i18n.m.dashboard.savings_last_7d, formatSize(trend.recentBytes))}
+              {@render readout(i18n.m.dashboard.savings_last_30d, formatSize(trend.totalBytes))}
+            </div>
+            <div class="savings-trend" aria-hidden="true">
+              <svg viewBox="0 0 100 100" preserveAspectRatio="none">
+                <path class="savings-spark-area" d={trend.recentArea} />
+                <path class="savings-spark-line savings-spark-earlier" d={trend.earlier} />
+                <path class="savings-spark-line" d={trend.recent} />
+                {#if trend.recentStart > 0}<path class="savings-spark-rule" d={`M${trend.recentStart},0V100`} />{/if}
+              </svg>
+              <span class="savings-spark-point" style:left={trend.peak.x + '%'} style:top={trend.peak.y + '%'}></span>
+              <span class="savings-spark-point" style:left={trend.latest.x + '%'} style:top={trend.latest.y + '%'}></span>
+              <!-- Towards the wider side of the peak, so the words never leave the card. -->
+              <span class="savings-spark-label" style={trend.peak.x > 50 ? `right: ${100 - trend.peak.x}%` : `left: ${trend.peak.x}%`}>
+                {t(i18n.m.dashboard.saved_per_day_peak, { date: formatShortDay(trend.peak.date, i18n.locale), size: formatSize(trend.peak.bytes) })}
+              </span>
+            </div>
           </div>
         {/if}
-        {#if hasReclaimable}
-          <button
-            type="button"
-            class="touch-target group min-w-0 rounded-xl bg-sunken px-3.5 py-2.5 text-left transition-colors hover:bg-raised focus-ring"
-            onclick={() => router.go('/quarantine')}
-          >
-            <div class="label flex items-center justify-between gap-1">
-              <span class="truncate">{i18n.m.dashboard.savings_reclaimable}</span>
-              <span class="text-ink-4 transition-colors group-hover:text-accent" aria-hidden="true">→</span>
-            </div>
-            <div class="mt-0.5 truncate text-sm font-semibold tabular-nums text-accent">{formatSize(stats.quarantineReclaimableBytes)}</div>
-          </button>
-        {:else if hasQueued}
-          <button
-            type="button"
-            class="touch-target group min-w-0 rounded-xl bg-sunken px-3.5 py-2.5 text-left transition-colors hover:bg-raised focus-ring"
-            onclick={() => router.go('/queue')}
-          >
-            <div class="label flex items-center justify-between gap-1">
-              <span class="truncate">{i18n.m.nav.queue}</span>
-              <span class="text-ink-4 transition-colors group-hover:text-accent" aria-hidden="true">→</span>
-            </div>
-            <div class="mt-0.5 truncate text-sm font-semibold tabular-nums text-ink">{t(i18n.m.dashboard.queued, { count: stats.queued.toLocaleString() })}</div>
-          </button>
+
+        {#if avgPerFile !== null || hasReclaimable || hasQueued}
+          <div class="grid divide-x divide-line-soft rounded-xl bg-sunken {pairedReadouts ? 'grid-cols-2' : 'grid-cols-1'}">
+            {#if avgPerFile !== null}{@render readout(i18n.m.dashboard.savings_avg_per_file, formatSize(avgPerFile))}{/if}
+            {#if hasReclaimable}
+              {@render shortcut(i18n.m.dashboard.savings_reclaimable, `${stats.inQuarantine.toLocaleString()} ${i18n.m.dashboard.in_quarantine}`, formatSize(stats.quarantineReclaimableBytes), '/quarantine', true)}
+            {:else if hasQueued}
+              {@render shortcut(i18n.m.nav.queue, null, t(i18n.m.dashboard.queued, { count: stats.queued.toLocaleString() }), '/queue', false)}
+            {/if}
+          </div>
         {/if}
       </div>
     {/if}
 
     {#if optimised && libraryRows.length > 0}
-      <div class="space-y-2" data-savings-libraries>
-        <div class="label">{i18n.m.dashboard.savings_by_library}</div>
-        <ul class="m-0 list-none space-y-2 p-0">
+      <div data-savings-libraries>
+        <h3 class="sr-only">{i18n.m.dashboard.savings_by_library}</h3>
+        <ul class="m-0 list-none p-0">
           {#each libraryRows as row (row.key)}
-            <li class="min-w-0">
-              <div class="mb-1 flex items-baseline justify-between gap-2 text-xs">
-                <span class="min-w-0 truncate font-medium text-ink-2">{row.name}</span>
-                <span class="flex-none tabular-nums text-ink-3">{formatSize(row.bytesSaved)} · {row.sharePercent}%</span>
-              </div>
-              <div class="h-1.5 w-full overflow-hidden rounded-full bg-[var(--lit)]" aria-hidden="true">
-                <div class="savings-lib-fill h-full rounded-full" style:width={`${row.barPercent}%`}></div>
-              </div>
+            <li class="savings-library">
+              <span class="truncate" title={row.name}>{row.name}</span>
+              <span class="progress-track" aria-hidden="true"><span class="savings-lib-fill" style:width={`${row.barPercent}%`}></span></span>
+              <span class="text-right font-semibold text-ink">{formatSize(row.bytesSaved)}</span>
+              <span class="text-right text-ink-3">{row.sharePercent}%</span>
             </li>
           {/each}
         </ul>
-      </div>
-    {/if}
-
-    {#if optimised && stats}
-      <!-- What the originals took against what the copies take now: the saving as a share. -->
-      <div class="mt-auto pt-1">
-        <SizeMeter source={stats.originalBytes} output={stats.optimisedBytes} large />
-        <p class="mt-2 text-xs tabular-nums text-ink-3">
-          {t(i18n.m.dashboard.originals_now, { original: formatSize(stats.originalBytes), optimised: formatSize(stats.optimisedBytes) })}
-        </p>
       </div>
     {/if}
   </div>
 
   <!-- Health earns attention only when it changes: a quiet line that turns amber and says what is
        missing, rather than a card of its own for a status that is true almost always. -->
-  <dl class="hairline-t m-0 grid grid-cols-2 text-xs">
-    <div class="px-4 py-3">
-      <dt class="label mb-0.5">{i18n.m.nav.libraries}</dt>
-      <dd class="m-0 text-ink-2">
+  <dl class="hairline-t m-0 flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5 px-4 py-2.5 text-xs text-ink-3">
+    <div class="flex items-baseline gap-1.5">
+      <dt class="font-semibold text-ink-2">{i18n.m.nav.libraries}</dt>
+      <dd class="m-0">
         {t(i18n.m.dashboard.libraries_detail, {
           enabled: (stats?.enabledLibraries ?? 0).toLocaleString(),
           files: (stats?.discoveredFiles ?? 0).toLocaleString(),
         })}
       </dd>
     </div>
-    <div class="border-l border-line-soft px-4 py-3">
-      <dt class="label mb-0.5">{i18n.m.dashboard.health}</dt>
+    <div class="flex items-center gap-1.5">
+      <dt class="sr-only font-semibold text-ink-2 @md:not-sr-only">{i18n.m.dashboard.health}</dt>
       <dd class="m-0 flex items-center gap-1.5 {healthy ? 'text-ink-2' : 'text-warn'}">
-        {#if healthy}<OkMark class="text-accent" />{:else}<Icon name="warning" class="h-3.5 w-3.5" />{/if}
+        {#if healthy}<OkMark class="h-3.5 w-3.5 text-accent" />{:else}<Icon name="warning" class="h-3.5 w-3.5" />{/if}
         {healthy ? i18n.m.dashboard.health_ok : i18n.m.dashboard.needs_attention}
         <InfoTip label={t(i18n.m.common.about_information, { label: i18n.m.dashboard.health })} text={healthDetail} />
       </dd>

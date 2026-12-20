@@ -1,8 +1,8 @@
 <script lang="ts">
   import type { DailySaving } from '../api'
-  import { formatSize } from '../format'
+  import { formatShortDay, formatSize } from '../format'
   import { i18n, t } from '../i18n/i18n.svelte'
-  import { savingsBars } from '../savings-chart'
+  import { savingsBars, type SavingsBar } from '../savings-chart'
   import PanelHeader from './PanelHeader.svelte'
 
   let { days, unavailable = false }: { days: DailySaving[] | null; unavailable?: boolean } = $props()
@@ -19,9 +19,7 @@
   // Spoken only when a tap or key changes the selection; the pointer and each 15-second refresh stay quiet.
   let announcement = $state('')
 
-  function shortDate(date: string): string {
-    return new Date(`${date}T12:00:00`).toLocaleDateString(i18n.locale, { day: 'numeric', month: 'short' })
-  }
+  const shortDate = (date: string) => formatShortDay(date, i18n.locale)
 
   function dayDetail(bar: DailySaving): string {
     if (bar.bytesSaved <= 0) return t(i18n.m.dashboard.saved_day_nothing, { date: shortDate(bar.date) })
@@ -42,6 +40,12 @@
     const peak = chart?.peakBytes ?? 0
     return peak > 0 ? (chart?.bars.findLast((bar) => bar.bytesSaved === peak) ?? null) : null
   })
+
+  // Over its own bar, and held inside the plot when that bar is near either end.
+  function peakPosition(peak: SavingsBar): string {
+    const across = chart ? ((chart.bars.indexOf(peak) + 0.5) / chart.bars.length) * 100 : 0
+    return `bottom: ${peak.fraction * 100}%; left: clamp(1.5rem, ${across}%, 100% - 1.5rem)`
+  }
 
   // The first key lands on the latest day that saved something, since that is the day most
   // people are looking for; an all-quiet month starts on today.
@@ -103,7 +107,7 @@
   }
 </script>
 
-<section class="card flex h-full flex-col" aria-labelledby="saved-per-day-heading">
+<section class="@container card flex h-full flex-col" aria-labelledby="saved-per-day-heading">
   <PanelHeader as="h2" id="saved-per-day-heading" title={i18n.m.dashboard.saved_per_day} />
 
   {#if unavailable}
@@ -113,9 +117,10 @@
   {:else if chart.totalBytes === 0}
     <p class="px-4 py-5 text-sm text-ink-3">{t(i18n.m.dashboard.saved_per_day_empty, { days: days.length })}</p>
   {:else}
-    <div class="saved-chart flex-1 px-4 pb-3 pt-4">
-      <!-- The scale: a label per gridline, each at its line's height. -->
-      <div class="saved-axis" aria-hidden="true">
+    <div class="saved-chart flex-1 px-4 pb-3 pt-6">
+      <!-- The scale: a label per gridline, each at its line's height. A narrow card gives the
+           room to the bars and labels the busiest one instead. -->
+      <div class="saved-axis hidden @sm:block" aria-hidden="true">
         {#each chart.ticks as tick (tick)}
           <span class="saved-tick" style="bottom: {(tick / chart.scaleBytes) * 100}%">{tick === 0 ? '0' : formatSize(tick)}</span>
         {/each}
@@ -166,11 +171,16 @@
           <!-- The average per day, quiet days included, so one huge day reads as the outlier it is. -->
           <div class="saved-average" style="bottom: {chart.averageFraction * 100}%" aria-hidden="true"></div>
         {/if}
+
+        {#if peakBar}
+          <span class="saved-peak @sm:hidden" style={peakPosition(peakBar)} aria-hidden="true">{formatSize(peakBar.bytesSaved)}</span>
+        {/if}
       </div>
 
       <div class="saved-dates" aria-hidden="true">
         {#each chart.weekMarks as index (index)}
-          <span class="saved-date" style={markPosition(index, chart.bars.length)}>
+          <!-- Every other week gives way on a narrow card, counted back from today. -->
+          <span class={['saved-date', (chart.bars.length - 1 - index) % 14 !== 0 && '@max-[19rem]:hidden']} style={markPosition(index, chart.bars.length)}>
             {index === chart.bars.length - 1 ? i18n.m.dashboard.chart_today : shortDate(chart.bars[index].date)}
           </span>
         {/each}
@@ -193,11 +203,11 @@
     display: grid;
     grid-template-columns: auto minmax(0, 1fr);
     grid-template-rows: minmax(10rem, 1fr) auto;
-    column-gap: 0.75rem;
     row-gap: 0.5rem;
   }
   .saved-axis {
     position: relative;
+    margin-inline-end: 0.75rem;
     min-width: 3.25rem;
   }
   .saved-tick,
@@ -214,6 +224,7 @@
     transform: translateY(50%);
   }
   .saved-plot {
+    grid-column: 2;
     touch-action: pan-y pinch-zoom;
     position: relative;
     min-height: 10rem;

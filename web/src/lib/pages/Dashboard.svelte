@@ -13,6 +13,8 @@
   } from '../api'
   import { dashboardStateFor } from '../dashboard-state'
   import { i18n, t } from '../i18n/i18n.svelte'
+  import { isEncoding } from '../job-presentation'
+  import type { JobProgress } from '../realtime'
   import { activity } from '../stores/activity.svelte'
   import Banner from '../components/Banner.svelte'
   import PageHeader from '../components/PageHeader.svelte'
@@ -29,6 +31,8 @@
   let stats = $state<Stats | null>(null)
   let queue = $state<QueueStatus | null>(null)
   let jobs = $state<Job[]>([])
+  // What the encoder last reported for each job, pushed between reads.
+  let telemetry = $state<Record<number, JobProgress>>({})
   let failures = $state<FailureGroup[]>([])
   let workers = $state<Worker[]>([])
   let workersAvailable = $state(false)
@@ -63,7 +67,7 @@
     }
     retry = refresh
     void refresh()
-    const unsubscribe = activity.subscribe({ onChanged: () => void refresh() })
+    const unsubscribe = activity.subscribe({ onChanged: () => void refresh(), onProgress: applyProgress })
     // Fleet and storage figures can also change outside job events.
     const timer = setInterval(() => { if (!document.hidden) void refresh() }, 15000)
     return () => {
@@ -73,6 +77,13 @@
       clearInterval(timer)
     }
   })
+
+  function applyProgress(progress: JobProgress) {
+    const job = jobs.find((candidate) => candidate.id === progress.jobId)
+    if (!job) return
+    job.progress = progress.progress
+    telemetry[progress.jobId] = progress
+  }
 
   async function load() {
     const request = ++loadRequest
@@ -95,6 +106,9 @@
       stats = statsResult
       queue = queueResult
       jobs = jobsResult
+      // A job that left its encode has no speed or time left to show.
+      const encoding = new Set(jobsResult.filter(isEncoding).map((job) => job.id))
+      for (const id of Object.keys(telemetry).map(Number)) if (!encoding.has(id)) delete telemetry[id]
       error = null
 
       // The history is worth a moment's wait on the first visit, never a blank page.
@@ -185,69 +199,35 @@
   )
 </script>
 
-<PageHeader title={i18n.m.nav.dashboard} subtitle={i18n.m.dashboard.subtitle} />
+{#snippet needsYou()}<NeedsYouPanel {stats} {failures} />{/snippet}
+
+<!-- A waiting decision leads, beside the title. With none, its place is at the end of the rail. -->
+<PageHeader title={i18n.m.nav.dashboard} subtitle={i18n.m.dashboard.subtitle} actionsAlign="end" actions={ready && needsAttention ? needsYou : undefined} />
 
 {#if error}
   <Banner kind="error" class="mb-6">{error}{#if !ready}<button class="btn ml-3" onclick={() => void retry?.()}>{i18n.m.setup.retry}</button>{/if}</Banner>
 {/if}
 
-<!-- One grid that reorganises by the width it is given, not by the window: a phone stacks, a
-     laptop pairs panels, and a large display reads like a control room. "Needs you" moves in the
-     document as well as on screen, so keyboard and screen-reader order follow what is shown first. -->
-{#snippet needsYou()}
-  <div class="area-needs"><NeedsYouPanel {stats} {failures} /></div>
-{/snippet}
-
+<!-- Two columns that each keep their own rhythm: the standing figures in a rail, and the work and
+     its history beside it. They follow the width the page is given, not the window, and a phone
+     stacks them in the same order a keyboard and a screen reader meet them. -->
 {#if !ready}
   {#if !error}<PagePending />{/if}
 {:else}
 <div class="@container">
-  <div class="dashboard-grid grid grid-cols-1 gap-4 *:min-w-0" class:needs-first={needsAttention}>
-    {#if needsAttention}{@render needsYou()}{/if}
-    <div class="area-savings">
+  <div class="dashboard-grid">
+    <div class="dashboard-column">
       <SavingsPanel {stats} days={dailySavings} {healthy} {healthDetail} bind:confirmingReset {resetting} onreset={resetSavings} />
+      <div class="area-fleet flex flex-1"><FleetPanel {workers} {workersAvailable} {jobs} localFreeBytes={queue?.freeDiskBytes ?? null} /></div>
+      {#if !needsAttention}{@render needsYou()}{/if}
     </div>
-    <div class="area-inflight"><InFlightPanel {jobs} {queue} state={queueState} lastResult={results?.[0] ?? null} /></div>
-    <div class="area-fleet"><FleetPanel {workers} {workersAvailable} {jobs} localFreeBytes={queue?.freeDiskBytes ?? null} /></div>
-    {#if !needsAttention}{@render needsYou()}{/if}
-    <div class="area-chart"><SavedPerDayPanel days={dailySavings} unavailable={dailySavingsUnavailable} /></div>
-    <div class="area-recent"><RecentResultsPanel {results} unavailable={resultsUnavailable} /></div>
+    <div class="dashboard-column">
+      <InFlightPanel {jobs} {telemetry} {workers} {queue} state={queueState} lastResult={results?.[0] ?? null} />
+      <div class="dashboard-history">
+        <SavedPerDayPanel days={dailySavings} unavailable={dailySavingsUnavailable} />
+        <RecentResultsPanel {results} unavailable={resultsUnavailable} />
+      </div>
+    </div>
   </div>
 </div>
 {/if}
-
-<style>
-  /* A phone stacks the panels in markup order; each wider layout reads row by row in that order. */
-  @container (min-width: 48rem) {
-    .area-savings { grid-area: s; }
-    .area-inflight { grid-area: i; }
-    .area-needs { grid-area: n; }
-    .area-chart { grid-area: c; }
-    .area-fleet { grid-area: f; }
-    .area-recent { grid-area: r; }
-    .dashboard-grid {
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-      grid-template-areas: 's i' 'f n' 'c c' 'r r';
-    }
-    .dashboard-grid.needs-first { grid-template-areas: 'n n' 's i' 'f f' 'c c' 'r r'; }
-  }
-
-  @container (min-width: 100rem) {
-    .dashboard-grid {
-      gap: 1.25rem;
-      grid-template-columns: repeat(12, minmax(0, 1fr));
-      grid-template-areas:
-        's s s s i i i i i i i i'
-        'f f f f c c c c c c c c'
-        'n n n n c c c c c c c c'
-        'r r r r r r r r r r r r';
-    }
-    .dashboard-grid.needs-first {
-      grid-template-areas:
-        'n n n n n n n n n n n n'
-        's s s s i i i i i i i i'
-        'f f f f c c c c c c c c'
-        'r r r r r r r r r r r r';
-    }
-  }
-</style>

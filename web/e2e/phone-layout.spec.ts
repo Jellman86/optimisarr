@@ -8,7 +8,7 @@ const PHONE = { width: 375, height: 812 }
 const TABLET = { width: 768, height: 1024 }
 const HOME_INDICATOR = 34
 
-type List = { name: string, route: string, list: string, reveal?: (page: Page) => Promise<void> }
+type List = { name: string, route: string, list: string, reveal?: (page: Page) => Promise<void>, glance?: boolean }
 const lists: List[] = [
   { name: 'Queue', route: '/queue', list: '#queue-list' },
   { name: 'Inventory', route: '/inventory', list: '[data-keyboard-list]' },
@@ -17,7 +17,7 @@ const lists: List[] = [
     name: 'Candidates', route: '/libraries/1/configure', list: '[data-keyboard-list]',
     reveal: page => page.getByRole('button', { name: /^Candidates \(/ }).click(),
   },
-  { name: 'Recent results', route: '/', list: 'section.results' },
+  { name: 'Recent results', route: '/', list: 'section[aria-labelledby="recent-results-heading"]', glance: true },
 ]
 
 async function open(page: Page, route: string, viewport: { width: number, height: number }) {
@@ -48,7 +48,7 @@ async function rowCells(table: Locator) {
       .filter(cell => cell.getBoundingClientRect().width > 0)
       .map(cell => {
         const box = cell.getBoundingClientRect()
-        return { primary: cell.classList.contains('data-table-primary'), top: box.top - rowBox.top, bottom: box.bottom - rowBox.top, left: box.left - rowBox.left, right: rowBox.right - box.right }
+        return { primary: cell.classList.contains('data-table-primary'), top: box.top - rowBox.top, bottom: box.bottom - rowBox.top, left: box.left - rowBox.left, end: box.right - rowBox.left, right: rowBox.right - box.right }
       })
     const artwork = row.querySelector('.data-table-primary [data-thumbnail]')
     const title = artwork?.nextElementSibling ?? row.querySelector('.data-table-primary')
@@ -69,7 +69,8 @@ async function emulateHomeIndicator(page: Page) {
 
 for (const entry of lists) {
   const { name } = entry
-  test(`${name} rows read as two lines on a phone: the file first, its state and figures under it`, async ({ page }) => {
+  // Recent results is a glance, not a list to work through: its rows have their own shape, below.
+  if (!entry.glance) test(`${name} rows read as two lines on a phone: the file first, its state and figures under it`, async ({ page }) => {
     const { table, unexpected } = await openList(page, entry, PHONE)
 
     const rows = await rowCells(table)
@@ -106,6 +107,25 @@ for (const entry of lists) {
     expect(await horizontalOverflow(page)).toBeLessThanOrEqual(0)
   })
 }
+
+test('a recent result keeps its outcome beside its name on a phone, inside the card', async ({ page }) => {
+  const { table, unexpected } = await openList(page, lists.find(list => list.glance)!, PHONE)
+  const rows = await rowCells(table)
+  expect(rows.length).toBeGreaterThan(1)
+  for (const { cells } of rows) {
+    expect(cells, 'what it is, and what it saved').toHaveLength(2)
+    const [file, outcome] = cells
+    expect(outcome.left, 'beside the name').toBeGreaterThanOrEqual(file.end - 1)
+    expect(outcome.top, 'one line of cells').toBeLessThan(file.bottom)
+    expect(outcome.right, 'inside the row').toBeGreaterThanOrEqual(0)
+  }
+  expect(await horizontalOverflow(page)).toBeLessThanOrEqual(0)
+  // Still a table underneath: rows, cells and headers keep their roles.
+  await expect(table.getByRole('row').nth(1)).toBeVisible()
+  expect(await table.getByRole('columnheader').count()).toBeGreaterThan(0)
+  expect(await table.getByRole('cell').count()).toBeGreaterThan(0)
+  expect([...unexpected]).toEqual([])
+})
 
 test('a replaced file reads as its name over one line of status and size change on a phone', async ({ page }) => {
   const { table } = await openList(page, lists.find(list => list.name === 'Quarantine')!, PHONE)

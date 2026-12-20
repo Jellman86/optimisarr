@@ -1,20 +1,28 @@
 <script lang="ts">
   import SizeMeter from './SizeMeter.svelte'
-  import type { Job, OptimisationResult, QueueStatus } from '../api'
+  import type { Job, OptimisationResult, QueueStatus, Worker } from '../api'
+  import type { JobProgress } from '../realtime'
   import { formatDateTime, formatSize, mediaTitle } from '../format'
-  import Chip from './Chip.svelte'
+  import FilmBackdrop from './FilmBackdrop.svelte'
+  import Icon from './Icon.svelte'
+  import OsLogo from './OsLogo.svelte'
   import SizeChange from './SizeChange.svelte'
   import Thumbnail from './Thumbnail.svelte'
   import { i18n, t } from '../i18n/i18n.svelte'
   import { router } from '../stores/ui.svelte'
   import type { DashboardState } from '../dashboard-state'
-  import { encoderQualityControl, isJobSuspended, jobLocation, jobPercent, jobStageTone, qualityChipLabel, verificationPhase } from '../job-presentation'
+  import { encoderQualityControl, isEncoding, isJobSuspended, jobLocation, jobPercent, jobStageTone, qualityChipLabel, verificationPhase } from '../job-presentation'
+  import { remainingLabel, speedLabel } from '../lead-labels'
   import { counts } from '../stores/counts.svelte'
   import PlaybackHolds from './PlaybackHolds.svelte'
   import PanelHeader from './PanelHeader.svelte'
 
-  let { jobs, queue = null, state: queueState, lastResult = null }: {
+  let { jobs, telemetry = {}, workers = [], queue = null, state: queueState, lastResult = null }: {
     jobs: Job[]
+    /** What the encoder last reported for each running job, by job id. A job with none says nothing. */
+    telemetry?: Record<number, JobProgress>
+    /** The paired machines, so a job can carry the mark of the one it is on. */
+    workers?: Worker[]
     queue?: QueueStatus | null
     state: DashboardState | null
     /** The most recent finished optimisation, shown while nothing runs so the panel is never blank. */
@@ -51,6 +59,17 @@
       : i18n.m.dashboard.this_server
   }
 
+  // Speed and time left are the server's own measurements. Nothing is estimated here, so a job
+  // the encoder has not reported on shows neither.
+  function pace(job: Job, lead: boolean): string {
+    const live = telemetry[job.id]
+    if (!live || !isEncoding(job) || isJobSuspended(job, queue)) return ''
+    return [
+      lead && live.speed != null ? speedLabel(live.speed) : null,
+      live.finishing ? i18n.m.queue.finishing : live.etaSeconds != null ? remainingLabel(live.etaSeconds) : null,
+    ].filter(Boolean).join(' · ')
+  }
+
   function fileName(path: string | null): string {
     if (!path) return i18n.m.dashboard.unnamed_file
     const parts = path.split('/')
@@ -75,9 +94,8 @@
   let hidden = $derived(Math.max(0, jobs.length - MAX_ROWS))
 </script>
 
-<!-- Columns follow the card's own width, not the window's: half a laptop screen is too narrow
-     for three columns and cut every title to its first letter. -->
-<section class="@container card h-full" aria-labelledby="in-flight-heading">
+<!-- The layout follows the card's own width, not the window's. -->
+<section class="@container card" aria-labelledby="in-flight-heading">
   <PanelHeader as="h2" id="in-flight-heading" title={i18n.m.dashboard.in_flight}>
     {#snippet trailing()}
       <span class="text-xs tabular-nums text-ink-3">
@@ -128,43 +146,64 @@
       </section>
     {/if}
   {:else}
-    <ul class="m-0 list-none divide-y divide-line-soft p-0">
-      {#each shown as job (job.id)}
+    <!-- The first job leads across the card and the rest sit in pairs beneath it. -->
+    <ul class="flight-grid" class:flight-many={shown.length > 4}>
+      {#each shown as job, index (job.id)}
+        {@const lead = index === 0}
         {@const title = mediaTitle(job.relativePath)}
         {@const tone = jobStageTone(job, queue)}
         {@const pct = jobPercent(job)}
-        {@const encoding = job.status === 'Transcoding' || (job.status === 'Leased' && job.remoteStage === 'Encoding')}
         {@const modeLabel = qualityMode(job.videoQualityMode)}
-        <li class="grid gap-x-3 gap-y-2 px-4 py-2.5 @2xl:grid-cols-[1fr_200px_140px] @2xl:items-center">
-          <div class="min-w-0">
-            <div class="flex min-w-0 items-center gap-3">
-              <Thumbnail mediaFileId={job.mediaFileId} size="sm" />
+        {@const quality = job.effectiveVideoQuality != null ? qualityChipLabel(job.videoQualityMode, job.effectiveVideoQuality) : null}
+        {@const place = jobLocation(job)}
+        {@const rate = pace(job, lead)}
+        <li class="flight-card" class:flight-lead={lead} class:flight-wide={!lead && shown.length % 2 === 0 && index === shown.length - 1}>
+          <FilmBackdrop mediaFileId={job.mediaFileId} mediaKind={job.mediaKind} progress={job.progress} />
+          <div class="flight-title">
+            <!-- Music and photographs have no film still to be known by, so they keep their cover. -->
+            {#if job.mediaKind !== 'Video'}<Thumbnail mediaFileId={job.mediaFileId} size={lead ? 'md' : 'sm'} />{/if}
+            <h3 class="min-w-0 flex-1">
               <button
                 type="button"
-                class="touch-target block min-w-0 flex-1 truncate rounded-sm text-left text-sm font-medium text-ink hover:underline focus-ring"
+                class="touch-target block w-full rounded-sm text-left text-ink hover:underline focus-ring"
                 onclick={() => router.go('/queue')}
                 title={job.relativePath ?? undefined}
-              >{title.primary ?? fileName(job.relativePath)}{#if title.episode}{' '}<span class="font-normal text-ink-3">{[title.episode, title.secondary].filter(Boolean).join(' · ')}</span>{/if}</button>
-            </div>
-            <div class="mt-1 flex flex-wrap items-center gap-2 text-xs text-ink-3">
-              {#if job.videoEncoder}<Chip mono>{job.videoEncoder}</Chip>{/if}
-              {#if job.effectiveVideoQuality != null}<Chip class="tabular-nums">{qualityChipLabel(job.videoQualityMode, job.effectiveVideoQuality)}</Chip>{/if}
-              <span class="min-w-0 [overflow-wrap:anywhere]">{locationLabel(job)}</span>
-            </div>
+              ><span class="line-clamp-2 font-semibold {lead ? 'text-display' : 'text-body'}">{title.primary ?? fileName(job.relativePath)}</span>{#if title.episode}{' '}<span class="line-clamp-1 text-ink-2 {lead ? 'text-sm' : 'text-xs'}">{[title.episode, title.secondary].filter(Boolean).join(' · ')}</span>{/if}</button>
+            </h3>
           </div>
 
-          <div>
-            <div class="mb-1 flex items-center justify-between gap-2">
-              <span class="flex min-w-0 items-center gap-1.5 truncate text-micro font-semibold {STAGE_TONE[tone]}" data-stage-tone={tone}>
+          <div class="flex flex-wrap gap-1.5">
+            <span class="flight-pill">
+              {#if place === 'container'}<Icon name="server" class="h-3 w-3 flex-none text-ink-3" />
+              {:else}<OsLogo system={workers.find((worker) => worker.name === job.workerName)?.operatingSystem} class="h-3 w-3 flex-none text-ink-3" />{/if}
+              <span class="min-w-0 font-semibold [overflow-wrap:anywhere]">{locationLabel(job)}</span>
+            </span>
+            {#if job.videoEncoder && (lead || !quality)}
+              <span class="flight-pill"><span class="font-mono">{job.videoEncoder}</span>{#if quality}<span class="tabular-nums">{quality}</span>{/if}</span>
+            {:else if quality}
+              <span class="flight-pill tabular-nums" title={job.videoEncoder ?? undefined}>{quality}</span>
+            {/if}
+            {#if modeLabel}
+              <!-- A value is never left to explain itself: a bare "ICQ" reads as a stray word. -->
+              <dl class="flight-pill m-0">
+                <dt class="text-ink-3">{i18n.m.dashboard.in_flight_quality_mode}</dt>
+                <dd class="m-0">{modeLabel}</dd>
+              </dl>
+            {/if}
+            {#if job.qualityRetryCount > 0}
+              <span class="flight-pill text-warn">{t(i18n.m.dashboard.retry_count, { count: job.qualityRetryCount.toLocaleString() })}</span>
+            {/if}
+          </div>
+
+          <div class="flight-foot">
+            <div class="mb-2 flex flex-wrap items-end gap-x-3 gap-y-1">
+              {#if pct !== null && pct > 0}<span class="font-semibold tabular-nums text-ink {lead ? 'text-display' : 'text-title'}">{pct}%</span>{/if}
+              <span class="flex min-w-0 items-center gap-1.5 pb-0.5 text-micro font-semibold {STAGE_TONE[tone]}" data-stage-tone={tone}>
                 {#if tone === 'live'}<span class="h-1.5 w-1.5 flex-none live-marker animate-pulse rounded-full bg-accent" aria-hidden="true"></span>
                 {:else if tone === 'paused'}<span class="h-1.5 w-1.5 flex-none rounded-full bg-warn" aria-hidden="true"></span>{/if}
-                {stageLabel(job)}
+                <span class="inline-block min-w-0 first-letter:uppercase">{stageLabel(job)}</span>
               </span>
-              {#if (pct !== null && pct > 0) || tone === 'live'}
-                <span class="flex-none text-xs tabular-nums text-ink-3">
-                  {pct !== null && pct > 0 ? `${pct}%` : i18n.m.dashboard.no_percentage}
-                </span>
-              {/if}
+              {#if rate}<span class="ml-auto pb-0.5 text-xs tabular-nums text-ink-2" data-flight-pace>{rate}</span>{/if}
             </div>
             <div
               class="progress-track"
@@ -178,7 +217,7 @@
               {#if pct !== null && pct > 0}
                 <div class="progress-fill"
                   class:progress-fill-paused={tone === 'paused'}
-                  class:progress-fill-encoding={encoding && tone === 'live' && !job.finalizing}
+                  class:progress-fill-encoding={isEncoding(job) && tone === 'live' && !job.finalizing}
                   style:width={`${pct}%`}></div>
               {:else if tone === 'live'}
                 <!-- A running stage with no percentage of its own gets the indeterminate sweep
@@ -188,22 +227,6 @@
               {/if}
             </div>
           </div>
-
-          {#if modeLabel || job.qualityRetryCount > 0}
-            <div class="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5 text-xs tabular-nums text-ink-3 @2xl:block @2xl:text-right">
-              {#if modeLabel}
-                <!-- A value is never left to explain itself: on a phone this column stacks under the
-                     progress bar, where a bare "ICQ" read as a stray word. -->
-                <dl class="m-0 flex items-baseline gap-1.5 @2xl:block">
-                  <dt class="text-micro text-ink-3">{i18n.m.dashboard.in_flight_quality_mode}</dt>
-                  <dd class="m-0 text-ink-2">{modeLabel}</dd>
-                </dl>
-              {/if}
-              {#if job.qualityRetryCount > 0}
-                <div class="text-warn">{t(i18n.m.dashboard.retry_count, { count: job.qualityRetryCount.toLocaleString() })}</div>
-              {/if}
-            </div>
-          {/if}
         </li>
       {/each}
     </ul>

@@ -331,11 +331,12 @@ html[data-scheme="blue"] .scheme-dark {
 }
 
 /* ── Scale: type, radius and control height ─────────────────────────────────
-   Six type roles, every one in rem so the large-display root steps below scale
+   Seven type roles, every one in rem so the large-display root steps below scale
    them together. Each role carries its own line height, so `text-body` is the
    whole decision rather than a size that still needs a leading beside it.
 
-     display  the page's one headline figure or title     28/32
+     hero     the one figure the dashboard leads with     56/56
+     display  a page title, or the headline of a card     28/32
      title    a panel or dialog heading                   17/24
      body     running text and table cells                14/20
      label    a field or group label, a segment           13/18
@@ -345,6 +346,9 @@ html[data-scheme="blue"] .scheme-dark {
    Four radii: a pill (`rounded-full`) for buttons, chips and segments; `field`
    for inputs; `panel` for cards; `dialog` for modals. */
 @theme {
+  --text-hero: 3.5rem;
+  --text-hero--line-height: 1;
+  --text-hero--letter-spacing: -0.04em;
   --text-display: 1.75rem;
   --text-display--line-height: 2rem;
   --text-title: 1.0625rem;
@@ -1426,11 +1430,39 @@ p {
     background: var(--accent);
     box-shadow: 0 0 0 3px var(--accent-soft);
   }
+  /* A level meter: one bar cut into twenty segments, ten when it is small. The reading lights every
+     segment it reaches, so the smallest load still shows; its exact figure is printed beside it. */
+  .load-meter {
+    --segment: 5%;
+    @apply h-2.5 min-w-0 overflow-hidden;
+    background: var(--divide);
+    mask-image: repeating-linear-gradient(90deg, #000 0 calc(var(--segment) - 2px), transparent calc(var(--segment) - 2px) var(--segment));
+  }
+  /* A narrow card has room for half as many segments that can still be told apart. */
+  @container (max-width: 36rem) {
+    .load-meter {
+      --segment: 10%;
+    }
+  }
+  .load-meter-compact {
+    --segment: 10%;
+    @apply h-2 w-16;
+  }
+  .load-meter > span {
+    width: var(--load);
+  }
+  @supports (width: round(up, 1%, 5%)) {
+    .load-meter > span {
+      /* Short by a pixel, so rounding never spills into the segment after it. */
+      width: calc(round(up, var(--load), var(--segment)) - 1px);
+    }
+  }
   .load-gpu {
     background: var(--pulse-orchid);
   }
+  /* Split lengthways, so it cannot be mistaken for the gaps between segments. */
   .enhanced .load-gpu {
-    background: repeating-linear-gradient(90deg, var(--pulse-orchid) 0 5px, var(--panel) 5px 6px);
+    background: repeating-linear-gradient(var(--pulse-orchid) 0 38%, var(--panel) 38% 62%, var(--pulse-orchid) 62% 100%);
   }
   .size-meter-saved {
     background: var(--pulse-spectrum);
@@ -1440,10 +1472,61 @@ p {
     background: repeating-linear-gradient(60deg, transparent 0 4px, var(--panel) 4px 6px) var(--accent);
   }
 
-  /* Savings card: subtle themed wash behind the hero total, sparkline strokes, and per-library
-     proportion bars that follow the active colour scheme and enhanced-contrast mode. */
+  /* The tall form of the size meter, for the one comparison the dashboard leads with. */
+  .size-meter-gauge {
+    @apply h-4.5 gap-0.5 bg-transparent;
+  }
+  .size-meter-gauge > span {
+    @apply min-w-0 rounded-[3px];
+  }
+  .size-meter-gauge .size-meter-saved {
+    container-type: inline-size;
+    box-shadow: none;
+  }
+  .size-meter-freed {
+    @apply hidden px-2 text-micro font-semibold whitespace-nowrap;
+    line-height: 1.125rem;
+    color: var(--ok-on);
+  }
+  @container (min-width: 8.5rem) {
+    .size-meter-freed {
+      display: block;
+    }
+  }
+  /* Stripes are no ground for words, and the same figure heads the card. */
+  .enhanced .size-meter-freed {
+    display: none;
+  }
+
+  /* Savings card: a themed wash behind the total, the two gauges, the trend of the month and
+     each library's share, all following the colour scheme and the enhanced-contrast mode. */
   .savings-hero {
     background-image: radial-gradient(ellipse 90% 55% at 0% 0%, var(--accent-soft), transparent 72%);
+  }
+  .savings-unit {
+    @apply font-semibold text-ink-3;
+    font-size: 0.5em;
+    letter-spacing: -0.02em;
+    margin-inline-start: -0.1em;
+  }
+  .savings-compare {
+    @apply m-0 grid items-center gap-x-2.5 gap-y-1.5 text-xs;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+  }
+  .savings-compare > div {
+    @apply col-span-full grid grid-cols-subgrid items-center;
+  }
+  .savings-compare dt {
+    @apply text-ink-3;
+  }
+  .savings-compare dd:last-child {
+    @apply text-right text-label font-semibold tabular-nums text-ink;
+  }
+  .savings-trend {
+    @apply relative mx-4 mt-3 h-11;
+  }
+  .savings-trend svg {
+    @apply block size-full overflow-visible;
   }
   .savings-spark-line {
     fill: none;
@@ -1453,14 +1536,143 @@ p {
     stroke-linejoin: round;
     vector-effect: non-scaling-stroke;
   }
+  .savings-spark-earlier {
+    opacity: 0.45;
+  }
   .savings-spark-area {
     fill: var(--accent-soft);
   }
+  .savings-spark-rule {
+    stroke: var(--divide);
+    vector-effect: non-scaling-stroke;
+  }
+  .savings-spark-point {
+    @apply absolute size-2 -translate-1/2 rounded-full bg-accent;
+    box-shadow: 0 0 0 2px var(--sunken);
+  }
+  .savings-spark-label {
+    @apply absolute top-0 px-2.5 text-micro font-medium whitespace-nowrap text-ink-3;
+    translate: 0 -50%;
+  }
+  .savings-library {
+    @apply grid items-center gap-x-2.5 py-1 text-xs tabular-nums text-ink-2;
+    grid-template-columns: minmax(0, 8rem) minmax(1.5rem, 1fr) 3.75rem 2.25rem;
+  }
+  /* Measured against the whole track, like the encoding bar, so equal lengths are equal colours. */
   .savings-lib-fill {
-    background: var(--pulse-spectrum);
+    @apply block h-full rounded-full;
+    background: var(--pulse-spectrum) 0 0 / 100cqw 100% no-repeat;
   }
   .enhanced .savings-lib-fill {
     background: var(--accent);
+  }
+
+  /* The dashboard: a rail of standing figures beside the work and its history. */
+  .dashboard-grid,
+  .dashboard-history {
+    @apply grid grid-cols-1 gap-4 *:min-w-0;
+  }
+  .dashboard-column {
+    @apply flex flex-col gap-4;
+  }
+  .dashboard-history {
+    @apply flex-1;
+  }
+  @container (min-width: 40rem) {
+    .dashboard-history {
+      grid-template-columns: minmax(0, 1fr) minmax(19rem, 1fr);
+    }
+  }
+  @container (min-width: 56rem) {
+    .dashboard-grid {
+      grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
+    }
+  }
+  @container (min-width: 100rem) {
+    .dashboard-grid {
+      @apply gap-5;
+      grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
+    }
+    .dashboard-column,
+    .dashboard-history {
+      @apply gap-5;
+    }
+  }
+  .decision {
+    @apply flex min-w-0 flex-auto items-center gap-3 rounded-panel py-1.5 pr-2 pl-3.5 max-sm:basis-full;
+    background: var(--panel);
+    box-shadow: var(--lift-2);
+  }
+  .saved-peak {
+    @apply pointer-events-none absolute -translate-x-1/2 pb-1 text-micro font-semibold whitespace-nowrap text-ink-2;
+  }
+  /* Posters and sizes name each row, so the column names are for a reader who cannot see them.
+     The header row stays in the table, with no height, because it sets the column widths. */
+  .results-table > thead,
+  .results-table > thead tr,
+  .results-table > thead th {
+    @apply py-0;
+    min-height: 0;
+    box-shadow: none;
+  }
+
+  /* A job in flight, over the film it is working on. The picture keeps to the right. The title
+     sits on the film tint, the facts on capsules of their own, and the foot on the card's plain
+     fill, so every word keeps its contrast whatever the picture is. */
+  .flight-grid {
+    --flight-text: 66%;
+    @apply m-0 grid list-none grid-cols-1 gap-2.5 p-2.5;
+  }
+  .flight-card {
+    --flight-pad: 0.875rem;
+    @apply relative isolate flex min-w-0 flex-col gap-2.5 overflow-hidden rounded-[10px];
+    min-height: 11rem;
+    padding: var(--flight-pad);
+    background: var(--sunken);
+  }
+  .flight-lead {
+    --flight-pad: 1.125rem;
+    min-height: 16rem;
+  }
+  .flight-many .flight-card {
+    min-height: 8rem;
+  }
+  .flight-many .flight-lead {
+    min-height: 12.5rem;
+  }
+  .flight-title {
+    @apply flex items-center gap-3;
+    max-width: var(--flight-text);
+  }
+  .flight-pill {
+    @apply inline-flex max-w-full items-center gap-1.5 rounded-full bg-panel px-2.5 py-1 text-micro font-medium text-ink;
+    box-shadow: var(--lift-1);
+  }
+  .flight-foot {
+    margin: auto calc(-1 * var(--flight-pad)) calc(-1 * var(--flight-pad));
+    padding: 2rem var(--flight-pad) var(--flight-pad);
+    background: linear-gradient(0deg, var(--sunken) calc(100% - 2rem), transparent);
+  }
+  .flight-card .film-backdrop {
+    mask-image: linear-gradient(90deg, transparent 24%, #000 88%);
+  }
+  .flight-card .film-backdrop::after {
+    background: linear-gradient(90deg, var(--film-tint) var(--flight-text), color-mix(in srgb, var(--film-tint) 20%, transparent));
+  }
+  .flight-card .film-backdrop img:not(.film-artwork) {
+    left: auto;
+    width: 76%;
+    filter: none;
+    transform: none;
+  }
+  @container (min-width: 28rem) {
+    .flight-grid {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+    .flight-lead,
+    .flight-wide {
+      grid-column: 1 / -1;
+    }
   }
 
   /* Progress bar: a determinate fill for transcoding, an indeterminate sweep for
@@ -1601,6 +1813,12 @@ p {
   }
   .load-meter, .size-meter, .progress-track, .switch-track {
     outline: 1px solid CanvasText;
+  }
+  .load-meter {
+    mask-image: none;
+  }
+  .size-meter-gauge .size-meter-freed {
+    display: none;
   }
   .load-meter > span, .enhanced .load-gpu, .size-meter > .flex-1, .enhanced .size-meter-saved,
   .savings-lib-fill, .enhanced .savings-lib-fill,
