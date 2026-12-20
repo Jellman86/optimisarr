@@ -11,10 +11,13 @@
   } = $props()
 
   let summary = $state<LogPage | null>(null)
+  let loadedKey = ''
 
   $effect(() => {
-    void version
     const id = jobId
+    const key = `${id}#${version}`
+    if (key === loadedKey) return
+    loadedKey = key
     let current = true
     // The details stand on their own when this cannot be read; opening the log says why.
     api.logEntries({ job: id }, { limit: 0 }).then(page => { if (current) summary = page }, () => { if (current) summary = null })

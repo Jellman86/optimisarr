@@ -26,7 +26,7 @@ namespace Optimisarr.Api.Replacement;
 public sealed class ArtworkService(
     IServiceScopeFactory scopeFactory,
     IHttpClientFactory httpClientFactory,
-    TranscodeOptions transcodeOptions) : INotificationArtworkProvider
+    TranscodeOptions transcodeOptions) : INotificationArtworkProvider, IDisposable
 {
     public const string HttpClientName = "ArtworkFetch";
 
@@ -40,7 +40,12 @@ public sealed class ArtworkService(
     // Remember "no extractable thumbnail" only briefly, so a list scroll doesn't respawn ffmpeg for a
     // cover-less file every time, while a fixed/re-probed file recovers without a long wait.
     private static readonly TimeSpan NegativeTtl = TimeSpan.FromMinutes(30);
+    private static readonly TimeSpan PlaybackArtworkTtl = TimeSpan.FromMinutes(10);
     private const int ThumbnailHeight = 240;
+    private const int PosterThumbnailHeight = 360;
+    private const int BackdropThumbnailHeight = 720;
+    private const int DownscaleThresholdBytes = 64 * 1024;
+    private const long ThumbnailCacheMaxBytes = 16L * 1024 * 1024;
     private const int ArtworkMaxBytes = 10 * 1024 * 1024;
     private const int MetadataMaxBytes = 16 * 1024 * 1024;
     private const int FfmpegErrorMaxBytes = 64 * 1024;
@@ -49,7 +54,14 @@ public sealed class ArtworkService(
     private readonly ConcurrentDictionary<int, (Resolved Value, DateTime At)> _backdropCache = new();
     private readonly ConcurrentDictionary<int, (Resolved Value, DateTime At)> _posterCache = new();
     private readonly ConcurrentDictionary<int, (string Json, DateTime At)> _arrListCache = new();
+    private readonly ConcurrentDictionary<int, SemaphoreSlim> _arrListLocks = new();
     private readonly ConcurrentDictionary<(int MediaFileId, int? FrameStep), DateTime> _noThumbnail = new();
+    // Small downscaled posters and list thumbnails kept in RAM so repeat views and shared show
+    // posters never re-fetch megabyte upstream artwork or re-spawn ffmpeg.
+    private readonly MemoryCache _thumbnails = new(new MemoryCacheOptions { SizeLimit = ThumbnailCacheMaxBytes });
+    // Fixed striped gates coalesce concurrent misses on the same artwork URL without unbounded lock growth.
+    private readonly SemaphoreSlim[] _fetchStripes = Enumerable.Range(0, 16).Select(_ => new SemaphoreSlim(1, 1)).ToArray();
+    private readonly SemaphoreSlim _downscaler = new(2, 2);
     // A film has at most ten stills of about 40 KB each, so this holds those of the last few films.
     private const int CachedFrames = 100;
     private readonly MemoryCache _frames = new(new MemoryCacheOptions { SizeLimit = CachedFrames });
@@ -61,7 +73,12 @@ public sealed class ArtworkService(
     {
         var resolved = await CachedAsync(_backdropCache, jobId,
             () => ResolveBackdropAsync(jobId, cancellationToken));
-        return await FetchAsync(resolved, cancellationToken);
+        if (resolved.Url is null)
+        {
+            return null;
+        }
+
+        return await FetchThumbnailCachedAsync(resolved, $"backdrop:{resolved.Url}", CacheTtl, BackdropThumbnailHeight, cancellationToken);
     }
 
     /// <summary>
@@ -78,8 +95,8 @@ public sealed class ArtworkService(
 
         return media.Kind switch
         {
-            MediaKind.Audio => await ExtractAsync((mediaFileId, null), media.Path, MediaThumbnail.CoverArtArguments(media.Path), cancellationToken),
-            MediaKind.Image => await ExtractAsync((mediaFileId, null), media.Path, MediaThumbnail.ImageThumbnailArguments(media.Path, ThumbnailHeight), cancellationToken),
+            MediaKind.Audio => await GetExtractedThumbnailCachedAsync(mediaFileId, media, MediaThumbnail.CoverArtArguments(media.Path), downscaleOversized: true, cancellationToken),
+            MediaKind.Image => await GetExtractedThumbnailCachedAsync(mediaFileId, media, MediaThumbnail.ImageThumbnailArguments(media.Path, ThumbnailHeight), downscaleOversized: false, cancellationToken),
             _ => await GetVideoPosterAsync(mediaFileId, cancellationToken),
         };
     }
@@ -132,7 +149,7 @@ public sealed class ArtworkService(
             plex ? "X-Plex-Token" : "X-Emby-Token", watcher.ApiToken);
         try
         {
-            return await FetchAsync(resolved, cancellationToken);
+            return await FetchThumbnailCachedAsync(resolved, $"playback:{key}", PlaybackArtworkTtl, PosterThumbnailHeight, cancellationToken);
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
@@ -144,7 +161,221 @@ public sealed class ArtworkService(
     {
         var resolved = await CachedAsync(_posterCache, mediaFileId,
             () => ResolvePosterAsync(mediaFileId, cancellationToken));
-        return await FetchAsync(resolved, cancellationToken);
+        if (resolved.Url is null)
+        {
+            return null;
+        }
+
+        // Episodes of the same show share one poster URL, so keying the byte cache by URL
+        // fetches and downscales the poster once for every episode in the list.
+        return await FetchThumbnailCachedAsync(resolved, $"poster:{resolved.Url}", CacheTtl, PosterThumbnailHeight, cancellationToken);
+    }
+
+    private async Task<(byte[] Bytes, string ContentType)?> GetExtractedThumbnailCachedAsync(
+        int mediaFileId, SourceMedia media, IReadOnlyList<string> arguments, bool downscaleOversized, CancellationToken cancellationToken)
+    {
+        var cacheKey = $"media:{mediaFileId}:{media.SizeBytes}:{media.ModifiedAt.UtcTicks}";
+        if (_thumbnails.TryGetValue(cacheKey, out (byte[] Bytes, string ContentType) cached))
+        {
+            return cached;
+        }
+
+        var gate = StripeFor(cacheKey);
+        await gate.WaitAsync(cancellationToken);
+        try
+        {
+            if (_thumbnails.TryGetValue(cacheKey, out cached))
+            {
+                return cached;
+            }
+
+            var extracted = await ExtractAsync((mediaFileId, null), media.Path, arguments, cancellationToken);
+            if (extracted is not { } image)
+            {
+                return null;
+            }
+
+            var ready = downscaleOversized
+                ? await DownscaleIfLargeAsync(image, PosterThumbnailHeight, cancellationToken)
+                : image;
+            StoreThumbnail(cacheKey, ready, CacheTtl);
+            return ready;
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
+    private async Task<(byte[] Bytes, string ContentType)?> FetchThumbnailCachedAsync(
+        Resolved resolved, string cacheKey, TimeSpan ttl, int maxHeight, CancellationToken cancellationToken)
+    {
+        if (resolved.Url is null)
+        {
+            return null;
+        }
+
+        if (_thumbnails.TryGetValue(cacheKey, out (byte[] Bytes, string ContentType) cached))
+        {
+            return cached;
+        }
+
+        var gate = StripeFor(cacheKey);
+        await gate.WaitAsync(cancellationToken);
+        try
+        {
+            if (_thumbnails.TryGetValue(cacheKey, out cached))
+            {
+                return cached;
+            }
+
+            var fetched = await FetchAsync(resolved, cancellationToken);
+            if (fetched is not { } image)
+            {
+                return null;
+            }
+
+            var ready = await DownscaleIfLargeAsync(image, maxHeight, cancellationToken);
+            StoreThumbnail(cacheKey, ready, ttl);
+            return ready;
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
+    private SemaphoreSlim StripeFor(string key) =>
+        _fetchStripes[(StringComparer.Ordinal.GetHashCode(key) & int.MaxValue) % _fetchStripes.Length];
+
+    private void StoreThumbnail(string key, (byte[] Bytes, string ContentType) image, TimeSpan ttl)
+    {
+        if (image.Bytes.Length > ThumbnailCacheMaxBytes / 2)
+        {
+            return;
+        }
+
+        _thumbnails.Set(key, image, new MemoryCacheEntryOptions
+        {
+            Size = image.Bytes.Length,
+            AbsoluteExpirationRelativeToNow = ttl,
+        });
+    }
+
+    private async Task<(byte[] Bytes, string ContentType)> DownscaleIfLargeAsync(
+        (byte[] Bytes, string ContentType) image, int maxHeight, CancellationToken cancellationToken)
+    {
+        if (image.Bytes.Length <= DownscaleThresholdBytes)
+        {
+            return image;
+        }
+
+        await _downscaler.WaitAsync(cancellationToken);
+        try
+        {
+            var resized = await DownscaleAsync(image.Bytes, maxHeight, cancellationToken);
+            return resized is { Bytes.Length: > 0 } && resized.Value.Bytes.Length < image.Bytes.Length
+                ? resized.Value
+                : image;
+        }
+        finally
+        {
+            _downscaler.Release();
+        }
+    }
+
+    private async Task<(byte[] Bytes, string ContentType)?> DownscaleAsync(
+        byte[] inputBytes, int maxHeight, CancellationToken cancellationToken)
+    {
+        try
+        {
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            timeout.CancelAfter(TimeSpan.FromSeconds(5));
+
+            var info = new ProcessStartInfo
+            {
+                FileName = _ffmpeg,
+                RedirectStandardInput = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+            };
+            foreach (var argument in MediaThumbnail.DownscaleArguments(maxHeight))
+            {
+                info.ArgumentList.Add(argument);
+            }
+
+            using var process = new Process { StartInfo = info };
+            process.Start();
+
+            try
+            {
+                var writeTask = WriteInputAsync(process.StandardInput.BaseStream, inputBytes, timeout.Token);
+                var bytesTask = BoundedStreamReader.ReadAsync(
+                    process.StandardOutput.BaseStream, ArtworkMaxBytes, timeout.Token);
+                var errorTask = BoundedStreamReader.ReadAsync(
+                    process.StandardError.BaseStream, FfmpegErrorMaxBytes, timeout.Token);
+                var exitTask = process.WaitForExitAsync(timeout.Token);
+                var pending = new List<Task> { bytesTask, errorTask, exitTask };
+                var exceededLimit = false;
+
+                while (pending.Count > 0)
+                {
+                    var completed = await Task.WhenAny(pending);
+                    pending.Remove(completed);
+                    if ((completed == bytesTask && await bytesTask is null)
+                        || (completed == errorTask && await errorTask is null))
+                    {
+                        exceededLimit = true;
+                        process.Kill(entireProcessTree: true);
+                        break;
+                    }
+
+                    if (completed == exitTask)
+                    {
+                        break;
+                    }
+                }
+
+                await process.WaitForExitAsync(timeout.Token);
+                await writeTask;
+                var bytes = await bytesTask;
+                var errorBytes = await errorTask;
+                var contentType = bytes is null ? null : MediaThumbnail.DetectImageContentType(bytes);
+                if (exceededLimit || errorBytes is null || process.ExitCode != 0 || bytes is null || contentType is null)
+                {
+                    return null;
+                }
+
+                return (bytes, contentType);
+            }
+            finally
+            {
+                await EnsureProcessStoppedAsync(process);
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+        {
+            return null;
+        }
+    }
+
+    private static async Task WriteInputAsync(Stream stdin, byte[] bytes, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await stdin.WriteAsync(bytes, cancellationToken);
+            await stdin.FlushAsync(cancellationToken);
+        }
+        catch (IOException)
+        {
+            // ffmpeg may exit early on unsupported input; the exit code check handles the failure.
+        }
+        finally
+        {
+            try { stdin.Close(); } catch (IOException) { }
+        }
     }
 
     private sealed record SourceMedia(MediaKind Kind, string Path, double? DurationSeconds, long SizeBytes, DateTimeOffset ModifiedAt);
@@ -489,32 +720,48 @@ public sealed class ArtworkService(
             return cached.Json;
         }
 
-        var path = arr.Type == ArrConnectionType.Radarr ? "/api/v3/movie" : "/api/v3/series";
+        // Coalesce concurrent cold-cache misses so rendering a full page of posters makes one
+        // Radarr/Sonarr library request instead of one per visible row.
+        var gate = _arrListLocks.GetOrAdd(arr.Id, _ => new SemaphoreSlim(1, 1));
+        await gate.WaitAsync(cancellationToken);
         try
         {
-            var client = httpClientFactory.CreateClient(HttpClientName);
-            using var request = new HttpRequestMessage(HttpMethod.Get, $"{arr.BaseUrl.TrimEnd('/')}{path}");
-            request.Headers.TryAddWithoutValidation("Accept", "application/json");
-            request.Headers.TryAddWithoutValidation("X-Api-Key", arr.ApiKey);
-            using var response = await client.SendAsync(
-                request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
-            if (!response.IsSuccessStatusCode)
+            if (_arrListCache.TryGetValue(arr.Id, out cached) && DateTime.UtcNow - cached.At < ArrListTtl)
+            {
+                return cached.Json;
+            }
+
+            var path = arr.Type == ArrConnectionType.Radarr ? "/api/v3/movie" : "/api/v3/series";
+            try
+            {
+                var client = httpClientFactory.CreateClient(HttpClientName);
+                using var request = new HttpRequestMessage(HttpMethod.Get, $"{arr.BaseUrl.TrimEnd('/')}{path}");
+                request.Headers.TryAddWithoutValidation("Accept", "application/json");
+                request.Headers.TryAddWithoutValidation("X-Api-Key", arr.ApiKey);
+                using var response = await client.SendAsync(
+                    request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+                if (!response.IsSuccessStatusCode)
+                {
+                    return null;
+                }
+
+                var json = await ReadBoundedTextAsync(response.Content, MetadataMaxBytes, cancellationToken);
+                if (json is null)
+                {
+                    return null;
+                }
+
+                _arrListCache[arr.Id] = (json, DateTime.UtcNow);
+                return json;
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
             {
                 return null;
             }
-
-            var json = await ReadBoundedTextAsync(response.Content, MetadataMaxBytes, cancellationToken);
-            if (json is null)
-            {
-                return null;
-            }
-
-            _arrListCache[arr.Id] = (json, DateTime.UtcNow);
-            return json;
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        finally
         {
-            return null;
+            gate.Release();
         }
     }
 
@@ -591,6 +838,22 @@ public sealed class ArtworkService(
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             return None;
+        }
+    }
+
+    public void Dispose()
+    {
+        _thumbnails.Dispose();
+        _frames.Dispose();
+        _frameReader.Dispose();
+        _downscaler.Dispose();
+        foreach (var stripe in _fetchStripes)
+        {
+            stripe.Dispose();
+        }
+        foreach (var gate in _arrListLocks.Values)
+        {
+            gate.Dispose();
         }
     }
 }

@@ -532,7 +532,7 @@ internal static class MediaAndQueueEndpoints
 
             var etag = $"\"{Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(frame.Value.Bytes).AsSpan(0, 8))}\"";
             context.Response.Headers.ETag = etag;
-            context.Response.Headers.CacheControl = "private, no-cache";
+            context.Response.Headers.CacheControl = "private, max-age=300";
             if (string.Equals(context.Request.Headers.IfNoneMatch.ToString(), etag, StringComparison.Ordinal))
             {
                 return Results.StatusCode(StatusCodes.Status304NotModified);
@@ -545,9 +545,17 @@ internal static class MediaAndQueueEndpoints
             string key, ArtworkService artwork, ActivityMonitor activityMonitor,
             HttpContext context, CancellationToken cancellationToken) =>
         {
-            context.Response.Headers.CacheControl = "private, no-store";
             var result = await artwork.GetPlaybackAsync(key, activityMonitor, cancellationToken);
-            return result is null ? Results.NotFound() : Results.File(result.Value.Bytes, result.Value.ContentType);
+            if (result is null)
+            {
+                context.Response.Headers.CacheControl = "private, no-store";
+                return Results.NotFound();
+            }
+
+            // The key is a SHA-256 of watcher + artwork path, so a short private cache avoids
+            // re-fetching the same still on every status poll without ever serving stale art.
+            context.Response.Headers.CacheControl = "private, max-age=60";
+            return Results.File(result.Value.Bytes, result.Value.ContentType);
         })
         .WithName("PlaybackArtwork");
 
