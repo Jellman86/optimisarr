@@ -1,4 +1,8 @@
-import { nextThemeMode, parseThemeMode, resolveDark, themeIcon, THEME_STORAGE_KEY, type ThemeMode } from '../theme'
+import {
+  COLOUR_SCHEME_STORAGE_KEY, parseColourScheme, type ColourScheme,
+  nextThemeMode, parseThemeMode, resolveDark, themeIcon, THEME_STORAGE_KEY, type ThemeMode,
+} from '../theme'
+
 
 // Small UI state holders: dark theme, sidebar collapse, and hash-based routing.
 
@@ -21,6 +25,7 @@ function createTheme() {
     enhanced = event.matches
     apply()
   })
+  let scheme = $state(parseColourScheme(storedPreference(COLOUR_SCHEME_STORAGE_KEY)))
   const initialMode = parseThemeMode(storedPreference(THEME_STORAGE_KEY))
   let mode = $state<ThemeMode>(initialMode)
   let dark = $state(resolveDark(initialMode, media?.matches ?? false))
@@ -30,6 +35,7 @@ function createTheme() {
   // repeated here, so the ground has exactly one definition.
   function apply() {
     const root = document.documentElement
+    root.dataset.scheme = scheme
     root.classList.toggle('dark', dark)
     root.classList.toggle('enhanced', enhanced)
     const ground = getComputedStyle(root).getPropertyValue('--ground').trim()
@@ -59,6 +65,12 @@ function createTheme() {
   apply()
 
   return {
+    get scheme() { return scheme },
+    set scheme(value: ColourScheme) {
+      scheme = value
+      try { localStorage.setItem(COLOUR_SCHEME_STORAGE_KEY, value) } catch { /* Keep the session choice. */ }
+      apply()
+    },
     get enhanced() { return enhanced },
     set enhanced(value: boolean) {
       enhanced = value

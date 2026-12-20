@@ -2,6 +2,14 @@
 // decides *which* scheme is in force, so the decision can be reasoned about and tested
 // without a browser.
 
+export const colourSchemes = ['pulse', 'green', 'blue'] as const
+export type ColourScheme = typeof colourSchemes[number]
+export const COLOUR_SCHEME_STORAGE_KEY = 'optimisarr.colourScheme'
+
+export function parseColourScheme(stored: string | null | undefined): ColourScheme {
+  return colourSchemes.find(scheme => scheme === stored) ?? 'pulse'
+}
+
 export type ThemeMode = 'system' | 'light' | 'dark'
 
 export const THEME_STORAGE_KEY = 'optimisarr.theme'

@@ -1212,7 +1212,12 @@ export const zh: Messages = {
     workload_evidence_tip: '可同时验证的侧车证据数，范围 1 到 4。',
 
     appearance_title: "外观",
-    appearance_desc: "在此浏览器中使用条纹编码进度条、更清晰的轮廓和不同的阶段标记。",
+    appearance_desc: "这些偏好设置仅适用于当前浏览器。",
+    colour_scheme: "配色方案",
+    scheme_pulse: "Pulse",
+    scheme_green: "绿色",
+    scheme_blue: "蓝色",
+    colour_blind_desc: "使用条纹编码进度条、更清晰的轮廓和不同的阶段标记。",
     colour_blind_mode: "色觉辅助模式",
     concurrency_hint: '视频编码和容器中的完整验证使用这些名额。音频和图片也可以使用空闲名额。',
     encoder_hint: '自动选择或指定编码器。',

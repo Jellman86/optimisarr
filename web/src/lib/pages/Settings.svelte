@@ -27,6 +27,8 @@
   // names for notification-target, connection, and watcher records.
   import { i18n, plural, t as tr } from '../i18n/i18n.svelte'
   import { counts } from '../stores/counts.svelte'
+  import { brandAsset } from '../brand-style'
+  import { colourSchemes } from '../theme'
   import { router, theme } from '../stores/ui.svelte'
   import { SETTINGS_ROOM_PATHS, settingsRoomFromPath, type SettingsRoomKey } from '../route-meta'
   import { setup } from '../stores/setup.svelte'
@@ -1806,8 +1808,21 @@ let settings = $state<Settings>({
 
   {#if openRoom === 'system'}
     <ConfigSection id="appearance" title={i18n.m.settings.appearance_title} description={i18n.m.settings.appearance_desc}>
-      <div class="max-w-sm">
-        <Toggle bind:checked={theme.enhanced} label={i18n.m.settings.colour_blind_mode} />
+      <fieldset class="mb-4 min-w-0">
+        <legend class="mb-2 text-sm font-medium text-ink-2">{i18n.m.settings.colour_scheme}</legend>
+        <div class="grid max-w-md gap-2 sm:grid-cols-3">
+          {#each colourSchemes as scheme (scheme)}
+            <label class="choice flex min-h-(--control-lg) items-center gap-2 rounded-field px-3 py-2" class:choice-selected={theme.scheme === scheme}>
+              <input type="radio" name="colour-scheme" class="size-4 shrink-0 accent-accent-fill" value={scheme} bind:group={theme.scheme} />
+              <img src={brandAsset(theme.isDark, false, true, scheme)} width="28" height="28" alt="" />
+              <span class="min-w-0 text-sm font-medium wrap-anywhere">{i18n.m.settings[`scheme_${scheme}`]}</span>
+            </label>
+          {/each}
+        </div>
+      </fieldset>
+      <div class="max-w-md">
+        <Toggle bind:checked={theme.enhanced} label={i18n.m.settings.colour_blind_mode} describedBy="colour-blind-description" />
+        <p id="colour-blind-description" class="text-caption text-ink-3">{i18n.m.settings.colour_blind_desc}</p>
       </div>
     </ConfigSection>
     <LoggingPanel />

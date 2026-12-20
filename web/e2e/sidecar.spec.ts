@@ -217,3 +217,17 @@ test('an unreachable server has a hollow warning marker and a readable state', a
   await expect(strip.locator('.fleet-dot')).toBeVisible()
   await expect(strip.locator('.fleet-online')).toHaveCount(0)
 })
+
+test('the worker remembers its own colour scheme for the active mark and tab', async ({ page }) => {
+  await serve(page, { ...status, jobs: [job] })
+  await page.setViewportSize({ width: 320, height: 720 })
+  await page.emulateMedia({ colorScheme: 'dark', reducedMotion: 'reduce' })
+  await page.goto('/sidecar.html')
+  const picker = page.getByRole('combobox', { name: 'Colour scheme' })
+  await picker.selectOption('green')
+  await page.reload()
+  await expect(picker).toHaveValue('green')
+  await expect(page.locator('html')).toHaveAttribute('data-scheme', 'green')
+  await expect(page.locator('link[rel~="icon"]').first()).toHaveAttribute('href', '/brand/pulse/green/favicon-dark-excited.png')
+  await noHorizontalScroll(page)
+})

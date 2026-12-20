@@ -3,7 +3,8 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import vm from 'node:vm'
-import { parseThemeMode, resolveDark, THEME_STORAGE_KEY } from './theme.ts'
+import { brandAsset } from './brand-style.ts'
+import { COLOUR_SCHEME_STORAGE_KEY, parseColourScheme, parseThemeMode, resolveDark, THEME_STORAGE_KEY } from './theme.ts'
 
 // The page must be in the right scheme before it is painted, so each entry point carries a
 // small boot script that settles it from the stored choice and the browser's own answer.
@@ -24,23 +25,25 @@ function bootScript(entry: string): string {
   return match[1]
 }
 
-function bootedDark(entry: string, stored: string | null, prefersDark: boolean): boolean {
-  const classes = new Set<string>()
+function boot(entry: string, stored: Record<string, string | null>, dark = false, enhanced = false, denied = false) {
+  const dataset: Record<string, string> = {}
+  const classes = new Map<string, boolean>()
+  const icon = { href: '', sizes: { value: '' } }
   vm.runInNewContext(bootScript(entry), {
-    localStorage: { getItem: (key: string) => (key === THEME_STORAGE_KEY ? stored : null) },
-    window: { matchMedia: (query: string) => ({ matches: query.includes('prefers-color-scheme: dark') ? prefersDark : false }) },
+    localStorage: { getItem(key: string) {
+      if (denied) throw new Error('storage refused')
+      return stored[key] ?? null
+    } },
+    window: { matchMedia(query: string) {
+      if (denied) throw new Error('media queries refused')
+      return { matches: query === '(prefers-contrast: more)' ? enhanced : query === '(prefers-color-scheme: dark)' && dark }
+    } },
     document: {
-      documentElement: {
-        classList: {
-          toggle: (name: string, on: boolean) => {
-            if (on) classes.add(name)
-            else classes.delete(name)
-          },
-        },
-      },
+      documentElement: { dataset, classList: { toggle: (name: string, on: boolean) => classes.set(name, on) } },
+      querySelectorAll: () => [icon],
     },
   })
-  return classes.has('dark')
+  return { scheme: dataset.scheme, dark: classes.get('dark'), enhanced: classes.get('enhanced'), icon: icon.href }
 }
 
 test('the boot script settles the scheme the same way the app does', () => {
@@ -49,7 +52,7 @@ test('the boot script settles the scheme the same way the app does', () => {
       for (const prefersDark of [true, false]) {
         const expected = resolveDark(parseThemeMode(stored), prefersDark)
         assert.equal(
-          bootedDark(entry, stored, prefersDark),
+          boot(entry, { [THEME_STORAGE_KEY]: stored }, prefersDark).dark,
           expected,
           `${entry}: stored=${stored} prefersDark=${prefersDark}`,
         )
@@ -71,41 +74,17 @@ test('the boot script runs in the head, before the app starts', () => {
 
 test('a browser that refuses storage or media queries keeps the light scheme', () => {
   for (const entry of entries) {
-    const classes = new Set<string>()
-    vm.runInNewContext(bootScript(entry), {
-      localStorage: {
-        getItem: () => {
-          throw new Error('storage refused')
-        },
-      },
-      window: {
-        matchMedia: () => {
-          throw new Error('media queries refused')
-        },
-      },
-      document: {
-        documentElement: {
-          classList: {
-            toggle: (name: string, on: boolean) => {
-              if (on) classes.add(name)
-            },
-          },
-        },
-      },
-    })
-    assert.equal(classes.has('dark'), false, `${entry} must not fail on a refused browser API`)
+    const result = boot(entry, {}, false, false, true)
+    assert.equal(result.dark, false)
+    assert.equal(result.scheme, 'pulse')
+    assert.equal(result.enhanced, false)
   }
 })
 
 test('both entry points respect system contrast unless explicitly overridden', () => {
   for (const entry of entries) for (const stored of [null, 'on', 'off', 'invalid']) for (const more of [true, false]) {
-    const classes = new Map<string, boolean>()
-    vm.runInNewContext(bootScript(entry), {
-      localStorage: { getItem: (key: string) => key === 'optimisarr.contrast' ? stored : null },
-      window: { matchMedia: (query: string) => ({ matches: query === '(prefers-contrast: more)' && more }) },
-      document: { documentElement: { classList: { toggle: (key: string, value: boolean) => classes.set(key, value) } } },
-    })
-    assert.equal(classes.get('enhanced'), stored === 'on' || (stored !== 'off' && more))
+    const result = boot(entry, { 'optimisarr.contrast': stored }, false, more)
+    assert.equal(result.enhanced, stored === 'on' || (stored !== 'off' && more))
   }
 })
 
@@ -114,5 +93,17 @@ test('the browser bar starts in the page ground the app then keeps', () => {
   assert.ok(ground, 'app.css must define the light page ground')
   for (const entry of entries) {
     assert.equal(html(entry).match(/<meta name="theme-color" content="([^"]+)"/)?.[1], ground, entry)
+  }
+})
+
+test('both pages restore the colour scheme before startup independently of contrast and brightness', () => {
+  for (const entry of entries) for (const scheme of [null, 'pulse', 'green', 'blue', 'invalid']) {
+    for (const dark of [true, false]) for (const enhanced of [true, false]) {
+      const result = boot(entry, { [COLOUR_SCHEME_STORAGE_KEY]: scheme }, dark, enhanced)
+      assert.equal(result.scheme, parseColourScheme(scheme), entry)
+      assert.equal(result.icon, brandAsset(dark, false, true, parseColourScheme(scheme)), entry)
+      assert.equal(result.dark, dark)
+      assert.equal(result.enhanced, enhanced)
+    }
   }
 })

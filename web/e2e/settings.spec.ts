@@ -1124,3 +1124,45 @@ test('remote workers switched off by a variable stay visible and say so', async 
   await expect(row).toContainText('Set by OPTIMISARR_EXPERIMENTAL_REMOTE_WORKERS')
   await expect(row.getByRole('checkbox')).toBeDisabled()
 })
+
+for (const reducedMotion of ['reduce', 'no-preference'] as const) {
+  test(`colour schemes update the rail and tab, persist and follow brightness with motion ${reducedMotion}`, async ({ page }) => {
+    await mockSettings(page)
+    await page.emulateMedia({ colorScheme: 'light', reducedMotion })
+    await page.goto('/#/settings/system')
+    const root = page.locator('html')
+    const picker = page.getByRole('group', { name: 'Colour scheme' })
+    const icon = page.locator('link[rel~="icon"]').first()
+    const canvas = page.locator('aside canvas').first()
+    const dominantChannel = () => canvas.evaluate((element: HTMLCanvasElement) => {
+      const data = element.getContext('2d')!.getImageData(0, 0, element.width, element.height).data
+      const sums = [0, 0, 0]
+      for (let i = 0; i < data.length; i += 4) {
+        for (let channel = 0; channel < 3; channel++) sums[channel] += data[i + channel] * data[i + 3]
+      }
+      return sums.indexOf(Math.max(...sums))
+    })
+    const accent = () => root.evaluate(el => getComputedStyle(el).getPropertyValue('--accent'))
+    await expect(picker.getByRole('radio', { name: 'Pulse' })).toBeChecked()
+    const pulse = await accent()
+    await picker.getByRole('radio', { name: 'Green' }).check()
+    await expect.poll(dominantChannel).toBe(1)
+    await expect(icon).toHaveAttribute('href', '/brand/pulse/green/favicon-light-steady.png')
+    const green = await accent()
+    expect(green).not.toBe(pulse)
+    await page.keyboard.press('ArrowRight')
+    await expect(picker.getByRole('radio', { name: 'Blue' })).toBeChecked()
+    await expect.poll(dominantChannel).toBe(2)
+    expect([green, pulse]).not.toContain(await accent())
+    await page.getByRole('checkbox', { name: 'Colour-blind mode' }).check()
+    await page.reload()
+    await expect(picker.getByRole('radio', { name: 'Blue' })).toBeChecked()
+    await expect(root).toHaveClass(/enhanced/)
+    await page.emulateMedia({ colorScheme: 'dark', reducedMotion })
+    await expect(icon).toHaveAttribute('href', '/brand/pulse/blue/favicon-dark-steady.png')
+    await expect.poll(dominantChannel).toBe(2)
+    await picker.getByRole('radio', { name: 'Pulse' }).check()
+    await expect(icon).toHaveAttribute('href', '/brand/pulse/favicon-dark-steady.png')
+    await expect.poll(dominantChannel).toBe(0)
+  })
+}

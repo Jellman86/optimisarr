@@ -11,7 +11,7 @@ function createFavicon() {
     $effect.root(() => {
       $effect(() => {
         for (const link of document.querySelectorAll<HTMLLinkElement>('link[rel~="icon"]')) {
-          link.href = brandAsset(theme.isDark, activity.brandWorking, true)
+          link.href = brandAsset(theme.isDark, activity.brandWorking, true, theme.scheme)
           link.sizes.value = '64x64'
         }
       })
