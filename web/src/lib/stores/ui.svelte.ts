@@ -26,6 +26,7 @@ function createTheme() {
     apply()
   })
   let scheme = $state(parseColourScheme(storedPreference(COLOUR_SCHEME_STORAGE_KEY)))
+  let schemeChosenLocally = false
   const initialMode = parseThemeMode(storedPreference(THEME_STORAGE_KEY))
   let mode = $state<ThemeMode>(initialMode)
   let dark = $state(resolveDark(initialMode, media?.matches ?? false))
@@ -67,12 +68,14 @@ function createTheme() {
   return {
     get scheme() { return scheme },
     set scheme(value: ColourScheme) {
+      schemeChosenLocally = true
       scheme = value
       try { localStorage.setItem(COLOUR_SCHEME_STORAGE_KEY, value) } catch { /* Keep the session choice. */ }
       apply()
     },
-    applyServerScheme(value: string | null | undefined) {
+    applyServerScheme(value: string | null | undefined, options?: { respectLocalChoice?: boolean }) {
       if (!value) return
+      if (options?.respectLocalChoice && schemeChosenLocally) return
       const next = parseColourScheme(value)
       if (scheme === next) return
       scheme = next

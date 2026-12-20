@@ -65,6 +65,7 @@ internal sealed class TrayIconAnimator : IDisposable
             if (disposed || colourScheme == normalised) return;
             colourScheme = normalised;
             DisposeSettling();
+            if (!(working && animationEnabled)) timer.Stop();
             Paint();
         });
     }

@@ -269,7 +269,7 @@
       if (!appearanceLoaded) {
         appearanceLoaded = true
         void api.appearance().then((result) => {
-          if (result.colourScheme) theme.applyServerScheme(result.colourScheme)
+          if (result.colourScheme) theme.applyServerScheme(result.colourScheme, { respectLocalChoice: true })
         }).catch(() => {})
       }
       if (!setup.checked && !setup.loading) void setup.load().catch(() => {})

@@ -22,10 +22,8 @@ var prober = new CapabilityProber(new ProcessCommandRunner(), platform: "linux",
     measurementFfmpeg: options.MeasurementFfmpeg, linuxDevices: true);
 long FreeBytes() => new DriveInfo(Path.GetFullPath(options.Scratch)).AvailableFreeSpace;
 var metrics = new LinuxWorkerMetrics();
-var deviceLog = new DeviceLogSpool(Path.Combine(options.Config, "device-logs"));
+var deviceLog = new DeviceLogSpool(args.Contains("--discover") ? null : Path.Combine(options.Config, "device-logs"));
 var dashboard = new WorkerDashboard(options.Name, options.Server ?? new FileCredentialStore(options.Config).Load()?.ServerAddress, options.Scratch, options.Concurrency, () => metrics.Current);
-deviceLog.Write(JobLogLevel.Info, "startup", "sidecar.start",
-    $"Linux sidecar {SidecarBuild.Version} starting on {options.Name} (concurrency {options.Concurrency}, scratch {options.Scratch}).");
 // One probe shared by pairing, the session and the eager start below, so an early pairing from
 // the page never runs a second set of real encodes beside the first. A failed probe is retried.
 var probeGate = new object();
@@ -58,6 +56,8 @@ if (args.Contains("--discover"))
     Console.WriteLine(JsonSerializer.Serialize(await Probe(token), new JsonSerializerOptions(JsonSerializerDefaults.Web)));
     return 0;
 }
+deviceLog.Write(JobLogLevel.Info, "startup", "sidecar.start",
+    $"Linux sidecar {SidecarBuild.Version} starting on {options.Name} (concurrency {options.Concurrency}, scratch {options.Scratch}).");
 await using var web = Environment.GetEnvironmentVariable("OPTIMISARR_WEB_ENABLED") == "true"
     ? DashboardHost.Create(dashboard) : null;
 if (web is not null)

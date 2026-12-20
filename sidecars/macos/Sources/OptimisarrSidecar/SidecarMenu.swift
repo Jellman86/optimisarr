@@ -290,7 +290,6 @@ struct SidecarMenu: View {
             Text(idleTitle)
                 .font(.system(size: 15, weight: .semibold))
                 .foregroundStyle(Instrument.ink)
-        .environment(\.sidecarColourScheme, session.colourScheme)
             Text(session.shutdown.armed ? "No new jobs will be accepted." :
                  session.workReadinessNotice != nil ? "Existing working files are retained." :
                  session.workCapacityNotice != nil ? "Capacity is checked again automatically." :
@@ -324,7 +323,6 @@ struct SidecarMenu: View {
                 Text(session.jobTitles[jobId].flatMap { $0.isEmpty ? nil : $0 } ?? "Job #\(jobId)")
                     .font(.system(size: 15, weight: .semibold))
                     .foregroundStyle(Instrument.ink)
-        .environment(\.sidecarColourScheme, session.colourScheme)
                     .lineLimit(2)
                     .truncationMode(.middle)
                     .fixedSize(horizontal: false, vertical: true)
@@ -471,7 +469,7 @@ struct SidecarMenu: View {
         VStack(alignment: .leading, spacing: 6) {
             Label("Update available", systemImage: "arrow.down.circle.fill")
                 .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(Instrument.pulse)
+                .foregroundStyle(Instrument.pulse(for: session.colourScheme))
             Text("The server is on \(update.version) and this sidecar is older. Older sidecars can fail good encodes.")
                 .font(.system(size: 12)).foregroundStyle(Instrument.ink3)
                 .fixedSize(horizontal: false, vertical: true)

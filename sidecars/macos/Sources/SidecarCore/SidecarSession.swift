@@ -37,7 +37,10 @@ public enum SidecarStatus: Equatable, Sendable {
 /// reason for this to be concurrent; the work it does is network I/O, not computation.
 @MainActor
 public final class SidecarSession: ObservableObject {
-    @Published public internal(set) var status: SidecarStatus = .unpaired
+    @Published public internal(set) var status: SidecarStatus = .unpaired {
+        didSet { log(status) }
+    }
+    private var lastLoggedStatusKey: String?
     @Published public internal(set) var serverAddress: String = ""
 
     /// How the last job ended, kept so the menu can say what this machine last did for the server.
@@ -788,13 +791,29 @@ public final class SidecarSession: ObservableObject {
     }
 
     private func log(_ status: SidecarStatus) {
+        guard !isPosed else { return }
+        let detail: String
+        switch status {
+        case .unreachable(let reason), .pairingFailed(let reason), .disabledOnServer(let reason):
+            detail = reason.isEmpty ? status.summary : "\(status.summary): \(reason)"
+        default:
+            detail = status.summary
+        }
+        let key: String
+        switch status {
+        case .connected: key = "connected"
+        case .working: key = "working"
+        default: key = detail
+        }
+        guard key != lastLoggedStatusKey else { return }
+        lastLoggedStatusKey = key
         switch status {
         case .revoked, .pairingFailed, .unreachable, .disabledOnServer:
-            SidecarLog.session.error("Status: \(status.summary, privacy: .public)")
-            client.deviceLog.write(level: .error, category: "session", code: "sidecar.status", text: "Status: \(status.summary)")
+            SidecarLog.session.error("Status: \(detail, privacy: .public)")
+            client.deviceLog.write(level: .error, category: "session", code: "sidecar.status", text: "Status: \(detail)")
         default:
-            SidecarLog.session.info("Status: \(status.summary, privacy: .public)")
-            client.deviceLog.write(level: .info, category: "session", code: "sidecar.status", text: "Status: \(status.summary)")
+            SidecarLog.session.info("Status: \(detail, privacy: .public)")
+            client.deviceLog.write(level: .info, category: "session", code: "sidecar.status", text: "Status: \(detail)")
         }
     }
 

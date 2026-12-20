@@ -33,7 +33,7 @@ public sealed class DeviceLogSpool(string? directory = null, TimeProvider? clock
     private readonly string _currentSession = Guid.NewGuid().ToString("N");
     private readonly Dictionary<string, RunFile> _runs = [];
     private bool _loaded;
-    private bool _unsupported;
+    private volatile bool _unsupported;
     private volatile string? _level;
 
     private sealed class RunFile(string sessionId, string path, bool current)
@@ -101,6 +101,7 @@ public sealed class DeviceLogSpool(string? directory = null, TimeProvider? clock
             try
             {
                 Directory.CreateDirectory(directory);
+                if (IsLink(new DirectoryInfo(directory)) || IsLink(new FileInfo(run.Path))) return;
                 var options = new FileStreamOptions
                 {
                     Mode = FileMode.Append,
@@ -111,6 +112,7 @@ public sealed class DeviceLogSpool(string? directory = null, TimeProvider? clock
                 if (!OperatingSystem.IsWindows()) options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
                 using var file = new FileStream(run.Path, options);
                 before = file.Length;
+                if (before < run.Sent) run.Sent = before;
                 file.Write([.. line, (byte)'\n']);
                 file.Flush();
                 run.Sequence++;
@@ -154,14 +156,17 @@ public sealed class DeviceLogSpool(string? directory = null, TimeProvider? clock
             {
                 Remove(run);
             }
-            else if (run.Current && run.Sent >= run.Written && run.Written >= CompactThresholdBytes)
+            else if (run.Current && run.Sent >= run.Written && (run.Full || run.Written >= CompactThresholdBytes))
             {
                 // Everything in the current run file is acknowledged: truncate it so disk stays small
-                // while preserving the monotonic sequence counter for this session.
-                TryTruncate(run.Path, 0);
-                run.Written = 0;
-                run.Sent = 0;
-                run.Full = false;
+                // while preserving the monotonic sequence counter for this session. Only reset offsets
+                // if truncation actually succeeded so a transient lock never replays or miscounts bytes.
+                if (TryTruncate(run.Path, 0))
+                {
+                    run.Written = 0;
+                    run.Sent = 0;
+                    run.Full = false;
+                }
             }
         }
     }
@@ -192,21 +197,24 @@ public sealed class DeviceLogSpool(string? directory = null, TimeProvider? clock
         _loaded = true;
         try
         {
-            if (!Directory.Exists(directory)) return;
+            var dirInfo = new DirectoryInfo(directory);
+            if (!dirInfo.Exists || IsLink(dirInfo)) return;
             var cutoff = _clock.GetUtcNow().UtcDateTime - KeepPreviousRuns;
-            foreach (var path in Directory.EnumerateFiles(directory, "device-*.jsonl").OrderBy(File.GetLastWriteTimeUtc))
+            foreach (var info in dirInfo.EnumerateFiles("device-*.jsonl").OrderBy(file => file.LastWriteTimeUtc))
             {
-                var name = Path.GetFileNameWithoutExtension(path);
+                if (IsLink(info)) continue;
+                var name = Path.GetFileNameWithoutExtension(info.Name);
                 if (!name.StartsWith("device-", StringComparison.Ordinal)) continue;
                 var sessionId = name["device-".Length..];
-                if (string.IsNullOrWhiteSpace(sessionId) || sessionId == _currentSession) continue;
-                var info = new FileInfo(path);
+                if (!Guid.TryParseExact(sessionId, "N", out var parsed)) continue;
+                sessionId = parsed.ToString("N");
+                if (sessionId == _currentSession) continue;
                 if (info.LastWriteTimeUtc < cutoff || info.Length == 0 || info.Length > MaximumBytes * 2)
                 {
-                    TryDelete(path);
+                    TryDelete(info.FullName);
                     continue;
                 }
-                _runs[sessionId] = new RunFile(sessionId, path, current: false) { Written = info.Length };
+                _runs[sessionId] = new RunFile(sessionId, info.FullName, current: false) { Written = info.Length };
             }
         }
         catch (Exception error) when (IsFileError(error)) { }
@@ -219,6 +227,7 @@ public sealed class DeviceLogSpool(string? directory = null, TimeProvider? clock
         var position = run.Sent;
         try
         {
+            if (IsLink(new FileInfo(run.Path))) return (new DeviceLogBatch(run.SessionId, [], run.Written), ReadError: false);
             using var file = new FileStream(run.Path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
             file.Seek(run.Sent, SeekOrigin.Begin);
             var buffer = new List<byte>();
@@ -230,6 +239,7 @@ public sealed class DeviceLogSpool(string? directory = null, TimeProvider? clock
                     if (buffer.Count < BytesPerBatch) buffer.Add((byte)value);
                     continue;
                 }
+                var lineBytes = buffer.Count;
                 var line = Encoding.UTF8.GetString(buffer.ToArray());
                 buffer.Clear();
                 if (!ValidLine(line))
@@ -237,11 +247,15 @@ public sealed class DeviceLogSpool(string? directory = null, TimeProvider? clock
                     position = file.Position;
                     continue;
                 }
-                if (lines.Count > 0 && (lines.Count >= LinesPerBatch || bytes + line.Length > BytesPerBatch)) break;
+                if (lines.Count > 0 && (lines.Count >= LinesPerBatch || bytes + lineBytes > BytesPerBatch)) break;
                 lines.Add(line);
-                bytes += line.Length;
+                bytes += lineBytes;
                 position = file.Position;
             }
+        }
+        catch (FileNotFoundException)
+        {
+            return (new DeviceLogBatch(run.SessionId, [], run.Written), ReadError: false);
         }
         catch (Exception error) when (IsFileError(error))
         {
@@ -267,21 +281,30 @@ public sealed class DeviceLogSpool(string? directory = null, TimeProvider? clock
         catch (JsonException) { return false; }
     }
 
-    private static void TryDelete(string path)
-    {
-        try { if (File.Exists(path)) File.Delete(path); }
-        catch (Exception error) when (IsFileError(error)) { }
-    }
+    private static bool IsLink(FileSystemInfo item) =>
+        item.LinkTarget is not null || item.Exists && (item.Attributes & FileAttributes.ReparsePoint) != 0;
 
-    private static void TryTruncate(string path, long length)
+    private static void TryDelete(string path)
     {
         try
         {
-            if (!File.Exists(path)) return;
-            using var file = new FileStream(path, FileMode.Open, FileAccess.Write, FileShare.ReadWrite);
-            if (file.Length > length) file.SetLength(length);
+            var info = new FileInfo(path);
+            if (info.Exists && !IsLink(info) && (info.Directory is null || !IsLink(info.Directory))) info.Delete();
         }
         catch (Exception error) when (IsFileError(error)) { }
+    }
+
+    private static bool TryTruncate(string path, long length)
+    {
+        try
+        {
+            var info = new FileInfo(path);
+            if (!info.Exists || IsLink(info) || info.Directory is not null && IsLink(info.Directory)) return false;
+            using var file = new FileStream(path, FileMode.Open, FileAccess.Write, FileShare.ReadWrite);
+            if (file.Length > length) file.SetLength(length);
+            return true;
+        }
+        catch (Exception error) when (IsFileError(error)) { return false; }
     }
 
     private static bool IsFileError(Exception error) =>

@@ -563,6 +563,35 @@ public sealed class AssignmentShapeTests
         }
     }
 
+    [Fact]
+    public void Device_log_spool_ignores_non_guid_filenames_and_counts_utf8_bytes()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "optimisarr-devlog-safe-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            // Malformed non-GUID filenames must never be loaded or interpolated into JSON.
+            File.WriteAllText(Path.Combine(dir, "device-not-a-guid.jsonl"), "{\"sequence\":1,\"time\":\"2026-01-01T00:00:00Z\",\"level\":\"Info\",\"kind\":\"Step\",\"code\":\"x\",\"text\":\"bad\"}\n");
+            if (!OperatingSystem.IsWindows())
+                File.WriteAllText(Path.Combine(dir, "device-bad\"name.jsonl"), "{\"sequence\":1,\"time\":\"2026-01-01T00:00:00Z\",\"level\":\"Info\",\"kind\":\"Step\",\"code\":\"x\",\"text\":\"bad\"}\n");
+            var spool = new DeviceLogSpool(dir);
+            spool.ServerWants("Normal");
+            // Multi-byte UTF-8 characters (3 bytes each) must be batched by UTF-8 byte length, not UTF-16 char count.
+            var text = new string('中', 12_000);
+            for (var i = 0; i < 6; i++)
+                spool.Write(JobLogLevel.Info, "session", "sidecar.utf8", text);
+
+            var batch = spool.Next();
+            Assert.NotNull(batch);
+            Assert.All(batch!.Lines, line => Assert.DoesNotContain("\"bad\"", line));
+            Assert.True(batch.Lines.Sum(l => Encoding.UTF8.GetByteCount(l)) <= 160 * 1024);
+        }
+        finally
+        {
+            if (Directory.Exists(dir)) Directory.Delete(dir, recursive: true);
+        }
+    }
+
     private sealed class MultiStepHandler(Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> respond) : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>

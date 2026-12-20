@@ -312,6 +312,28 @@ struct HeartbeatTests {
 
         #expect(!spool.wanted)
     }
+
+    @Test("macOS session status transitions spool deduplicated operational logs")
+    @MainActor
+    func sessionStatusTransitionsSpoolToDeviceLog() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("optimisarr-mac-status-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let spool = DeviceLogSpool(directory: dir)
+        spool.serverWants("Normal")
+        let client = SidecarClient(transport: StubTransport(status: 200, json: [:]), log: JobLogSpool(directory: nil), deviceLog: spool)
+        let session = SidecarSession(client: client)
+
+        session.status = .connected(workerId: 6, lastCheckIn: Date())
+        session.status = .connected(workerId: 6, lastCheckIn: Date().addingTimeInterval(15))
+        session.status = .unreachable(reason: "Server timed out")
+        session.status = .unreachable(reason: "Server timed out")
+
+        let batch = try #require(spool.next())
+        #expect(batch.lines.count == 2)
+        #expect(batch.lines[0].contains("Connected"))
+        #expect(batch.lines[1].contains("Server timed out"))
+    }
 }
 
 @Suite("Server address")

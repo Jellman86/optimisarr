@@ -1988,7 +1988,6 @@ test('opening a light completed row fetches its verification report and argument
   expect(detailRequests).toBe(1)
 })
 
-<<<<<<< HEAD
 test('queue sorts completed jobs newest first by default, supports sort, search, library filter, and links to quarantine', async ({ page }) => {
   const olderDone = {
     ...job(10, 'Completed', true),

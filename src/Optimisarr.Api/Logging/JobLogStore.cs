@@ -287,8 +287,8 @@ public sealed class JobLogStore(LoggingSettings settings, LogPaths paths, LogSec
         finally { _files.Release(); }
     }
 
-    /// <summary>Keeps at most three operational log files per worker, and none older than the age limit.</summary>
-    public async Task TrimWorkerLogsAsync(DateTimeOffset? olderThan, CancellationToken cancellationToken)
+    /// <summary>Keeps at most three operational log files per known worker, removes logs for forgotten workers, and trims older files past the age limit.</summary>
+    public async Task TrimWorkerLogsAsync(DateTimeOffset? olderThan, IReadOnlySet<int>? existingWorkerIds, CancellationToken cancellationToken)
     {
         await _files.WaitAsync(cancellationToken);
         try
@@ -296,6 +296,12 @@ public sealed class JobLogStore(LoggingSettings settings, LogPaths paths, LogSec
             foreach (var group in LogFiles.AllWorkerLogs(Folder).GroupBy(item => item.WorkerId))
             {
                 var files = group.Select(item => item.File).OrderBy(file => file.Name, StringComparer.Ordinal).ToList();
+                if (existingWorkerIds is not null && !existingWorkerIds.Contains(group.Key))
+                {
+                    foreach (var file in files) LogFiles.TryDelete(file.FullName);
+                    _workers.Remove(group.Key);
+                    continue;
+                }
                 foreach (var file in files.Where((file, index) => index < files.Count - MaximumWorkerFiles
                     || index < files.Count - 1 && olderThan is { } limit && file.LastWriteTimeUtc < limit.UtcDateTime))
                     LogFiles.TryDelete(file.FullName);

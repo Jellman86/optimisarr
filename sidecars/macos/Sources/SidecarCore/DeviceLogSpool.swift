@@ -144,17 +144,19 @@ public final class DeviceLogSpool: @unchecked Sendable {
             var before = run.written
             do {
                 try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                if Self.isSymlink(directory) || Self.isSymlink(run.path) { return }
                 if !FileManager.default.fileExists(atPath: run.path.path) {
                     FileManager.default.createFile(atPath: run.path.path, contents: nil, attributes: [.posixPermissions: 0o600])
                 }
                 let handle = try FileHandle(forWritingTo: run.path)
                 defer { try? handle.close() }
                 before = Int64(try handle.seekToEnd())
+                if before < run.sent { run.sent = before }
                 try handle.write(contentsOf: encoded)
                 run.sequence += 1
                 run.written = before + Int64(encoded.count)
             } catch {
-                Self.truncate(run.path, to: before)
+                _ = Self.truncate(run.path, to: before)
             }
         }
     }
@@ -183,11 +185,12 @@ public final class DeviceLogSpool: @unchecked Sendable {
             run.sent = max(run.sent, batch.endsAt)
             if !run.current && run.sent >= run.written {
                 remove(run)
-            } else if run.current && run.sent >= run.written && run.written >= Self.compactThresholdBytes {
-                Self.truncate(run.path, to: 0)
-                run.written = 0
-                run.sent = 0
-                run.full = false
+            } else if run.current && run.sent >= run.written && (run.full || run.written >= Self.compactThresholdBytes) {
+                if Self.truncate(run.path, to: 0) {
+                    run.written = 0
+                    run.sent = 0
+                    run.full = false
+                }
             }
         }
     }
@@ -213,20 +216,21 @@ public final class DeviceLogSpool: @unchecked Sendable {
     }
 
     private func load() {
-        guard !loaded, let directory else { return }
+        guard !loaded, let directory, !Self.isSymlink(directory) else { return }
         loaded = true
         guard let entries = try? FileManager.default.contentsOfDirectory(
             at: directory,
-            includingPropertiesForKeys: [.contentModificationDateKey, .fileSizeKey],
+            includingPropertiesForKeys: [.contentModificationDateKey, .fileSizeKey, .isSymbolicLinkKey],
             options: [.skipsHiddenFiles]
         ) else { return }
         let cutoff = now().addingTimeInterval(-Self.keepPreviousRuns)
         for url in entries where url.pathExtension == "jsonl" {
+            let values = try? url.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey, .isSymbolicLinkKey])
+            if values?.isSymbolicLink == true { continue }
             let stem = url.deletingPathExtension().lastPathComponent
             guard stem.hasPrefix("device-") else { continue }
-            let sessionId = String(stem.dropFirst("device-".count))
-            guard !sessionId.isEmpty, sessionId != currentSession else { continue }
-            let values = try? url.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey])
+            let sessionId = String(stem.dropFirst("device-".count)).lowercased()
+            guard Self.isValidSessionId(sessionId), sessionId != currentSession else { continue }
             let modified = values?.contentModificationDate ?? .distantPast
             let size = Int64(values?.fileSize ?? 0)
             if modified < cutoff || size == 0 || size > maximumBytes * 2 {
@@ -240,6 +244,9 @@ public final class DeviceLogSpool: @unchecked Sendable {
     }
 
     private func read(_ run: RunFile) -> (DeviceLogBatch?, Bool) {
+        if Self.isSymlink(run.path) || !FileManager.default.fileExists(atPath: run.path.path) {
+            return (DeviceLogBatch(sessionId: run.sessionId, lines: [], endsAt: run.written), false)
+        }
         guard let data = try? Data(contentsOf: run.path) else { return (nil, true) }
         let start = Int(min(run.sent, Int64(data.count)))
         var cursor = start
@@ -268,7 +275,18 @@ public final class DeviceLogSpool: @unchecked Sendable {
 
     private func remove(_ run: RunFile) {
         runs.removeValue(forKey: run.sessionId)
+        guard !Self.isSymlink(run.path) else { return }
         try? FileManager.default.removeItem(at: run.path)
+    }
+
+    private static func isValidSessionId(_ value: String) -> Bool {
+        value.count == 32 && value.unicodeScalars.allSatisfy { scalar in
+            (scalar.value >= 0x30 && scalar.value <= 0x39) || (scalar.value >= 0x61 && scalar.value <= 0x66)
+        }
+    }
+
+    private static func isSymlink(_ url: URL) -> Bool {
+        (try? FileManager.default.attributesOfItem(atPath: url.path)[.type] as? FileAttributeType) == .typeSymbolicLink
     }
 
     private static func isValidJSONObject(_ data: Data) -> Bool {
@@ -277,10 +295,17 @@ public final class DeviceLogSpool: @unchecked Sendable {
         return !parsed.isEmpty
     }
 
-    private static func truncate(_ url: URL, to offset: Int64) {
-        guard let handle = try? FileHandle(forWritingTo: url) else { return }
+    @discardableResult
+    private static func truncate(_ url: URL, to offset: Int64) -> Bool {
+        guard !isSymlink(url), !isSymlink(url.deletingLastPathComponent()),
+              let handle = try? FileHandle(forWritingTo: url) else { return false }
         defer { try? handle.close() }
-        try? handle.truncate(atOffset: UInt64(max(0, offset)))
+        do {
+            try handle.truncate(atOffset: UInt64(max(0, offset)))
+            return true
+        } catch {
+            return false
+        }
     }
 
     private static func truncateKeepingEnds(_ text: String, maxLength: Int) -> String {
