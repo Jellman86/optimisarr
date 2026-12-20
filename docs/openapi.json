@@ -2421,6 +2421,15 @@
           "referenceMayHaveAlpha": {
             "type": "boolean"
           },
+          "referenceTileGridGroupIndex": {
+            "format": "int32",
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "null",
+              "integer",
+              "string"
+            ]
+          },
           "referenceWidth": {
             "format": "int32",
             "pattern": "^-?(?:0|[1-9]\\d*)$",
