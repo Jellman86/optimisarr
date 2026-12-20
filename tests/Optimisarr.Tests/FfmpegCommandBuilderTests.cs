@@ -592,14 +592,35 @@ public sealed class FfmpegCommandBuilderTests
     {
         var args = FfmpegCommandBuilder.Build(Reencode(crf: 24), videoEncoder: "hevc_nvenc");
 
-        // NVENC ignores -crf; it takes -cq for constant quality with a zero target bitrate.
+        // NVENC ignores -crf; it takes -cq for constant quality with a zero target bitrate and
+        // an explicit high -maxrate so the driver does not apply its hidden default bitrate cap.
         Assert.DoesNotContain("-crf", args);
         Assert.Equal("24", args[IndexOf(args, "-cq") + 1]);
         Assert.Equal("0", args[IndexOf(args, "-b:v") + 1]);
         Assert.Equal("vbr", args[IndexOf(args, "-rc") + 1]);
+        Assert.Equal("500000k", args[IndexOf(args, "-maxrate") + 1]);
+        Assert.Single(args, arg => arg == "-maxrate");
         // With hardware decode off, NVENC needs no explicit device initialisation.
         Assert.DoesNotContain("-vaapi_device", args);
         Assert.DoesNotContain("-init_hw_device", args);
+    }
+
+    [Theory]
+    [InlineData("h264_nvenc")]
+    [InlineData("hevc_nvenc")]
+    [InlineData("av1_nvenc")]
+    public void Nvenc_with_explicit_max_bitrate_emits_only_the_operator_cap(string encoder)
+    {
+        var args = FfmpegCommandBuilder.Build(
+            Reencode(crf: 17) with
+            {
+                Tuning = new EncoderTuning(ContentTune.None, MaxBitrateKbps: 8000, MinBitrateKbps: null, StrongerAdaptiveQuantisation: false)
+            },
+            videoEncoder: encoder);
+
+        Assert.Single(args, arg => arg == "-maxrate");
+        Assert.Equal("8000k", args[IndexOf(args, "-maxrate") + 1]);
+        Assert.Equal("16000k", args[IndexOf(args, "-bufsize") + 1]);
     }
 
     [Theory]
