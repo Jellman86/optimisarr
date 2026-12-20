@@ -1987,3 +1987,60 @@ test('opening a light completed row fetches its verification report and argument
   await expect(details.getByText('-c:v libx265 -crf 22')).toBeVisible()
   expect(detailRequests).toBe(1)
 })
+
+test('queue sorts completed jobs newest first by default, supports sort, search, library filter, and links to quarantine', async ({ page }) => {
+  const olderDone = {
+    ...job(10, 'Completed', true),
+    libraryId: 1,
+    relativePath: 'Films/Older Movie.mkv',
+    enqueuedAt: '2026-12-01T08:00:00Z',
+    finishedAt: '2026-12-01T09:00:00Z',
+    sourceSizeBytes: 5_000_000_000,
+    outputSizeBytes: 1_000_000_000,
+  }
+  const newerDone = {
+    ...job(20, 'Completed', true),
+    libraryId: 2,
+    relativePath: 'Photos/IMG_0091.heic',
+    enqueuedAt: '2026-12-20T08:00:00Z',
+    finishedAt: '2026-12-20T10:30:00Z',
+    sourceSizeBytes: 2_000_000,
+    outputSizeBytes: 600_000,
+  }
+  await mockWorkingQueue(page, { jobs: [olderDone, newerDone] })
+  await page.route('**/api/libraries', route => json(route, [
+    { id: 1, name: 'Films', path: '/data/films', mediaType: 'Film', enabled: true },
+    { id: 2, name: 'Photos', path: '/data/photos', mediaType: 'Photo', enabled: true },
+  ]))
+  await page.route('**/api/replacements', route => json(route, [
+    { id: 77, jobId: 20, mediaFileId: 20, status: 'Replaced' },
+  ]))
+
+  await page.goto('/#/queue')
+  await page.getByRole('button', { name: /^Completed · 2$/ }).click()
+
+  // Switching to Completed defaults to newest finished first so IMG_0091.heic leads over Older Movie.mkv.
+  const sortSelect = page.locator('[data-queue-sort]')
+  await expect(sortSelect).toHaveValue('newest_finished')
+  await expect(page.locator('#queue-list tbody tr').first()).toContainText('IMG_0091.heic')
+
+  // Switching sort to biggest saving brings Older Movie.mkv (4 GB saved) to the top.
+  await sortSelect.selectOption('largest_saving')
+  await expect(page.locator('#queue-list tbody tr').first()).toContainText('Older Movie.mkv')
+
+  // Library dropdown isolates the Photos library.
+  await page.locator('[data-queue-library]').selectOption('2')
+  await expect(page.locator('#queue-list tbody tr')).toHaveCount(1)
+  await expect(page.locator('#queue-list tbody tr').first()).toContainText('IMG_0091.heic')
+
+  // Search box filters by filename and offers Clear filters when nothing matches.
+  const search = page.locator('[data-queue-search]')
+  await search.fill('no-such-file')
+  await expect(page.getByRole('button', { name: 'Clear filters' })).toBeVisible()
+  await page.getByRole('button', { name: 'Clear filters' }).click()
+  await expect(page.locator('#queue-list tbody tr')).toHaveCount(2)
+
+  // Opening a completed job that has a Quarantine replacement links directly to its review page.
+  await page.locator('#queue-job-20').click()
+  await expect(page.locator('[data-review-in-quarantine]')).toHaveAttribute('href', '#/quarantine/77')
+})
