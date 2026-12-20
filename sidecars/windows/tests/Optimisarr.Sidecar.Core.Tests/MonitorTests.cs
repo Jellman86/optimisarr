@@ -354,6 +354,68 @@ public sealed class MonitorTests
     }
 
     [Fact]
+    public void Artwork_is_bounded_job_scoped_viewer_gated_and_preferred_as_card_backdrop()
+    {
+        var monitor = new WorkerMonitor();
+        monitor.Observe(new MonitorJob(7, "First", "hevc_nvenc", RemoteStage.Encoding, 12));
+        byte[] jpegArt = [0xff, 0xd8, 0xff, 0xe0, 1, 2, 3, 4, 5, 6, 0xff, 0xd9];
+        byte[] preview = [0xff, 0xd8, 9, 0xff, 0xd9];
+        Assert.False(monitor.PublishArtwork(7, [0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c]));
+        var oversized = new byte[MonitorProtocol.MaximumArtworkBytes + 1];
+        oversized[0] = oversized[^2] = 0xff;
+        oversized[1] = 0xd8;
+        oversized[^1] = 0xd9;
+        Assert.False(monitor.PublishArtwork(7, oversized));
+        Assert.True(monitor.PublishArtwork(7, jpegArt));
+        Assert.Null(monitor.Read(includePreviews: false).Jobs[0].ArtworkBytes);
+        Assert.Equal(jpegArt, monitor.Read(includePreviews: true).Jobs[0].ArtworkBytes);
+
+        var model = new Optimisarr.Sidecar.Tray.MonitorViewModel();
+        model.Update(new MonitorSnapshot("PC", "Working", "Ready", false, "http://test", null, null,
+            [new MonitorJob(7, "First", "hevc_nvenc", RemoteStage.Encoding, 12, preview, ArtworkBytes: jpegArt)], null, "test"));
+        Assert.Equal(jpegArt, model.CardBackdrop);
+        Assert.True(model.HasCardBackdrop);
+
+        model.Update(new MonitorSnapshot("PC", "Working", "Ready", false, "http://test", null, null,
+            [new MonitorJob(7, "First", "hevc_nvenc", RemoteStage.Encoding, 12, preview)], null, "test"));
+        Assert.Equal(preview, model.CardBackdrop);
+
+        model.ClearPreviews();
+        Assert.Null(model.Artwork);
+        Assert.Null(model.CardBackdrop);
+        Assert.False(model.HasCardBackdrop);
+
+        monitor.Complete(7, "Delivered");
+        Assert.Empty(monitor.Read(includePreviews: true).Jobs);
+    }
+
+    [Fact]
+    public void Preview_and_artwork_payloads_stay_within_the_local_pipe_limit()
+    {
+        var monitor = new WorkerMonitor();
+        monitor.RequestPreviews();
+        for (var id = 1; id <= 6; id++)
+        {
+            monitor.Observe(new MonitorJob(id, $"Synthetic job {id}", "hevc_nvenc", RemoteStage.Encoding, id));
+            var frame = new byte[MonitorProtocol.MaximumPreviewBytes];
+            frame[0] = frame[^2] = 0xff;
+            frame[1] = 0xd8;
+            frame[^1] = 0xd9;
+            var art = new byte[MonitorProtocol.MaximumArtworkBytes];
+            art[0] = art[^2] = 0xff;
+            art[1] = 0xd8;
+            art[^1] = 0xd9;
+            Assert.Equal(id <= MonitorProtocol.MaximumPreviewJobs, monitor.PublishPreview(id, frame));
+            Assert.Equal(id <= MonitorProtocol.MaximumPreviewJobs, monitor.PublishArtwork(id, art));
+        }
+        var (jobs, _) = monitor.Read(includePreviews: true);
+        Assert.Equal(MonitorProtocol.MaximumPreviewJobs, jobs.Count(job => job.ArtworkBytes is not null));
+        var bytes = System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(new MonitorSnapshot(
+            "PC", "Working", "Ready", false, "http://test", null, null, jobs, null, "test"));
+        Assert.True(bytes.Length < MonitorProtocol.MaximumResponseBytes);
+    }
+
+    [Fact]
     public void Preferences_view_model_shows_active_work_folder_concurrency_and_refusal_reasons()
     {
         var model = new Optimisarr.Sidecar.Tray.MonitorViewModel();

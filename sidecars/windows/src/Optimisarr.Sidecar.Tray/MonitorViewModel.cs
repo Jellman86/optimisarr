@@ -112,6 +112,10 @@ internal sealed class MonitorViewModel : INotifyPropertyChanged
     /// <summary>The explanation is always a problem, even while a held job keeps the chip on "Working".</summary>
     public string StatusDetailTone => Snapshot?.State == "Faulted" ? "bad" : "warn";
     public byte[]? Preview => Jobs.FirstOrDefault()?.PreviewJpeg;
+    public byte[]? Artwork => Jobs.FirstOrDefault()?.ArtworkBytes;
+    /// <summary>Subtle blurred card backdrop: prefers the title's server artwork, falling back to the live frame.</summary>
+    public byte[]? CardBackdrop => Working ? (Artwork ?? VideoPreview) : null;
+    public bool HasCardBackdrop => CardBackdrop is not null;
     public bool ActiveAudio => Jobs.FirstOrDefault()?.Kind == MediaKind.Audio;
     /// <summary>A picture only while a video job runs, as on the Mac: an idle card has no frame to show.</summary>
     public bool ShowThumbnail => Working && !ActiveAudio;
@@ -126,7 +130,7 @@ internal sealed class MonitorViewModel : INotifyPropertyChanged
     public void ClearPreviews()
     {
         if (Snapshot is null) return;
-        Snapshot = Snapshot with { Jobs = Snapshot.Jobs.Select(job => job with { PreviewJpeg = null }).ToArray() };
+        Snapshot = Snapshot with { Jobs = Snapshot.Jobs.Select(job => job with { PreviewJpeg = null, ArtworkBytes = null }).ToArray() };
         Changed();
     }
     private void Changed() => PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(null));

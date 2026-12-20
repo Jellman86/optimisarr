@@ -5,7 +5,7 @@ namespace Optimisarr.Sidecar.Core.Session;
 
 /// <summary>A local, credential-free view of the worker for its tray companion.</summary>
 public sealed record MonitorJob(int JobId, string Title, string Encoder, RemoteStage Stage, double? EncodedSeconds,
-    byte[]? PreviewJpeg = null, MediaKind Kind = MediaKind.Video);
+    byte[]? PreviewJpeg = null, MediaKind Kind = MediaKind.Video, byte[]? ArtworkBytes = null);
 public sealed record MonitorSnapshot(
     string Machine, string State, string Detail, bool Paused, string? ServerAddress,
     MachineLoad? Load, long? FreeBytes, IReadOnlyList<MonitorJob> Jobs, string? LastOutcome,
@@ -25,8 +25,9 @@ public static class MonitorProtocol
     public const byte EndPreview = 4;
     public const byte ArmShutdown = 5;
     public const byte CancelShutdown = 6;
-    public const int MaximumResponseBytes = 64 * 1024;
-    public const int MaximumPreviewBytes = 8 * 1024;
+    public const int MaximumResponseBytes = 1024 * 1024;
+    public const int MaximumPreviewBytes = 32 * 1024;
+    public const int MaximumArtworkBytes = 128 * 1024;
     public const int MaximumPreviewJobs = 4;
 
     public static string? PublicServerAddress(string? address)

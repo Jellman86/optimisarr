@@ -545,7 +545,8 @@ public static class Program
             reportJob,
             observe: monitor is null ? null : monitor.Observe,
             wantsPreview: monitor is null ? null : () => monitor.WantsPreviews,
-            publishPreview: monitor is null ? null : (jobId, jpeg) => monitor.PublishPreview(jobId, jpeg));
+            publishPreview: monitor is null ? null : (jobId, jpeg) => monitor.PublishPreview(jobId, jpeg),
+            publishArtwork: monitor is null ? null : (jobId, bytes) => monitor.PublishArtwork(jobId, bytes));
 
         Func<StoredPairing, Assignment, CancellationToken, Task<JobOutcome>> runAssignment = async (pairing, assignment, token) =>
         {

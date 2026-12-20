@@ -69,6 +69,9 @@ public final class SidecarSession: ObservableObject {
     /// open, and dropped as soon as the job ends.
     @Published public internal(set) var filmStrips: [Int: FilmStrip] = [:]
 
+    /// Optional title poster or cover art fetched from the server for each active job card.
+    @Published public internal(set) var jobArtwork: [Int: Data] = [:]
+
     /// The GPU reading taken alongside the last preview, when this Mac publishes one.
     @Published public internal(set) var gpu: GpuUsage?
 
@@ -233,6 +236,7 @@ public final class SidecarSession: ObservableObject {
     private var pairing: StoredPairing?
     private var heartbeatTask: Task<Void, Never>?
     private var jobTasks: [Int: Task<Void, Never>] = [:]
+    private var artworkTasks: [Int: Task<Void, Never>] = [:]
     /// Held while a job runs so macOS neither naps the app nor idles the machine to sleep under
     /// an encode. A lid close still sleeps the Mac; that path hands the job back first.
     private var activity: NSObjectProtocol?
@@ -539,6 +543,9 @@ public final class SidecarSession: ObservableObject {
         transferRates = [:]
         rateMeters = [:]
         filmStrips = [:]
+        for task in artworkTasks.values { task.cancel() }
+        artworkTasks = [:]
+        jobArtwork = [:]
         endActivity()
         try? store.clear()
         pairing = nil
@@ -743,6 +750,18 @@ public final class SidecarSession: ObservableObject {
             if assignment.isImage { imageJobs.insert(jobId) }
             refreshWorkingStatus()
             beginActivity()
+            let leaseId = assignment.leaseId
+            artworkTasks[jobId] = Task { [weak self] in
+                guard let self else { return }
+                let artwork = await self.client.fetchArtwork(
+                    serverAddress: pairing.serverAddress,
+                    credential: pairing.credential,
+                    leaseId: leaseId)
+                guard !Task.isCancelled, self.jobTasks[jobId] != nil else { return }
+                if let artwork {
+                    self.jobArtwork[jobId] = artwork
+                }
+            }
             // The task holds the session for the job's duration, which is intended: a job is
             // stopped by cancelling this task (see unpair), never by the session quietly going
             // away under it.
@@ -923,6 +942,9 @@ public final class SidecarSession: ObservableObject {
         transferRates[jobId] = nil
         rateMeters[jobId] = nil
         filmStrips[jobId] = nil
+        artworkTasks[jobId]?.cancel()
+        artworkTasks[jobId] = nil
+        jobArtwork[jobId] = nil
         if jobTasks.isEmpty {
             endActivity()
         } else {
@@ -1008,6 +1030,7 @@ public extension SidecarSession {
         jobStorage: [Int: WorkStorage] = [:],
         transferRates: [Int: Double] = [:],
         filmStrips: [Int: FilmStrip] = [:],
+        jobArtwork: [Int: Data] = [:],
         audioJobs: Set<Int> = [],
         imageJobs: Set<Int> = [],
         gpu: GpuUsage? = nil,
@@ -1037,6 +1060,7 @@ public extension SidecarSession {
         session.jobStorage = jobStorage
         session.transferRates = transferRates
         session.filmStrips = filmStrips
+        session.jobArtwork = jobArtwork
         session.audioJobs = audioJobs
         session.imageJobs = imageJobs
         session.gpu = gpu

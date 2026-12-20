@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 /// A grouped block of content inside the panel: the system's quiet fill, no outline.
@@ -5,15 +6,52 @@ import SwiftUI
 /// Not glass. The popover itself is glass on macOS 26, and the controls are; content sitting on
 /// glass stays a plain grouped surface, as Apple's own menus and Control Centre modules do.
 private struct MonitorCard: ViewModifier {
+    let backdrop: Data?
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
     func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
+        let image = reduceTransparency ? nil : backdrop.flatMap(NSImage.init(data:))
         content.padding(14)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(.fill.quaternary, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .background {
+                ZStack {
+                    shape.fill(.fill.quaternary)
+                    if let image {
+                        GeometryReader { proxy in
+                            Image(nsImage: image)
+                                .resizable()
+                                .scaledToFill()
+                                .frame(width: proxy.size.width, height: proxy.size.height)
+                                .clipped()
+                                .blur(radius: 18)
+                                .scaleEffect(1.18)
+                                .opacity(colorScheme == .dark ? 0.30 : 0.20)
+                        }
+                        .accessibilityHidden(true)
+                        LinearGradient(
+                            colors: [
+                                Color(nsColor: .windowBackgroundColor).opacity(colorScheme == .dark ? 0.72 : 0.84),
+                                Color(nsColor: .windowBackgroundColor).opacity(colorScheme == .dark ? 0.44 : 0.60),
+                            ],
+                            startPoint: .leading,
+                            endPoint: .trailing
+                        )
+                    }
+                }
+                .clipShape(shape)
+            }
+            .overlay {
+                if image != nil {
+                    shape.strokeBorder(Instrument.ink.opacity(colorScheme == .dark ? 0.08 : 0.06), lineWidth: 1)
+                }
+            }
     }
 }
 
 extension View {
-    func monitorCard() -> some View { modifier(MonitorCard()) }
+    func monitorCard(backdrop: Data? = nil) -> some View { modifier(MonitorCard(backdrop: backdrop)) }
 
     /// The system button for an action in the panel: glass on macOS 26, bordered before it.
     /// `prominent` is the one button that does the thing.

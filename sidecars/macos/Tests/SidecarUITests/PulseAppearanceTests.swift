@@ -115,6 +115,10 @@ struct PulseAppearanceTests {
             #expect(MenuBarIcon.artwork(dark: false, scheme: scheme).size.width > 0)
             #expect(MenuBarIcon.image(for: status, scheme: scheme).size == NSSize(width: 18, height: 18))
             #expect(MenuBarIcon.image(for: working, spin: 0.25, scheme: scheme, reduceMotion: false).size == NSSize(width: 18, height: 18))
+            #expect(MenuBarIcon.headerArtwork(for: working, spin: 0.25, dark: true, scheme: scheme, reduceMotion: false).size == NSSize(width: 48, height: 48))
+            #expect(MenuBarIcon.headerArtwork(for: working, spin: 0.25, dark: false, scheme: scheme, reduceMotion: false).size == NSSize(width: 48, height: 48))
+            #expect(MenuBarIcon.headerArtwork(for: working, spin: 0.25, dark: true, scheme: scheme, reduceMotion: true) === MenuBarIcon.artwork(dark: true, scheme: scheme))
+            #expect(MenuBarIcon.headerArtwork(for: status, spin: 0.25, dark: true, scheme: scheme, reduceMotion: false) === MenuBarIcon.artwork(dark: true, scheme: scheme))
             #expect(MenuBarIcon.appIcon(for: scheme).size == NSSize(width: 512, height: 512))
         }
     }

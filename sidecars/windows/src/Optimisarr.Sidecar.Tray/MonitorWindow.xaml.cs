@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
@@ -11,6 +12,7 @@ using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
+using System.Windows.Media.Imaging;
 using Microsoft.Win32;
 using Optimisarr.Core.Settings;
 using Optimisarr.Sidecar.Core.Session;
@@ -23,16 +25,26 @@ public partial class MonitorWindow : Window
     private readonly bool live;
     private readonly CancellationTokenSource lifetime = new();
     private readonly SemaphoreSlim requests = new(1, 1);
+    private readonly DispatcherTimer brandTimer;
+    private readonly Stopwatch brandElapsed = new();
+    private readonly Dictionary<(string Scheme, bool Light), BitmapSource[]> brandMotionFrames = new();
     private bool initialized;
     private System.Windows.Forms.Screen? anchorScreen;
     private bool positioning;
     private string colourScheme = ColourSchemes.Default;
+    private bool lightTheme;
+    private BitmapSource? staticBrandMark;
 
     public MonitorWindow(bool live = true)
     {
         this.live = live;
         InitializeComponent();
         DataContext = model;
+        brandTimer = new DispatcherTimer(DispatcherPriority.Background)
+        {
+            Interval = TimeSpan.FromMilliseconds(1000d / ActivityIconFrame.FramesPerSecond)
+        };
+        brandTimer.Tick += (_, _) => PaintBrandIcon();
         ApplyTheme();
         LoginToggle.IsChecked = live && Registry.GetValue(@"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Run", "OptimisarrSidecarTray", null) is not null;
         initialized = true;
@@ -40,11 +52,18 @@ public partial class MonitorWindow : Window
         PreviewKeyDown += (_, e) => { if (e.Key == Key.Escape) Hide(); };
         IsVisibleChanged += (_, _) =>
         {
+            UpdateBrandAnimation();
             if (!live) return;
             if (IsVisible) _ = RefreshAsync(CurrentReadCommand());
             else { model.ClearPreviews(); _ = StopPreviewsAsync(); }
         };
-        Closed += (_, _) => lifetime.Cancel();
+        if (live) SystemEvents.UserPreferenceChanged += OnUserPreferenceChanged;
+        Closed += (_, _) =>
+        {
+            brandTimer.Stop();
+            if (live) SystemEvents.UserPreferenceChanged -= OnUserPreferenceChanged;
+            lifetime.Cancel();
+        };
         SizeChanged += (_, _) => QueuePosition();
         DpiChanged += (_, _) => QueuePosition();
         if (live) _ = PollAsync();
@@ -138,11 +157,14 @@ public partial class MonitorWindow : Window
     internal void ApplyTheme(bool? forcedLight = null)
     {
         var light = forcedLight ?? (Registry.GetValue(@"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", "AppsUseLightTheme", 0) is int value && value != 0);
+        lightTheme = light;
         // Everything but the status tones is Windows' Fluent theme, following the system; only a
         // render forces a scheme (MonitorRenderer sets the application's theme mode to match).
         var brandUri = new Uri($"pack://application:,,,/Resources/{SidecarTheme.BrandMarkResource(colourScheme, light)}");
-        BrandImage.Source = new System.Windows.Media.Imaging.BitmapImage(brandUri);
-        Icon = System.Windows.Media.Imaging.BitmapFrame.Create(brandUri);
+        var mark = new BitmapImage(brandUri);
+        mark.Freeze();
+        staticBrandMark = mark;
+        Icon = BitmapFrame.Create(brandUri);
         var tokens = SidecarTheme.TokensFor(colourScheme);
         foreach (var token in tokens)
         {
@@ -164,7 +186,90 @@ public partial class MonitorWindow : Window
                 Resources[token.Key] = token.Key.EndsWith("Soft", StringComparison.Ordinal) ? SystemColors.WindowBrush : SystemColors.WindowTextBrush;
             Resources[SidecarTheme.SpectrumKey] = SystemColors.WindowTextBrush;
             Resources[SidecarTheme.MeterEdgeKey] = SystemColors.WindowTextBrush;
+            CardBackdropImage.Visibility = Visibility.Collapsed;
+            CardBackdropScrim.Fill = Brushes.Transparent;
         }
+        else
+        {
+            CardBackdropImage.Visibility = Visibility.Visible;
+            CardBackdropImage.Opacity = light ? 0.20 : 0.30;
+            var scrim = new LinearGradientBrush { StartPoint = new Point(0, 0.5), EndPoint = new Point(1, 0.5) };
+            scrim.GradientStops.Add(new GradientStop(light ? Color.FromArgb(0xD6, 0xF8, 0xF8, 0xFA) : Color.FromArgb(0xB8, 0x20, 0x20, 0x24), 0));
+            scrim.GradientStops.Add(new GradientStop(light ? Color.FromArgb(0x99, 0xF8, 0xF8, 0xFA) : Color.FromArgb(0x70, 0x20, 0x20, 0x24), 1));
+            scrim.Freeze();
+            CardBackdropScrim.Fill = scrim;
+        }
+        PaintBrandIcon();
+        UpdateBrandAnimation();
+    }
+
+    private void OnUserPreferenceChanged(object sender, UserPreferenceChangedEventArgs e)
+    {
+        Dispatcher.BeginInvoke(() =>
+        {
+            if (lifetime.IsCancellationRequested) return;
+            ApplyTheme();
+        });
+    }
+
+    private bool ShouldAnimateBrand => live && IsVisible && model.Working && SystemParameters.ClientAreaAnimation;
+
+    private void UpdateBrandAnimation()
+    {
+        if (ShouldAnimateBrand)
+        {
+            if (!brandTimer.IsEnabled)
+            {
+                brandElapsed.Restart();
+                brandTimer.Start();
+            }
+            PaintBrandIcon();
+        }
+        else
+        {
+            brandTimer.Stop();
+            if (staticBrandMark is not null) BrandImage.Source = staticBrandMark;
+        }
+    }
+
+    private void PaintBrandIcon()
+    {
+        if (!ShouldAnimateBrand)
+        {
+            if (staticBrandMark is not null) BrandImage.Source = staticBrandMark;
+            return;
+        }
+        var frames = MotionFramesFor(colourScheme, lightTheme);
+        var index = ActivityIconFrame.Index(true, true, brandElapsed.Elapsed);
+        BrandImage.Source = frames[index];
+    }
+
+    private BitmapSource[] MotionFramesFor(string scheme, bool light)
+    {
+        var key = (scheme, light);
+        if (brandMotionFrames.TryGetValue(key, out var cached)) return cached;
+        var sheetUri = new Uri($"pack://application:,,,/Resources/{SidecarTheme.BrandMotionResource(scheme, light)}");
+        var sheet = new BitmapImage();
+        sheet.BeginInit();
+        sheet.UriSource = sheetUri;
+        sheet.CacheOption = BitmapCacheOption.OnLoad;
+        sheet.EndInit();
+        sheet.Freeze();
+        var frames = new BitmapSource[ActivityIconFrame.Count];
+        for (var i = 0; i < frames.Length; i++)
+        {
+            var cropped = new CroppedBitmap(sheet, new Int32Rect(i % 11 * 48, i / 11 * 48, 48, 48));
+            cropped.Freeze();
+            frames[i] = cropped;
+        }
+        brandMotionFrames[key] = frames;
+        return frames;
+    }
+
+    private void CardBackdropLayer_SizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        if (e.NewSize.Width <= 0 || e.NewSize.Height <= 0) return;
+        CardBackdropLayer.Clip = new RectangleGeometry(new Rect(0, 0, e.NewSize.Width, e.NewSize.Height), 7, 7);
     }
 
     private async Task PollAsync()
@@ -195,13 +300,15 @@ public partial class MonitorWindow : Window
         {
             var snapshot = await MonitorClient.RequestAsync(command, lifetime.Token);
             if (!IsVisible || ActivityPage.Visibility != Visibility.Visible)
-                snapshot = snapshot with { Jobs = snapshot.Jobs.Select(job => job with { PreviewJpeg = null }).ToArray() };
+                snapshot = snapshot with { Jobs = snapshot.Jobs.Select(job => job with { PreviewJpeg = null, ArtworkBytes = null }).ToArray() };
             model.Update(snapshot);
             SetColourScheme(snapshot.ColourScheme);
+            UpdateBrandAnimation();
         }
         catch (Exception e) when (e is IOException or OperationCanceledException or UnauthorizedAccessException or System.Text.Json.JsonException)
         {
             model.Disconnect("The worker is unavailable. Live readings have been cleared; try Start worker in Preferences.");
+            UpdateBrandAnimation();
         }
         finally { requests.Release(); }
     }

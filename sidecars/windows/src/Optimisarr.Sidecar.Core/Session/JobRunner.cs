@@ -32,7 +32,8 @@ public sealed class JobRunner(
     IFramePreviewExtractor? previewExtractor = null,
     string? measurementFfmpegPath = null, bool allowLinuxDevices = false,
     PerceptualJobRuntime? perceptual = null, Guid? accountedOwner = null,
-    Action<bool, bool>? reportNativeRetirement = null, NativeScratchScope? accountingScope = null)
+    Action<bool, bool>? reportNativeRetirement = null, NativeScratchScope? accountingScope = null,
+    Action<int, byte[]>? publishArtwork = null)
 {
     /// <summary>How often new log lines go to the server, so a job can be followed as it runs.</summary>
     private static readonly TimeSpan LogInterval = TimeSpan.FromSeconds(3);
@@ -109,6 +110,7 @@ public sealed class JobRunner(
             ? new JobPreviewSampler(ffmpegPath, previewExtractor ?? new FfmpegFramePreviewExtractor(assignment.Kind == MediaKind.Audio),
                 wantsPreview, jpeg => publishPreview(assignment.JobId, jpeg))
             : null;
+        Task? artworkFetch = null;
 
         try
         {
@@ -148,6 +150,11 @@ public sealed class JobRunner(
                 ownsScratch = true;
             }
             var candidate = CandidatePath.For(candidatePrefix, assignment.OutputExtension);
+            observe?.Invoke(new MonitorJob(assignment.JobId, assignment.Title, assignment.Encoder, RemoteStage.FetchingSource, null, Kind: assignment.Kind));
+            if (publishArtwork is not null)
+            {
+                artworkFetch = FetchArtworkAsync(pairing, assignment, publishArtwork, previewLifetime.Token);
+            }
             Say(assignment, "transfer", $"fetching {assignment.Title}");
             var stageStarted = Stopwatch.GetTimestamp();
             var declaredHash = await WhileRenewing(
@@ -196,6 +203,7 @@ public sealed class JobRunner(
             }
             else if (assignment.Search is { } firstStep)
             {
+                using var searchPreviews = StartMeasuringPreviewLoop(previews, source, previewLifetime.Token);
                 var settled = await SearchAsync(
                     pairing, assignment, firstStep, scratch, source, cancellationToken);
                 if (settled.Arguments is not { Count: > 0 } chosen)
@@ -306,6 +314,7 @@ public sealed class JobRunner(
                 && assignment.Quality.Commands.Count > 0
                 && declaredHash is { Length: > 0 } boundTo)
             {
+                using var measurePreviews = StartMeasuringPreviewLoop(previews, source, previewLifetime.Token);
                 var logs = await WhileRenewing(
                     pairing, assignment, RemoteStage.Measuring, null, cancellationToken,
                     token => MeasureCandidateForVerificationAsync(assignment, scratch, source, candidate, token));
@@ -328,6 +337,7 @@ public sealed class JobRunner(
             {
                 Say(assignment, "measure", "full verification on this worker");
                 candidateHash ??= await JobTransfer.HashAsync(candidate, cancellationToken);
+                using var verifyPreviews = StartMeasuringPreviewLoop(previews, source, previewLifetime.Token);
                 var evidence = await WhileRenewing(pairing, assignment, RemoteStage.Measuring, null,
                     cancellationToken, token => native is not null
                         ? native.Tools.VerifyAsync(source, candidate, verification, declaredHash!, candidateHash, token)
@@ -380,6 +390,11 @@ public sealed class JobRunner(
         finally
         {
             previewLifetime.Cancel();
+            if (artworkFetch is not null)
+            {
+                try { await artworkFetch.WaitAsync(TimeSpan.FromSeconds(1)); }
+                catch (Exception) { }
+            }
             if (previews is not null) await previews.WaitForIdleAsync();
             if (nativeWorkspace is not null)
             {
@@ -944,6 +959,57 @@ public sealed class JobRunner(
     }
     // Progress<T> queues callbacks after a short encode can already have finished. Keeping this
     // small observer inline prevents stale encoding state arriving after verification or cleanup.
+    private async Task FetchArtworkAsync(
+        StoredPairing pairing,
+        Assignment assignment,
+        Action<int, byte[]> publish,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            var artwork = await client.ArtworkAsync(pairing, assignment.LeaseId, cancellationToken);
+            if (artwork is { Bytes.Length: > 0 and <= MonitorProtocol.MaximumArtworkBytes }
+                && !cancellationToken.IsCancellationRequested)
+            {
+                publish(assignment.JobId, artwork.Bytes);
+            }
+        }
+        catch (Exception)
+        {
+            // Artwork is optional decoration for the local tray card; never disrupt the job.
+        }
+    }
+
+    private static IDisposable? StartMeasuringPreviewLoop(
+        JobPreviewSampler? previews, string source, CancellationToken parentToken)
+    {
+        if (previews is null) return null;
+        var cts = CancellationTokenSource.CreateLinkedTokenSource(parentToken);
+        var token = cts.Token;
+        _ = Task.Run(async () =>
+        {
+            double[] offsets = [0, 10, 20, 30, 45];
+            var step = 0;
+            while (!token.IsCancellationRequested)
+            {
+                await previews.TrySampleAsync(source, offsets[step % offsets.Length], token);
+                step++;
+                try { await Task.Delay(TimeSpan.FromSeconds(2), token); }
+                catch (OperationCanceledException) { return; }
+            }
+        }, CancellationToken.None);
+        return new CancelOnDispose(cts);
+    }
+
+    private sealed class CancelOnDispose(CancellationTokenSource cts) : IDisposable
+    {
+        public void Dispose()
+        {
+            cts.Cancel();
+            cts.Dispose();
+        }
+    }
+
     private sealed class InlineProgress(Action<double> report) : IProgress<double>
     {
         public void Report(double value) => report(value);
