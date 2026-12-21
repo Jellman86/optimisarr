@@ -3,10 +3,13 @@ using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Optimisarr.Api.Diagnostics;
 using Optimisarr.Api.Library;
+using Optimisarr.Api.Logging;
 using Optimisarr.Api.Stats;
 using Optimisarr.Core.Domain;
+using Optimisarr.Core.Logging;
 using Optimisarr.Core.Tools;
 using Optimisarr.Data;
+using Optimisarr.Tests.Logging;
 
 namespace Optimisarr.Tests;
 
@@ -105,6 +108,47 @@ public sealed class DiagnosticsTests : IDisposable
 
         // The whole bundle, serialized, must never carry the Arr API key.
         Assert.DoesNotContain("TOP-SECRET-KEY", JsonSerializer.Serialize(bundle));
+    }
+
+    [Fact]
+    public async Task BuildAsync_reads_recent_failed_logs_from_job_log_store_and_falls_back_to_legacy_process_log()
+    {
+        await using var host = await LogTestHost.CreateAsync();
+        var now = DateTimeOffset.UtcNow;
+        int newJobId;
+        int legacyJobId;
+        await using (var db = new OptimisarrDbContext(_options))
+        {
+            var library = new Library { Name = "TV", Path = "/data/tv" };
+            db.Libraries.Add(library);
+            await db.SaveChangesAsync();
+            var file = new MediaFile { LibraryId = library.Id, Path = "/data/tv/ep1.mkv", RelativePath = "ep1.mkv", SizeBytes = 1, Status = MediaFileStatus.Probed };
+            db.MediaFiles.Add(file);
+            await db.SaveChangesAsync();
+
+            var newJob = new Job { MediaFileId = file.Id, LibraryId = library.Id, Status = JobStatus.Failed, ErrorMessage = "Encode failed", EnqueuedAt = now.AddMinutes(-5), FinishedAt = now };
+            var legacyJob = new Job { MediaFileId = file.Id, LibraryId = library.Id, Status = JobStatus.Failed, ErrorMessage = "Old failure", ProcessLog = "legacy stderr output", EnqueuedAt = now.AddMinutes(-10), FinishedAt = now.AddMinutes(-1) };
+            db.Jobs.AddRange(newJob, legacyJob);
+            await db.SaveChangesAsync();
+            newJobId = newJob.Id;
+            legacyJobId = legacyJob.Id;
+        }
+
+        host.Store.Begin(newJobId, now.AddMinutes(-5), isNew: true);
+        host.Store.Append(newJobId, new(now, 1, JobLogEntry.ServerSource, JobLogLevel.Error, JobLogKind.Step, "job.failed", "ffmpeg failed with exit code 1"));
+
+        await using var readDb = new OptimisarrDbContext(_options);
+        var environment = new DiagnosticsEnvironment("TestOS", ".NET", "/config", true);
+        var hardware = new HardwareCapabilityResult([], [], NvidiaRuntimeAvailable: false, DriDeviceAvailable: false, Error: null);
+        var bundle = await DiagnosticsQueries.BuildAsync(
+            readDb, new SettingsStore(readDb), new LifetimeStatsStore(readDb),
+            toolChecks: [], hardware, environment, "1.2.3.4", CancellationToken.None, host.Store);
+
+        Assert.Equal(2, bundle.RecentLogs.Count);
+        Assert.Equal(newJobId, bundle.RecentLogs[0].JobId);
+        Assert.Contains("ffmpeg failed with exit code 1", bundle.RecentLogs[0].Log);
+        Assert.Equal(legacyJobId, bundle.RecentLogs[1].JobId);
+        Assert.Equal("legacy stderr output", bundle.RecentLogs[1].Log);
     }
 
     public void Dispose() => _connection.Dispose();

@@ -1,16 +1,16 @@
 <script lang="ts">
   import { onMount, tick, untrack, type Component } from 'svelte'
+  import { api } from './lib/api'
   import { i18n } from './lib/i18n/i18n.svelte'
   import { router, layout, theme } from './lib/stores/ui.svelte'
   import { activity } from './lib/stores/activity.svelte'
   import { favicon } from './lib/stores/favicon.svelte'
-  import { brand } from './lib/stores/brand.svelte'
   import { auth } from './lib/stores/auth.svelte'
   import { setup } from './lib/stores/setup.svelte'
   import Sidebar from './lib/components/Sidebar.svelte'
   import BrandMark from './lib/components/BrandMark.svelte'
   import Icon from './lib/components/Icon.svelte'
-  import DiagnosticCaptureBanner from './lib/components/DiagnosticCaptureBanner.svelte'
+  import PagePending from './lib/components/PagePending.svelte'
   import StatusStrip from './lib/components/StatusStrip.svelte'
   import ShortcutsDialog from './lib/components/ShortcutsDialog.svelte'
   import QuickJumpDialog from './lib/components/QuickJumpDialog.svelte'
@@ -76,7 +76,9 @@
   let pageKey = $derived.by(() => {
     const path = router.path
     if (path.startsWith('/settings') || path.startsWith('/tools')) return '/settings'
-    if (path === '/queue' || path === '/queue/failures') return '/queue'
+    // A list and the page for one of its items share a component, so the list keeps its place.
+    if (path === '/queue' || path.startsWith('/queue/')) return '/queue'
+    if (path === '/inventory' || /^\/inventory\/\d+$/.test(path)) return '/inventory'
     if (path === '/quarantine' || path.startsWith('/quarantine/')) return '/quarantine'
     const libraryEditor = path.match(/^\/libraries\/(?:new|\d+\/configure)(?:\/|$)/)
     if (libraryEditor) return libraryEditor[0].replace(/\/$/, '')
@@ -131,6 +133,21 @@
       const heading = main.querySelector<HTMLElement>('[data-page-heading]') ?? main.querySelector<HTMLElement>('h1[tabindex]')
       heading?.focus({ preventScroll: true })
     })
+  })
+
+  // The phone drawer covers the page, so focus goes into it and returns to the button that opened
+  // it. Choosing another page is the exception: its heading takes focus above.
+  let menuButton = $state<HTMLButtonElement>()
+  let drawerOpenedOn: string | null = null
+  $effect(() => {
+    if (layout.mobileOpen) {
+      drawerOpenedOn = untrack(() => pageKey)
+      void tick().then(() => document.querySelector<HTMLElement>('.app-rail button')?.focus({ preventScroll: true }))
+    } else if (drawerOpenedOn !== null) {
+      const stayed = drawerOpenedOn === untrack(() => pageKey)
+      drawerOpenedOn = null
+      if (stayed) void tick().then(() => menuButton?.focus({ preventScroll: true }))
+    }
   })
 
   // Keyboard shortcuts belong to the signed-in application only. Each one moves, finds, selects
@@ -245,10 +262,16 @@
     void auth.check()
   })
 
+  let appearanceLoaded = false
   $effect(() => {
     if (auth.canUseApp) {
       favicon.start()
-      void brand.sync()
+      if (!appearanceLoaded) {
+        appearanceLoaded = true
+        void api.appearance().then((result) => {
+          if (result.colourScheme) theme.applyServerScheme(result.colourScheme, { respectLocalChoice: true })
+        }).catch(() => {})
+      }
       if (!setup.checked && !setup.loading) void setup.load().catch(() => {})
       else if (setup.checked && !setup.required) { activity.start() }
     }
@@ -364,17 +387,17 @@
 
   <!-- min-w-0 is essential: without it this flex child sizes to its widest content
        (tables, grids) and pushes the page off-screen to the right on small viewports. -->
-  <div class="flex min-w-0 flex-1 flex-col md:app-tray md:overflow-hidden md:rounded-[18px]">
+  <div inert={layout.mobileOpen} class="flex min-w-0 flex-1 flex-col md:app-tray md:overflow-hidden md:rounded-[18px]">
     <!-- Mobile top bar: hamburger + brand + theme. Hidden once the sidebar is in-flow (md+). -->
     <header
       class="flex items-center gap-3 bg-glass px-4 py-3 shadow-[var(--lift-1)] md:hidden"
     >
-      <button class="btn btn-ghost btn-icon" aria-label={i18n.m.nav.open_menu} onclick={() => layout.toggleMobile()}>
+      <button bind:this={menuButton} class="btn btn-ghost btn-icon" aria-label={i18n.m.nav.open_menu} onclick={() => layout.toggleMobile()}>
         <svg class="h-6 w-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
           <path stroke-linecap="round" stroke-linejoin="round" d="M4 6h16M4 12h16M4 18h16" />
         </svg>
       </button>
-      <button class="focus-ring flex items-center gap-2 rounded-md px-1" onclick={() => router.go('/')}>
+      <button class="touch-target focus-ring flex items-center gap-2 rounded-md px-1" onclick={() => router.go('/')}>
         <BrandMark class="h-7 w-7" />
         <span class="font-bold tracking-tight text-ink">Optimisarr</span>
       </button>
@@ -395,7 +418,6 @@
     >
       <div class="page-frame py-4 sm:py-6 lg:py-8">
         <StatusStrip />
-        <DiagnosticCaptureBanner />
         {#key pageKey}
           {#if Page}
             <Page />
@@ -405,9 +427,7 @@
               <button type="button" class="btn btn-primary" onclick={() => location.reload()}>{i18n.m.common.reload_page}</button>
             </div>
           {:else}
-            <div class="page-pending" role="status">
-              <span class="page-pending-label text-body text-ink-3">{i18n.m.common.loading_short}</span>
-            </div>
+            <PagePending />
           {/if}
         {/key}
       </div>

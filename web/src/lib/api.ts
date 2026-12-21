@@ -533,6 +533,16 @@ export type PlaybackHold = {
   paused: boolean
 }
 
+export type LibrarySaving = {
+  libraryId: number
+  libraryName: string
+  mediaType: string
+  bytesSaved: number
+  originalBytes: number
+  optimisedBytes: number
+  filesOptimised: number
+}
+
 export type Stats = {
   bytesSaved: number
   originalBytes: number
@@ -548,6 +558,7 @@ export type Stats = {
   libraries: number
   enabledLibraries: number
   discoveredFiles: number
+  byLibrary?: LibrarySaving[]
 }
 
 export type VerificationCheck = {
@@ -860,6 +871,8 @@ export type Job = {
   acceptedBelowTargetAt?: string | null
   /** For a failed job whose only miss is picture quality: whether it may be accepted, and by how much it fell short. */
   belowTarget?: BelowTarget | null
+  /** True on job detail when a completed save-elsewhere output still exists and can be compared against the original. */
+  savedElsewhereOutput?: boolean
 }
 
 export type BelowTargetShortfall = { target: 'HarmonicMean' | 'FifthPercentile'; score: number; minimum: number }
@@ -1090,7 +1103,7 @@ export type WorkerUpdate = {
 export type WorkerJob = {
   jobId: number
   relativePath: string | null
-  /** "Claimed" until the worker first reports, then FetchingSource | Encoding | Delivering. */
+  /** "Claimed" until the worker first reports, then FetchingSource | Encoding | Measuring | Delivering. */
   stage: string
   progress: number
 }
@@ -1343,57 +1356,58 @@ export type BrowseResponse = {
   directories: { name: string; path: string }[]
 }
 
-export type DiagnosticCapture = {
-  id: string
-  startedAt: string
-  expiresAt: string | null
-  stoppedAt: string | null
-  scopedJobId: number | null
-  includePaths: boolean
-  eventsStored: number
-  maximumEvents: number
-  eventLimitReached: boolean
-  status: 'Recording' | 'Stopped' | 'Expired'
-  persistAcrossRestart: boolean
-  pinned: boolean
-  retentionDays: number
-  failureRetentionDays: number
-  maximumBytes: number
-  bytesStored: number
-  retainUntil: string | null
+/** One line of a job's log, or of the server's. Attempt 0 is the time before the first attempt. */
+export type LogEntry = {
+  time: string
+  attempt: number
+  source: string
+  level: 'Info' | 'Warning' | 'Error'
+  kind: 'Step' | 'Result' | 'Command' | 'Output'
+  code: string
+  text: string
+  values: Record<string, string> | null
 }
 
-async function diagnosticBundle(sessionId: string, jobId?: number, workerId?: number, fromUtc?: string, toUtc?: string): Promise<Blob> {
-  const query = new URLSearchParams()
-  if (workerId != null) query.set('workerId', String(workerId))
-  if (fromUtc) query.set('fromUtc', fromUtc)
-  if (toUtc) query.set('toUtc', toUtc)
-  const route = jobId != null ? `/jobs/${jobId}/bundle` : `/bundle?${query}`
-  const response = await fetch(`/api/diagnostics/capture/${encodeURIComponent(sessionId)}${route}`, {
-    headers: authorizedHeaders(),
-  })
-  if (response.status === 401) handleAuthRequired()
-  if (!response.ok) {
-    const payload = tryParseJson(await response.text())
-    throw new Error(apiErrorMessage(payload, response.status))
-  }
-  return response.blob()
+export type LogPage = {
+  state: 'Available' | 'Empty' | 'Earlier' | 'BeforeLogs' | 'Removed' | 'Unavailable'
+  entries: LogEntry[]
+  /** Pass as `before` for the lines above these, and `end` as `after` for what comes next. */
+  start: string | null
+  end: string | null
+  hasEarlier: boolean
+  /** The position asked for has gone, so this page replaces what is on screen. */
+  restarted: boolean
+  problems: number
+  attempts: number
+  earlierText: string | null
 }
 
-async function waitForDiagnosticUploads(sessionId: string): Promise<void> {
-  const deadline = Date.now() + 35000
-  while (Date.now() < deadline) {
-    let workers: { state: string }[]
-    try {
-      workers = await request<{ state: string }[]>(`/api/diagnostics/capture/${encodeURIComponent(sessionId)}/participants`,
-        { signal: AbortSignal.timeout(Math.max(1, Math.min(5000, deadline - Date.now()))) })
-    } catch {
-      // The bundle itself discloses pending evidence even when collection status is unavailable.
-      return
-    }
-    if (!workers.some(worker => worker.state === 'MirroredLocalEvidenceMayBePending' || worker.state === 'NoLocalEvidenceReceived')) return
-    await new Promise(resolve => window.setTimeout(resolve, 1000))
-  }
+export type LogQuery = { after?: string; before?: string; limit?: number; problems?: boolean; q?: string; hideNames?: boolean; format?: 'text' | 'json' }
+
+/** A job's log, a worker's operational log, or the server's own. */
+export type LogSource = { job: number } | { worker: number } | 'server'
+
+export type LogSetting<T> = { value: T; source: 'Default' | 'Saved' | 'Environment'; variable: string; variableInvalid: boolean }
+
+export type LoggingSettings = {
+  level: LogSetting<'Normal' | 'Verbose'>
+  folder: LogSetting<string>
+  keepDays: LogSetting<number>
+  maxMegabytes: LogSetting<number>
+  defaultFolder: string
+  storage: { folder: string; usingFallback: boolean; unavailable: boolean; usedBytes: number }
+}
+
+function logUrl(source: LogSource, query: LogQuery, entries: boolean): string {
+  const parameters = new URLSearchParams()
+  for (const [key, value] of Object.entries(query))
+    if (value !== undefined && value !== false && value !== '') parameters.set(key, String(value))
+  const base = source === 'server'
+    ? '/api/logs/server'
+    : 'job' in source
+      ? `/api/jobs/${source.job}/log`
+      : `/api/workers/${source.worker}/log`
+  return `${base}${entries ? '/entries' : ''}?${parameters}`
 }
 
 function authorizedHeaders(init?: RequestInit): Headers {
@@ -1449,6 +1463,8 @@ function apiErrorMessage(payload: unknown, status: number): string {
     case 'library.notFound': return t(i18n.m.common.api_library_not_found, args)
     case 'library.validation': return i18n.m.common.api_library_invalid
     case 'library.pathConflict': return t(i18n.m.common.api_library_conflict, args)
+    case 'library.delete.originalsInQuarantine': return t(i18n.m.common.api_library_delete_quarantine, args)
+    case 'library.delete.workInUse': return i18n.m.common.api_library_delete_work
     case 'library.pathMissing': return t(i18n.m.common.api_library_path_missing, args)
     case 'library.targetFolder.insideLibrary': return t(i18n.m.filesChoice.folder_inside_library, args)
     case 'library.targetFolder.workFolder': return i18n.m.filesChoice.folder_work
@@ -1500,6 +1516,14 @@ function apiErrorMessage(payload: unknown, status: number): string {
     case 'settings.imageSsim.range': return i18n.m.settings.validation_ssim
     case 'settings.quarantineRetention.nonNegative': return i18n.m.settings.validation_cleanup
     case 'settings.cleanupPreviewChanged': return i18n.m.settings.cleanup_preview_changed
+    case 'job.noLog': return i18n.m.log.removed
+    case 'settings.logging.setByEnvironment': return t(i18n.m.settings.set_by_variable, args)
+    case 'settings.logging.keepDaysInvalid': return t(i18n.m.settings.logging_keep_invalid, args)
+    case 'settings.logging.maxMegabytesInvalid': return t(i18n.m.settings.logging_max_invalid, args)
+    case 'settings.logging.folderNotAbsolute': return i18n.m.settings.logging_folder_absolute
+    case 'settings.logging.folderInLibrary': return i18n.m.settings.logging_folder_library
+    case 'settings.logging.folderInWork': return i18n.m.settings.logging_folder_work
+    case 'settings.logging.folderNotWritable': return i18n.m.settings.logging_folder_unwritable
     case 'queue.resumeFailed': return i18n.m.queue.error_pause
     case 'settings.encoderMode.invalid': return i18n.m.settings.validation_encoder
     case 'settings.import.invalid': return i18n.m.settings.validation_import
@@ -1564,17 +1588,6 @@ export const api = {
   saveExactDuplicateReview: (id: number, reviewKey: string, choice: 'Keep' | 'Ignore' | 'Review', keepIds: number[] = []) =>
     request<void>(`/api/libraries/${id}/duplicates/review`, { method: 'PUT', body: JSON.stringify({ reviewKey, choice, keepIds }) }),
   cancelExactDuplicates: (id: number) => request<void>(`/api/libraries/${id}/duplicates`, { method: 'DELETE' }),
-  diagnosticParticipants: (id: string) => request<{ workerId: number; state: string }[]>(`/api/diagnostics/capture/${encodeURIComponent(id)}/participants`),
-  diagnosticCaptures: (jobId?: number) => request<DiagnosticCapture[]>(`/api/diagnostics/captures${jobId == null ? '' : `?jobId=${jobId}`}`),
-  pinDiagnosticCapture: (id: string, pinned: boolean) => request<void>(`/api/diagnostics/capture/${encodeURIComponent(id)}/pin`, { method: 'PUT', body: JSON.stringify({ pinned }) }),
-  deleteDiagnosticCapture: (id: string) => request<void>(`/api/diagnostics/capture/${encodeURIComponent(id)}`, { method: 'DELETE' }),
-  diagnosticCapture: () => request<DiagnosticCapture | null>('/api/diagnostics/capture'),
-  startDiagnosticCapture: (body: { durationHours: number | null; scopedJobId: number | null; includePaths: boolean; persistAcrossRestart?: boolean; retentionDays?: number; failureRetentionDays?: number; maximumBytes?: number }) =>
-    request<DiagnosticCapture>('/api/diagnostics/capture', { method: 'POST', body: JSON.stringify(body) }),
-  stopDiagnosticCapture: (id: string) =>
-    request<DiagnosticCapture>(`/api/diagnostics/capture/${encodeURIComponent(id)}/stop`, { method: 'POST' }),
-  diagnosticBundle,
-  waitForDiagnosticUploads,
   health: () => request<Health>('/api/health'),
   authStatus: () => request<AuthStatus>('/api/auth/status'),
   setup: () => request<SetupState>('/api/setup'),
@@ -1648,6 +1661,9 @@ export const api = {
     request<Candidate[]>(`/api/candidates${libraryId ? `?libraryId=${libraryId}` : ''}`),
   candidateSummary: () => request<CandidateSummary[]>('/api/candidates/summary'),
 
+  /** One file paired with its verdict, for the file's own page. */
+  inventoryFile: (id: number) => request<InventoryRow>(`/api/inventory/${id}`),
+
   // The paginated Inventory view: a page of files with their verdicts, plus per-filter counts.
   inventory: (params: { libraryId?: number; show?: InventoryFilter; search?: string; interlaced?: boolean; sort?: InventorySort; page?: number; pageSize?: number }) => {
     const q = new URLSearchParams()
@@ -1675,9 +1691,6 @@ export const api = {
   dryRunUnlockEffects: () => request<DryRunUnlockEffects>('/api/settings/dry-run-unlock'),
   saveSettings: (body: Settings) =>
     request<Settings>('/api/settings', { method: 'PUT', body: JSON.stringify(body) }),
-  appearance: () => request<{ brandStyle: string }>('/api/settings/appearance'),
-  saveAppearance: (brandStyle: string) =>
-    request<{ brandStyle: string }>('/api/settings/appearance', { method: 'PUT', body: JSON.stringify({ brandStyle }) }),
   timedCleanupPreview: () => request<TimedCleanupPreview>('/api/settings/cleanup'),
   runTimedCleanup: (confirmedPreview: TimedCleanupPreview) =>
     request<TimedCleanupRunResult>('/api/settings/cleanup', {
@@ -1752,14 +1765,23 @@ export const api = {
   /** Only jobs with work outstanding. The unfiltered call returns the entire job history. */
   liveJobs: () => request<Job[]>('/api/jobs?live=true'),
   jobFailures: () => request<FailureGroup[]>('/api/jobs/failures'),
-  // The captured ffmpeg log is plain text, and 404s when a job has none — return null rather than throw.
-  jobLog: async (id: number): Promise<string | null> => {
-    const response = await fetch(`/api/jobs/${id}/log`, { headers: authorizedHeaders() })
-    if (response.status === 404) return null
+  logEntries: (source: LogSource, query: LogQuery = {}) => request<LogPage>(logUrl(source, query, true)),
+  /** Every matching line as a file or plain text, not only those loaded on screen. */
+  logFile: async (source: LogSource, query: LogQuery): Promise<Blob> => {
+    const response = await fetch(logUrl(source, query, false), { headers: authorizedHeaders() })
     if (response.status === 401) handleAuthRequired()
-    if (!response.ok) throw new Error(`Request failed with ${response.status}`)
-    return response.text()
+    if (!response.ok) throw new Error(apiErrorMessage(tryParseJson(await response.text()), response.status))
+    return response.blob()
   },
+  loggingSettings: () => request<LoggingSettings>('/api/settings/logging'),
+  saveLoggingSettings: (body: { level?: string; folder?: string; keepDays?: number; maxMegabytes?: number }) =>
+    request<LoggingSettings>('/api/settings/logging', { method: 'PUT', body: JSON.stringify(body) }),
+  appearance: () => request<{ brandStyle: string; colourScheme?: string | null }>('/api/settings/appearance'),
+  saveAppearance: (colourScheme: string) =>
+    request<{ brandStyle: string; colourScheme?: string | null }>('/api/settings/appearance', {
+      method: 'PUT',
+      body: JSON.stringify({ brandStyle: 'pulse', colourScheme }),
+    }),
   cancelJob: (id: number) => request<{ id: number; status: string }>(`/api/jobs/${id}/cancel`, { method: 'POST' }),
   approveSizePreflight: (id: number) => request<{ id: number; status: string }>(`/api/jobs/${id}/approve-size-preflight`, { method: 'POST' }),
   removeJob: (id: number) => request<void>(`/api/jobs/${id}`, { method: 'DELETE' }),

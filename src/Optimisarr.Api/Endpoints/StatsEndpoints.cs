@@ -3,6 +3,7 @@ using System.Runtime.InteropServices;
 using Microsoft.AspNetCore.StaticFiles;
 using Microsoft.EntityFrameworkCore;
 using Optimisarr.Api.Diagnostics;
+using Optimisarr.Api.Logging;
 using Optimisarr.Api.Endpoints;
 using Optimisarr.Api.Library;
 using Optimisarr.Api.Metrics;
@@ -59,6 +60,7 @@ internal static class StatsEndpoints
             LifetimeStatsStore lifetimeStats,
             ToolDetectionService tools,
             HardwareCapabilityService hardware,
+            JobLogStore logStore,
             CancellationToken cancellationToken) =>
         {
             var environment = new DiagnosticsEnvironment(
@@ -71,7 +73,7 @@ internal static class StatsEndpoints
             var hardwareCapability = await hardware.DetectAsync(cancellationToken, forceRefresh: false);
 
             return Results.Ok(await DiagnosticsQueries.BuildAsync(
-                db, settings, lifetimeStats, toolChecks, hardwareCapability, environment, version, cancellationToken));
+                db, settings, lifetimeStats, toolChecks, hardwareCapability, environment, version, cancellationToken, logStore));
         })
         .WithName("GetDiagnostics");
 

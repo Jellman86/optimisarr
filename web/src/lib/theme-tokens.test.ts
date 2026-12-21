@@ -4,7 +4,7 @@ import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { join, relative } from 'node:path'
 
 // The theme lives in one place: app.css defines an ink scale, a surface set and five tones,
-// and both colour schemes swap as a set. A component that spells out its own light and dark
+// and all colour schemes swap as a set. A component that spells out its own light and dark
 // colours (`text-slate-500 dark:text-slate-400`) has opted out of that — it will not follow
 // a palette change, and it is one more pair to keep in step by hand. This test keeps the
 // opt-outs at zero.
@@ -96,24 +96,48 @@ function contrast(a: string, b: string): number {
   return (x + 0.05) / (y + 0.05)
 }
 
-function scheme(css: string, selector: RegExp): Record<string, string> {
-  const start = css.search(selector)
-  assert.ok(start >= 0, `no ${selector} block in app.css`)
-  const block = css.slice(start, css.indexOf('\n}', start))
-  return Object.fromEntries([...block.matchAll(/--([a-z0-9-]+):\s*(#[0-9a-f]{6})\s*;/gi)].map((m) => [m[1], m[2]]))
+// Enhanced mode changes the painted encoding band to stripes and adds shape cues.
+// Resolve the shared tokens and each override in stylesheet order.
+function* palettes(css: string) {
+  function tokens(selector: string) {
+    const start = css.indexOf('\n' + selector)
+    assert.ok(start >= 0, `no ${selector} block in app.css`)
+    const block = css.slice(start, css.indexOf('\n}', start))
+    return Object.fromEntries([...block.matchAll(/--([a-z0-9-]+):\s*([^;]+);/gi)].map((m) => [m[1], m[2]]))
+  }
+
+  for (const scheme of ['pulse', 'green', 'blue']) for (const dark of [false, true]) {
+    const base = dark ? 'html.dark' : ':root'
+    const values = { ...tokens(':root {'), ...(dark && tokens('html.dark,')) }
+    if (scheme !== 'pulse') Object.assign(values, tokens(`${base}[data-scheme="${scheme}"]`))
+    for (const key in values) values[key] = values[key].replace(/^var\(--([a-z0-9-]+)\)$/, (_, name) => values[name])
+    for (const enhanced of [false, true]) {
+      const name = `${scheme} ${dark ? 'dark' : 'light'}${enhanced ? ' enhanced' : ''}`
+      yield { name, tokens: values, enhanced }
+    }
+  }
 }
 
 test('state colours stay distinguishable for colour-blind readers and legible on a panel', () => {
   const css = readFileSync(join(root, 'app.css'), 'utf8')
   const problems: string[] = []
-  for (const [name, selector] of [['light', /^:root\s*\{/m], ['dark', /^html\.dark\b/m]] as const) {
-    const tokens = scheme(css, selector)
+  for (const { name, tokens } of palettes(css)) {
     const states = ['ok', 'warn', 'bad'] as const
-    for (const state of [...states, 'accent', 'ink-3']) {
-      assert.ok(tokens[state], `${name}: --${state} must be a six-digit hex`)
+    for (const state of [...states, 'accent', 'pulse-orchid', 'ink-3']) {
+      assert.match(tokens[state], /^#[0-9a-f]{6}$/i, `${name}: --${state} must be a six-digit hex`)
       const ratio = contrast(tokens[state], tokens.panel)
       if (ratio < 4.5) problems.push(`${name}: --${state} on --panel is ${ratio.toFixed(2)}:1`)
     }
+    for (const surface of ['panel', 'raised']) {
+      assert.ok(contrast(tokens['accent-fill'], tokens[surface]) >= 3, name + ' primary controls need a visible edge on ' + surface)
+    }
+    assert.ok(contrast(tokens.ok, tokens['ok-on']) >= 3, name + ' success check must be visible')
+    assert.ok(contrast(tokens['accent-strong'], tokens['control-on']) >= 4.5, name + ' selected segment')
+    for (const tone of [...states, 'accent']) {
+      const soft = over(tokens[tone + '-soft'], tokens.panel)
+      assert.ok(contrast(tokens[tone + '-strong'], soft) >= 4.5, name + ' ' + tone + ' badge')
+    }
+    assert.ok(contrast(tokens.warn, tokens.ground) >= 4.5, name + ' warnings must be legible on the page')
     for (const fill of ['accent-fill', 'accent-fill-hi'] as const) {
       assert.ok(tokens[fill] && tokens['accent-on'], `${name}: --${fill} and --accent-on must be six-digit hex`)
       const ratio = contrast(tokens['accent-on'], tokens[fill])
@@ -132,6 +156,13 @@ test('state colours stay distinguishable for colour-blind readers and legible on
     }
   }
   assert.deepEqual(problems, [])
+})
+
+test('success and progress share the selected accent, with a check to distinguish success', () => {
+  const css = readFileSync(join(root, 'app.css'), 'utf8')
+  for (const { name, tokens } of palettes(css)) {
+    for (const part of ['', '-strong', '-soft', '-line']) assert.equal(tokens[`ok${part}`], tokens[`accent${part}`], `${name}: --ok${part}`)
+  }
 })
 
 // A control that is not text still has to be seen to be used: a field's edge, the track of a
@@ -154,22 +185,31 @@ function over(top: string, surface: string): string {
   const mix = [r, g, b].map((c, i) => Math.round(c * a + base[i] * (1 - a)))
   return `#${mix.map((c) => c.toString(16).padStart(2, '0')).join('')}`
 }
-function colours(css: string, selector: RegExp): Record<string, string> {
-  const start = css.search(selector)
-  assert.ok(start >= 0, `no ${selector} block in app.css`)
-  const block = css.slice(start, css.indexOf('\n}', start))
-  return Object.fromEntries([...block.matchAll(/--([a-z0-9-]+):\s*(#[0-9a-f]{6}|rgba?\([^)]*\))\s*;/gi)].map((m) => [m[1], m[2]]))
-}
 
-test('controls that are not text clear 3:1 on the surfaces they sit on, in both schemes', () => {
+test('controls that are not text clear 3:1 on the surfaces they sit on, in every scheme', () => {
   const css = readFileSync(join(root, 'app.css'), 'utf8')
   const directFloors: [token: string, surfaces: string[]][] = [
+    ['accent', ['sunken']],
+    ['pulse-orchid', ['sunken']],
     ['switch-off', ['panel']],
     ['focus', ['panel', 'ground']],
   ]
   const problems: string[] = []
-  for (const [name, selector] of [['light', /^:root\s*\{/m], ['dark', /^html\.dark\b/m]] as const) {
-    const tokens = colours(css, selector)
+  for (const { name, tokens, enhanced } of palettes(css)) {
+    const stops = tokens['pulse-spectrum'].match(/#[0-9a-f]{6}/gi) ?? []
+    assert.ok(stops.length >= 2, name + ' must define the Pulse band')
+    const encoding = enhanced ? [tokens.accent] : stops
+    for (const surface of ['panel', 'raised']) {
+      const track = over(tokens.lit, tokens[surface])
+      for (const stop of encoding) assert.ok(contrast(stop, track) >= 3, name + ' encoding contrast at ' + stop)
+    }
+    for (const stop of stops) {
+      assert.ok(contrast(stop, tokens.panel) >= 3, name + ' savings chart must stand out at ' + stop)
+    }
+    for (const surface of ['panel', 'raised']) {
+      const track = over(tokens.lit, tokens[surface])
+      assert.ok(contrast(tokens.accent, track) >= 3, name + ' progress must stand out against the track')
+    }
     for (const [token, surfaces] of directFloors) {
       assert.ok(tokens[token], `${name}: --${token} must be defined`)
       for (const surface of surfaces) {
@@ -265,11 +305,43 @@ test('transitions take their durations from the motion tokens', () => {
   assert.deepEqual(offenders, [], `raw durations found; use var(--motion-fast|base|slow) or motionMs():\n${offenders.join('\n')}`)
 })
 
+test('every word on a working card stays readable over any film still', () => {
+  const css = readFileSync(join(root, 'app.css'), 'utf8')
+  for (const { name, tokens } of palettes(css)) {
+    // The tint is laid over the picture, so the two extremes a picture can be bound the rest.
+    for (const picture of ['#000000', '#ffffff']) {
+      const surface = over(tokens['film-tint'], picture)
+      for (const ink of ['ink', 'ink-2', 'ink-3', 'ink-4', 'accent', 'warn']) {
+        const ratio = contrast(tokens[ink], surface)
+        assert.ok(ratio >= 4.5, `${name}: --${ink} over a ${picture} still is ${ratio.toFixed(2)}:1`)
+      }
+    }
+  }
+})
+
+test('the foot of a working card and the name on the freed gauge stay readable', () => {
+  const css = readFileSync(join(root, 'app.css'), 'utf8')
+  for (const { name, tokens } of palettes(css)) {
+    // The foot is drawn on the plain sunken fill, never on the picture.
+    for (const ink of ['ink', 'ink-2', 'accent', 'warn', 'bad']) {
+      const ratio = contrast(tokens[ink], tokens.sunken)
+      assert.ok(ratio >= 4.5, `${name}: --${ink} on --sunken is ${ratio.toFixed(2)}:1`)
+    }
+    // The words start at the band's first colour and, at the narrowest width that shows them,
+    // end before its last.
+    const stops = tokens['pulse-spectrum'].match(/#[0-9a-f]{6}/gi) ?? []
+    for (const stop of stops.slice(0, -1)) {
+      const ratio = contrast(tokens['ok-on'], stop)
+      assert.ok(ratio >= 4.5, `${name}: --ok-on on ${stop} is ${ratio.toFixed(2)}:1`)
+    }
+  }
+})
+
 const budgets = {
   'arbitrary font sizes (text-[…px|rem])': { budget: 0, count: countArbitraryFontSizes },
   'stroked edges (border-line)': { budget: 0, count: countStrokedEdges },
   'per-control height overrides (min-h-11)': { budget: 0, count: countMinH11Overrides },
-  'lines of page-scoped CSS (<style>)': { budget: 573, count: countStyleLines },
+  'lines of page-scoped CSS (<style>)': { budget: 468, count: countStyleLines },
 }
 
 for (const [drift, { budget, count }] of Object.entries(budgets)) {

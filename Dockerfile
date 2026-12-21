@@ -147,8 +147,10 @@ COPY --from=audio-quality-build /audio-install/share/optimisarr-audio-quality/ /
 COPY --from=image-quality-build /image-install/bin/optimisarr-image-quality /app/optimisarr-image-quality
 COPY --from=image-quality-build /image-install/share/optimisarr-image-quality/ /app/licenses/image-quality/
 COPY --from=vmaf-ffmpeg /ffmpeg /usr/local/lib/optimisarr/ffmpeg-vmaf
+COPY --from=vmaf-ffmpeg /ffprobe /usr/local/lib/optimisarr/ffprobe-vmaf
 RUN /usr/local/lib/optimisarr/ffmpeg-vmaf -hide_banner -filters 2>&1 \
-    | grep -Eq '^[[:space:]].*[[:space:]]libvmaf[[:space:]]'
+    | grep -Eq '^[[:space:]].*[[:space:]]libvmaf[[:space:]]' \
+    && /usr/local/lib/optimisarr/ffprobe-vmaf -version >/dev/null
 
 FROM media-runtime AS sidecar-runtime
 COPY --from=sidecar-build /app/sidecar/ /app/
@@ -193,6 +195,7 @@ ENV ASPNETCORE_URLS=http://0.0.0.0:8787 \
     OPTIMISARR_AUDIO_QUALITY=/app/optimisarr-audio-quality \
     OPTIMISARR_IMAGE_QUALITY=/app/optimisarr-image-quality \
     OPTIMISARR_FFMPEG_VMAF=/usr/local/lib/optimisarr/ffmpeg-vmaf \
+    OPTIMISARR_FFPROBE_VMAF=/usr/local/lib/optimisarr/ffprobe-vmaf \
     PATH=/opt/realcugan:/opt/realesrgan:$PATH \
     PUID=1000 \
     PGID=1000 \

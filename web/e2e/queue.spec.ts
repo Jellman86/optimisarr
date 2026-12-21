@@ -1,5 +1,11 @@
 import { expect, test, type Page, type Route, type WebSocketRoute } from '@playwright/test'
 
+// A job has its own page, so the way back to the list is the breadcrumb.
+async function backToQueue(page: Page) {
+  await page.getByRole('navigation', { name: 'Breadcrumb' }).getByRole('link', { name: 'Queue' }).click()
+  await expect(page.locator('[data-job-details]')).toHaveCount(0)
+}
+
 function job(id: number, status: string, verificationPassed: boolean | null) {
   return {
     id,
@@ -44,7 +50,6 @@ async function mockQueue(page: Page, firstJob: Record<string, unknown> = {}) {
 
   await page.route('**/api/**', async (route: Route) => {
     const path = new URL(route.request().url()).pathname
-    if (path === '/api/diagnostics/captures') return json(route, [])
     if (path === '/api/auth/status') return json(route, { required: false })
     if (path === '/api/setup') return json(route, {
       version: 1, completedStep: 5, currentStep: 5, stepCount: 5, completed: true,
@@ -123,6 +128,9 @@ test('replace all confirms on page, replaces every ready job in one request, and
   await page.getByRole('button', { name: 'Replace all (2)' }).click()
   const confirmation = page.locator('#queue-replacement-dialog')
   await expect(confirmation).toContainText('Replace all 2 verified outputs?')
+  // Retention can delete the original, so nothing here may promise it can always be put back.
+  await expect(confirmation).not.toContainText('at any time')
+  await expect(confirmation.locator('[data-replace-undo]')).toContainText('cannot be undone')
   expect(bulkRequests()).toBe(0)
   await confirmation.getByRole('button', { name: 'Replace', exact: true }).click()
   await expect(page).toHaveURL(/#\/quarantine$/)
@@ -142,12 +150,12 @@ test('replacement refusal stays visible above the job details and allows a retry
   page.on('dialog', () => { throw new Error('Replacement must not rely on browser dialogs') })
   await page.goto('/#/queue')
   await page.locator('#queue-job-1').click()
-  await page.locator('#queue-job-dialog').getByRole('button', { name: 'Replace original' }).click()
+  await page.locator('[data-job-details]').getByRole('button', { name: 'Replace original' }).click()
   const confirmation = page.locator('#queue-replacement-dialog')
   await expect(confirmation).toBeVisible()
   await confirmation.getByRole('button', { name: 'Replace', exact: true }).click()
   await expect(confirmation.getByRole('alert')).toContainText('Dry-run mode is enabled')
-  await expect(page.locator('#queue-job-dialog')).toContainText('Ready to replace')
+  await expect(page.locator('[data-job-details]')).toContainText('Ready to replace')
   await confirmation.getByRole('button', { name: 'Replace', exact: true }).click()
   await expect(page).toHaveURL(/#\/quarantine$/)
   expect(requests).toBe(2)
@@ -162,7 +170,7 @@ test('replacing one file shows the original and the verified output side by side
   })
   await page.goto('/#/queue')
   await page.locator('#queue-job-1').click()
-  await page.locator('#queue-job-dialog').getByRole('button', { name: 'Replace original' }).click()
+  await page.locator('[data-job-details]').getByRole('button', { name: 'Replace original' }).click()
   const confirmation = page.locator('#queue-replacement-dialog')
 
   const compare = confirmation.locator('[data-replacement-compare]')
@@ -179,10 +187,11 @@ test('replace all and a job of unknown media kind ask without a comparison', asy
   await mockQueue(page, { mediaKind: 'Unknown' })
   await page.goto('/#/queue')
   await page.locator('#queue-job-1').click()
-  await page.locator('#queue-job-dialog').getByRole('button', { name: 'Replace original' }).click()
+  await page.locator('[data-job-details]').getByRole('button', { name: 'Replace original' }).click()
   await expect(page.locator('#queue-replacement-dialog')).toBeVisible()
   await expect(page.locator('[data-replacement-compare]')).toHaveCount(0)
 
+  await page.goto('/#/queue')
   await page.reload()
   await page.getByRole('button', { name: 'Replace all (2)' }).click()
   await expect(page.locator('#queue-replacement-dialog')).toContainText('Replace all 2 verified outputs?')
@@ -244,7 +253,7 @@ test('a pending replacement ignores repeated submission and Escape until its res
   await page.route('**/api/jobs/1/replace', route => { requests++; pending = route })
   await page.goto('/#/queue')
   await page.locator('#queue-job-1').click()
-  await page.locator('#queue-job-dialog').getByRole('button', { name: 'Replace original' }).click()
+  await page.locator('[data-job-details]').getByRole('button', { name: 'Replace original' }).click()
   const dialog = page.locator('#queue-replacement-dialog')
   await expect(dialog.getByRole('button', { name: 'Cancel', exact: true })).toBeFocused()
   await page.keyboard.press('Tab')
@@ -260,7 +269,7 @@ test('a pending replacement ignores repeated submission and Escape until its res
   await expect(dialog.getByRole('alert')).toContainText('The source changed')
   await page.keyboard.press('Escape')
   await expect(dialog).toHaveCount(0)
-  await expect(page.locator('#queue-job-dialog').getByRole('button', { name: 'Replace original' })).toBeFocused()
+  await expect(page.locator('[data-job-details]').getByRole('button', { name: 'Replace original' })).toBeFocused()
 })
 
 test('long replacement refusals keep cancel reachable in a short narrow viewport', async ({ page }) => {
@@ -272,7 +281,7 @@ test('long replacement refusals keep cancel reachable in a short narrow viewport
   }))
   await page.goto('/#/queue')
   await page.locator('#queue-job-1').click()
-  await page.locator('#queue-job-dialog').getByRole('button', { name: 'Replace original' }).click()
+  await page.locator('[data-job-details]').getByRole('button', { name: 'Replace original' }).click()
   const dialog = page.locator('#queue-replacement-dialog')
   await dialog.getByRole('button', { name: 'Replace', exact: true }).click()
   await expect(dialog.getByRole('alert')).toContainText('The retained source changed')
@@ -297,7 +306,6 @@ test('a remote job says where it is, and a job kept for a worker says it is wait
   const held = { ...job(9, 'Queued', null), relativePath: 'Severance S03E04.mkv', waitingForWorker: true }
   await page.route('**/api/**', async (route: Route) => {
     const path = new URL(route.request().url()).pathname
-    if (path === '/api/diagnostics/captures') return json(route, [])
     if (path === '/api/auth/status') return json(route, { required: false })
     if (path === '/api/setup') return json(route, { version: 1, completedStep: 5, currentStep: 5, stepCount: 5, completed: true })
     if (path === '/api/jobs') return json(route, [remote, returned, held])
@@ -320,6 +328,7 @@ test('a remote job says where it is, and a job kept for a worker says it is wait
   const rows = page.locator('tbody tr')
   await expect(rows.filter({ hasText: 'Chicago Fire' })).toHaveCount(0)
   await expect(rows.filter({ hasText: 'Severance' })).toContainText('waiting for a worker')
+  await expect(rows.filter({ hasText: 'Severance' }).locator('.badge').filter({ hasText: 'Queued' })).not.toHaveClass(/tone-warn/)
 })
 
 test('a job a worker failed on QSV says so, shows what FFmpeg said and is retried without QSV', async ({ page }) => {
@@ -335,8 +344,8 @@ test('a job a worker failed on QSV says so, shows what FFmpeg said and is retrie
   }
   await mockWorkingQueue(page, { jobs: [retried] })
   await page.goto('/#/queue')
-  await page.getByRole('region', { name: 'Working now' }).getByRole('button', { name: 'View job' }).click()
-  const details = page.getByRole('dialog', { name: /Job details/ })
+  await page.getByRole('region', { name: 'Working now' }).getByRole('link', { name: 'View job' }).click()
+  const details = page.locator('[data-job-details]')
   await expect(details).toContainText('Retrying without Intel QSV')
   await expect(details).toContainText("Intel QSV on Boothby stopped because this file's picture times jump")
   const attempts = details.getByRole('list', { name: 'Attempts' })
@@ -366,8 +375,8 @@ test('a software-decode retry shows its current worker and keeps the rejected Ma
   const working = page.getByRole('region', { name: 'Working now' })
   await expect(working).toContainText('Waiting for this server’s verdict · PICARD')
   await expect(working).toContainText('Retrying with software decode')
-  await working.getByRole('button', { name: 'View job' }).click()
-  const details = page.getByRole('dialog', { name: /Job details/ })
+  await working.getByRole('link', { name: 'View job' }).click()
+  const details = page.locator('[data-job-details]')
   await expect(details).toContainText('Attempt 2')
   await expect(details).toContainText('hevc_nvenc')
   await expect(details).toContainText('The candidate from MacBook Air (hevc_videotoolbox) failed verification')
@@ -386,7 +395,7 @@ test('a job skipped before encoding says why', async ({ page }) => {
   const skipped = { ...job(55, 'Cancelled', null), errorMessage: 'Skipped before encoding: Interlaced video (field order tb): re-encoding would bake in the combing and drop the interlace flag, so it is left untouched' }
   await mockWorkingQueue(page, { jobs: [skipped] })
   await page.goto('/#/queue?filter=all')
-  await page.getByRole('button', { name: new RegExp(skipped.relativePath ?? 'Example') }).first().click()
+  await page.getByRole('link', { name: new RegExp(skipped.relativePath ?? 'Example') }).first().click()
 
   await expect(page.getByTestId('job-cancelled-reason')).toContainText('Interlaced video')
 })
@@ -398,52 +407,18 @@ test('job detail explains why the quality used differs from the one requested', 
   ] })
   await page.goto('/#/queue')
   await page.locator('#queue-job-8').click()
-  const details = page.getByRole('dialog', { name: /Job details/ })
+  const details = page.locator('[data-job-details]')
   await expect(details.getByText('ICQ 20')).toBeVisible()
   await expect(details.getByText('requested 24')).toBeVisible()
   await details.getByRole('button', { name: 'About: Video quality', exact: true }).focus()
   await expect(details.getByRole('tooltip')).toContainText('hardware encoders start a few points lower')
 
   await page.keyboard.press('Escape')
-  await page.keyboard.press('Escape')
+  await backToQueue(page)
   await expect(details).toBeHidden()
   await page.locator('#queue-job-9').click()
   await expect(details.getByText('crf 24')).toBeVisible()
   await expect(details.getByRole('button', { name: 'About: Video quality', exact: true })).toHaveCount(0)
-})
-
-test('job detail downloads only a matching opt-in diagnostic capture', async ({ page }) => {
-  await mockWorkingQueue(page, { jobs: [job(8, 'Failed', false), job(9, 'Failed', false)] })
-  let releaseLookup!: () => void
-  const lookup = new Promise<void>(resolve => { releaseLookup = resolve })
-  await page.route('**/api/diagnostics/capture', async route => {
-    await lookup
-    return json(route, {
-      id: 'capture-1', status: 'Recording', scopedJobId: 8, startedAt: '2026-09-20T22:00:00Z',
-      expiresAt: null, stoppedAt: null, includePaths: false, eventsStored: 4, maximumEvents: 10_000,
-      eventLimitReached: false,
-    })
-  })
-  await page.route('**/api/diagnostics/capture/capture-1/jobs/8/bundle', route =>
-    route.fulfill({ status: 200, contentType: 'application/json', body: '{"jobId":8}' }))
-
-  await page.goto('/#/queue')
-  await page.locator('#queue-job-9').click()
-  const otherDetails = page.getByRole('dialog', { name: /Job details/ })
-  await expect(otherDetails.locator('.queue-diagnostic-action').getByRole('status')).toContainText('Loading…')
-  await expect(otherDetails.getByRole('button', { name: 'Open diagnostic settings' })).toHaveCount(0)
-  releaseLookup()
-  await expect(otherDetails.getByRole('button', { name: 'Download diagnostics' })).toHaveCount(0)
-  await otherDetails.getByRole('button', { name: 'Open diagnostic settings' }).click()
-  await expect(page).toHaveURL(/#\/settings\/system#diagnostic-capture$/)
-  await expect(page.locator('#diagnostic-capture')).toBeInViewport()
-  await page.goto('/#/queue')
-  await page.locator('#queue-job-8').click()
-  const details = page.getByRole('dialog', { name: /Job details/ })
-  const downloadButton = details.getByRole('button', { name: 'Download diagnostics' })
-  await expect(downloadButton).toBeVisible()
-  const [download] = await Promise.all([page.waitForEvent('download'), downloadButton.click()])
-  expect(download.suggestedFilename()).toBe('optimisarr-diagnostics-8-capture-1.json')
 })
 
 const clearQueue = {
@@ -455,7 +430,6 @@ const clearQueue = {
 async function mockWorkingQueue(page: Page, fixture: { jobs: ReturnType<typeof job>[]; queue?: Record<string, unknown> }) {
   await page.route('**/api/**', async route => {
     const path = new URL(route.request().url()).pathname
-    if (path === '/api/diagnostics/captures') return json(route, [])
     if (path === '/api/auth/status') return json(route, { required: false })
     if (path === '/api/setup') return json(route, { completed: true, completedStep: 5, stepCount: 5 })
     if (path === '/api/jobs') return json(route, fixture.jobs)
@@ -504,10 +478,10 @@ for (const scenario of [
     await expect(review.getByRole('heading', { name: 'Needs review', exact: true })).toBeFocused()
     await expect(review.locator('tbody tr')).toHaveCount(2)
     await expect(review.getByRole('button', { name: 'Needs review · 2', exact: true })).toHaveAttribute('aria-pressed', 'true')
-    await expect(page.getByRole('dialog')).toHaveCount(0)
+    await expect(page.locator('[data-job-details]')).toHaveCount(0)
     await page.locator('#queue-job-19').click()
-    await expect(page.getByRole('dialog').getByText('Full encode paused for size review')).toBeVisible()
-    await page.keyboard.press('Escape')
+    await expect(page.locator('[data-job-details]').getByText('Full encode paused for size review')).toBeVisible()
+    await backToQueue(page)
     await expect(page.locator('#queue-job-19')).toBeFocused()
   })
 }
@@ -518,7 +492,6 @@ test('a size preflight hold explains the estimate and requeues only after confir
   let approvals = 0
   await page.route('**/api/**', async route => {
     const path = new URL(route.request().url()).pathname
-    if (path === '/api/diagnostics/captures') return json(route, [])
     if (path === '/api/auth/status') return json(route, { required: false })
     if (path === '/api/setup') return json(route, { completed: true, completedStep: 5, stepCount: 5 })
     if (path === '/api/jobs') return json(route, [held])
@@ -538,10 +511,10 @@ test('a size preflight hold explains the estimate and requeues only after confir
   await page.goto('/#/queue')
   await page.locator('.queue-review-alert').click()
   await page.locator('#queue-job-19').click()
-  await expect(page.locator('#queue-job-dialog').getByText('Full encode paused for size review')).toBeVisible()
+  await expect(page.locator('[data-job-details]').getByText('Full encode paused for size review')).toBeVisible()
   await expect(page.getByText(/project video data at about 150%/)).toBeVisible()
   await page.setViewportSize({ width: 390, height: 844 })
-  const dialogBox = await page.locator('#queue-job-dialog').boundingBox()
+  const dialogBox = await page.locator('[data-job-details]').boundingBox()
   expect(dialogBox).not.toBeNull()
   expect(dialogBox!.x).toBeGreaterThanOrEqual(0)
   expect(dialogBox!.x + dialogBox!.width).toBeLessThanOrEqual(390)
@@ -560,7 +533,7 @@ test('predicted oversize is a failure with its estimate and no encode-anyway act
   await page.goto('/#/queue')
   await expect(page.locator('.queue-review-alert')).toHaveCount(0)
   await page.locator('#queue-job-19').click()
-  const dialog = page.locator('#queue-job-dialog')
+  const dialog = page.locator('[data-job-details]')
   await expect(dialog.getByText(/Size saving prediction: samples project 130%/)).toBeVisible()
   await expect(dialog.getByRole('button', { name: 'Encode anyway' })).toHaveCount(0)
   await expect(dialog.getByRole('button', { name: 'Retry', exact: true })).toBeVisible()
@@ -569,20 +542,20 @@ test('predicted oversize is a failure with its estimate and no encode-anyway act
   expect(box!.x + box!.width).toBeLessThanOrEqual(390)
 })
 
-test('Now and next keeps working jobs separate and opens a keyboard-accessible job dialog', async ({ page }) => {
+test('Now and next keeps working jobs separate and opens a job’s own page from the keyboard', async ({ page }) => {
   await mockWorkingQueue(page, { jobs: [{ ...job(1, 'Transcoding', null), progress: .9999 }, job(2, 'Queued', null)] })
   await page.goto('/#/queue')
   const working = page.getByRole('region', { name: 'Working now' })
   await expect(working.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '99')
   await expect(page.locator('tbody tr')).toHaveCount(1)
-  const opener = working.getByRole('button', { name: 'View job' })
+  const opener = working.getByRole('link', { name: 'View job' })
   await opener.focus()
   await page.keyboard.press('Enter')
-  const details = page.getByRole('dialog', { name: /Job details/ })
+  const details = page.locator('[data-job-details]')
   await expect(details).toBeVisible()
   await expect(details.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '99')
   await expect(details.getByText('Film 1.mkv', { exact: true })).toBeVisible()
-  await details.getByRole('button', { name: 'Close details' }).click()
+  await backToQueue(page)
   await expect(opener).toBeFocused()
 })
 
@@ -610,9 +583,9 @@ test('pausing local work leaves remote work and verification described accuratel
   await expect(working.locator('article').filter({ hasText: 'Paused' })).toHaveCount(1)
   await expect(working.getByText('Now encoding on Mac mini', { exact: true })).toBeVisible()
   await expect(working.getByText('Now verifying', { exact: true })).toBeVisible()
-  await working.getByRole('button', { name: 'View job', exact: true }).first().click()
-  await expect(page.getByRole('dialog').locator('header .badge')).toHaveText('Paused')
-  await page.keyboard.press('Escape')
+  await working.getByRole('link', { name: 'View job', exact: true }).first().click()
+  await expect(page.locator('[data-job-details] header .badge')).toHaveText('Paused')
+  await backToQueue(page)
   await page.getByRole('button', { name: 'Resume queue', exact: true }).click()
   await expect(working.getByText('Now encoding', { exact: true })).toBeVisible()
 })
@@ -639,12 +612,12 @@ test('strict evidence and legacy media verification show distinct phases beside 
   await expect(working).toContainText('Checking the worker’s results')
   await expect(working).toContainText('This server does not repeat the media checks.')
   await expect(working).toContainText('This server is verifying the file returned by MacBook Air.')
-  await working.getByRole('button', { name: 'View job' }).first().click()
-  const details = page.getByRole('dialog', { name: /Job details/ })
+  await working.getByRole('link', { name: 'View job' }).first().click()
+  const details = page.locator('[data-job-details]')
   await expect(details).toContainText('Checking the worker’s results')
   await expect(details.getByRole('region', { name: 'Execution path' })).toContainText('PICARD')
   await expect(details.getByRole('region', { name: 'Execution path' })).toContainText('This server')
-  await details.getByRole('button', { name: 'Close details' }).click()
+  await backToQueue(page)
   await page.setViewportSize({ width: 375, height: 667 })
   await expect(lanes).toBeVisible()
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
@@ -656,8 +629,8 @@ test('safe replacement remains visible as work and cannot be started twice', asy
   const working = page.getByRole('region', { name: 'Working now' })
   await expect(working).toContainText('Finalising replacement')
   await expect(working).toContainText('The original is kept for rollback.')
-  await working.getByRole('button', { name: 'View job' }).click()
-  const details = page.getByRole('dialog', { name: /Job details/ })
+  await working.getByRole('link', { name: 'View job' }).click()
+  const details = page.locator('[data-job-details]')
   await expect(details.locator('header .badge')).toHaveText('Finalising replacement')
   await expect(details.getByRole('button', { name: 'Replace original' })).toHaveCount(0)
 })
@@ -676,13 +649,12 @@ test('missing posters and long paths keep the job controls usable on a phone', a
   await page.setViewportSize({ width: 375, height: 667 })
   await mockWorkingQueue(page, { jobs: [{ ...job(1, 'Transcoding', null), relativePath: 'Films/' + 'A long media filename '.repeat(10) + '.mkv', progress: .64 }] })
   await page.goto('/#/queue')
-  await page.getByRole('button', { name: 'View job', exact: true }).click()
-  const details = page.getByRole('dialog', { name: /Job details/ })
+  await page.getByRole('link', { name: 'View job', exact: true }).click()
+  const details = page.locator('[data-job-details]')
   await expect(details.getByRole('button', { name: 'Stop & remove' })).toBeInViewport()
-  await expect(details.getByRole('button', { name: 'Close details' })).toBeInViewport()
+  await expect(page.getByRole('navigation', { name: 'Breadcrumb' })).toBeInViewport()
   await expect(page.locator('body')).toHaveJSProperty('scrollWidth', 375)
-  const close = await details.getByRole('button', { name: 'Close details' }).boundingBox()
-  expect(close!.x + close!.width).toBeLessThanOrEqual(375)
+  expect(await page.locator('main').evaluate(main => main.scrollWidth - main.clientWidth)).toBeLessThanOrEqual(0)
 })
 
 async function queueHub(page: Page) {
@@ -719,18 +691,18 @@ test('the queue keeps its rows when live updates fail and refreshes while reconn
 
   const notice = page.getByRole('status').filter({ hasText: 'Live updates are reconnecting. Until then, this page refreshes every few seconds.' })
   await expect(notice).toBeVisible()
-  await expect(page.getByRole('button', { name: /Film 1\.mkv/ })).toBeVisible()
+  await expect(page.locator('#queue-job-1')).toBeVisible()
 
   fixture.jobs = [job(2, 'Queued', null)]
   await page.clock.fastForward(10_001)
-  await expect(page.getByRole('button', { name: /Film 2\.mkv/ })).toBeVisible()
+  await expect(page.locator('#queue-job-2')).toBeVisible()
 
   hubAvailable = true
   fixture.jobs = [job(3, 'Queued', null)]
   // Past the store's 15 s retry, before Queue's next poll at 20 s.
   await page.clock.fastForward(5_000)
   await expect(notice).toBeHidden()
-  await expect(page.getByRole('button', { name: /Film 3\.mkv/ })).toBeVisible()
+  await expect(page.locator('#queue-job-3')).toBeVisible()
 })
 
 test('the queue reserves row space until its initial results arrive', async ({ page }) => {
@@ -745,7 +717,7 @@ test('the queue reserves row space until its initial results arrive', async ({ p
   await expect.poll(() => Boolean(held)).toBe(true)
   await json(held!, fixture.jobs)
   await expect(page.locator('.data-table-skeleton-row')).toHaveCount(0)
-  await expect(page.getByRole('button', { name: /Film 1\.mkv/ })).toBeVisible()
+  await expect(page.locator('#queue-job-1')).toBeVisible()
 })
 
 test('a queue refresh cannot rewind telemetry received while the request was in flight', async ({ page }) => {
@@ -775,23 +747,23 @@ test('a completed job moves into history while its open details remain current',
   await mockWorkingQueue(page, fixture)
   const send = await queueHub(page)
   await page.goto('/#/queue')
-  await page.getByRole('button', { name: 'View job', exact: true }).click()
+  await page.getByRole('link', { name: 'View job', exact: true }).click()
   await send('jobProgress', { jobId: 1, progress: .95, fps: 24, speed: 2, etaSeconds: 20 })
-  await expect(page.getByRole('dialog').getByRole('progressbar')).toHaveAttribute('aria-valuenow', '95')
+  await expect(page.locator('[data-job-details]').getByRole('progressbar')).toHaveAttribute('aria-valuenow', '95')
   fixture.jobs = [{ ...job(1, 'ReadyToReplace', true), progress: 1 }]
   await send('jobsChanged')
   await expect(page.getByRole('region', { name: 'Working now' })).toHaveCount(0)
-  const details = page.getByRole('dialog', { name: /Job details/ })
+  const details = page.locator('[data-job-details]')
   await expect(details.getByRole('button', { name: 'Replace original' })).toBeVisible()
+  await backToQueue(page)
   await expect(page.locator('tbody tr')).toHaveCount(1)
-  await details.getByRole('button', { name: 'Close details' }).click()
   await expect(page.locator('#queue-job-1')).toBeFocused()
   await page.locator('#queue-job-1').click()
   fixture.jobs = [{ ...job(1, 'Completed', true), progress: 1 }]
   await send('jobsChanged')
   await expect(details.locator('header .badge')).toHaveText('Completed')
-  await expect(details.locator('footer')).toHaveCount(0)
-  await page.keyboard.press('Escape')
+  await expect(details.locator('[data-job-actions]')).toHaveCount(0)
+  await backToQueue(page)
 })
 
 test('failed stop keeps the job, exposes the error, and never sends the remove request', async ({ page }) => {
@@ -803,16 +775,15 @@ test('failed stop keeps the job, exposes the error, and never sends the remove r
   })
   page.on('dialog', dialog => dialog.accept())
   await page.goto('/#/queue')
-  await page.getByRole('button', { name: 'View job', exact: true }).click()
-  const details = page.getByRole('dialog', { name: /Job details/ })
+  await page.getByRole('link', { name: 'View job', exact: true }).click()
+  const details = page.locator('[data-job-details]')
   await details.getByRole('button', { name: 'Stop & remove', exact: true }).click()
   await expect(details).toContainText('Unable to stop encoder')
   expect(requests.some(request => request.startsWith('DELETE'))).toBe(false)
   await expect(details.getByRole('button', { name: 'Stop & remove', exact: true })).toBeEnabled()
 })
 
-
-test('opening a job far down the queue preserves the row and scroll position on Escape or backdrop dismissal', async ({ page }) => {
+test('a job far down the queue opens as its own page, and coming back returns to its row', async ({ page }) => {
   await mockWorkingQueue(page, { jobs: Array.from({ length: 80 }, (_, i) => job(i + 1, 'Queued', null)) })
   await page.goto('/#/queue')
   const row = page.locator('#queue-job-75')
@@ -820,41 +791,48 @@ test('opening a job far down the queue preserves the row and scroll position on 
   const before = await page.locator('main').evaluate(el => el.scrollTop)
   const rowBefore = await row.boundingBox()
   expect(before).toBeGreaterThan(2000)
-  for (const dismissal of ['escape', 'backdrop']) {
+  for (const wayBack of ['breadcrumb', 'browser back']) {
     await row.click()
-    const dialog = page.getByRole('dialog', { name: 'Job details Film 75' })
-    await expect(dialog).toBeInViewport({ ratio: 1 })
-    expect(await dialog.evaluate(el => el.matches(':modal'))).toBe(true)
-    await expect(dialog.getByRole('button', { name: 'Close details' })).toBeInViewport()
-    expect(await page.locator('main').evaluate(el => el.scrollTop)).toBeCloseTo(before, 0)
-    if (dismissal === 'escape') await page.keyboard.press('Escape')
-    else await page.mouse.click(2, 2)
-    await expect(dialog).toHaveCount(0)
+    await expect(page).toHaveURL(/#\/queue\/75$/)
+    await expect(page).toHaveTitle('Job details · Queue · Optimisarr')
+    await expect(page.getByRole('heading', { level: 1, name: 'Film 75' })).toBeFocused()
+    await expect(page.getByRole('dialog')).toHaveCount(0)
+    await expect(page.locator('#queue-job-75')).toHaveCount(0)
+    expect(await page.locator('main').evaluate(el => el.scrollTop)).toBe(0)
+    if (wayBack === 'breadcrumb') await backToQueue(page)
+    else await page.goBack()
+    await expect(page).toHaveURL(/#\/queue$/)
     await expect(row).toBeFocused()
     expect(await page.locator('main').evaluate(el => el.scrollTop)).toBeCloseTo(before, 0)
     expect((await row.boundingBox())!.y).toBeCloseTo(rowBefore!.y, 0)
   }
 })
 
-test('job dialog contains keyboard focus and keeps artwork and actions visible in a short window', async ({ page }) => {
+test('a job’s address opens its page directly, and one that has left the queue says so', async ({ page }) => {
+  await mockWorkingQueue(page, { jobs: [job(1, 'Failed', false)] })
+  await page.goto('/#/queue/1')
+  await expect(page.getByRole('heading', { level: 1, name: 'Film 1' })).toBeVisible()
+  await expect(page.getByRole('navigation', { name: 'Breadcrumb' }).locator('[aria-current=page]')).toHaveText('Job details')
+  await page.goto('/#/queue/999')
+  await expect(page.locator('[data-job-gone]')).toBeVisible()
+  await backToQueue(page)
+  await expect(page.locator('#queue-job-1')).toBeVisible()
+})
+
+test('a job’s page keeps its artwork and actions reachable in a short window', async ({ page }) => {
   await page.setViewportSize({ width: 667, height: 375 })
   await mockWorkingQueue(page, { jobs: [{ ...job(1, 'Failed', false), relativePath: 'Films/' + 'A long name '.repeat(20) + '.mkv', verificationReportJson: JSON.stringify({ checks: [{ name: 'Perceptual quality (VMAF)', outcome: 'Failed', detail: 'Score 84; target 93.' }] }) }] })
   await page.route('**/api/media/*/thumbnail', route => route.fulfill({ contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="200" height="300"><rect width="200" height="300" fill="#52748c"/></svg>' }))
   await page.goto('/#/queue')
   await page.locator('#queue-job-1').focus()
   await page.keyboard.press('Enter')
-  const dialog = page.getByRole('dialog')
-  await expect(dialog).toBeInViewport({ ratio: 1 })
-  await expect(dialog.locator('[data-thumbnail] img')).toHaveCSS('opacity', '1')
-  await expect(dialog.getByRole('button', { name: 'Close details' })).toBeInViewport()
-  await expect(dialog.getByRole('button', { name: 'Retry at higher quality' })).toBeInViewport()
-  await expect(dialog.getByRole('button', { name: 'Remove from queue' })).toBeInViewport()
-  for (let i = 0; i < 10; i++) {
-    await page.keyboard.press('Tab')
-    // Native dialogs allow browser-chrome focus, but never a background control.
-    expect(await dialog.evaluate(el => el.contains(document.activeElement) || document.activeElement === document.body)).toBe(true)
-  }
-  expect(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
+  const details = page.locator('[data-job-details]')
+  await expect(details.locator('[data-thumbnail] img')).toHaveCSS('opacity', '1')
+  // Too short to give up height to a fixed bar, so the actions sit at the end of the page.
+  await details.getByRole('button', { name: 'Remove from queue' }).scrollIntoViewIfNeeded()
+  await expect(details.getByRole('button', { name: 'Retry at higher quality' })).toBeInViewport()
+  await expect(details.getByRole('button', { name: 'Remove from queue' })).toBeInViewport()
+  expect(await page.locator('main').evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
 })
 
 test('a short window scrolls the queue inside the tray instead of growing the page', async ({ page }) => {
@@ -899,8 +877,6 @@ test('loaded queue artwork stays visible across progress updates and queue refre
   const posters = page.locator('main [data-thumbnail] img')
   await expect(posters).toHaveCount(3)
   for (const poster of await posters.all()) await expect(poster).toHaveCSS('opacity', '1')
-  await page.getByRole('button', { name: 'View job', exact: true }).first().click()
-  await expect(posters).toHaveCount(4)
   for (const poster of await posters.all()) await expect(poster).toHaveCSS('opacity', '1')
   const originalImages = await posters.elementHandles()
   for (let cycle = 1; cycle <= 3; cycle++) {
@@ -913,6 +889,48 @@ test('loaded queue artwork stays visible across progress updates and queue refre
     for (const poster of await posters.all()) await expect(poster).toHaveCSS('opacity', '1')
     for (const image of originalImages) expect(await image.evaluate(element => element.isConnected)).toBe(true)
   }
+})
+
+test('a working card shows the film where the job has got to, and moves on with it', async ({ page }) => {
+  const fixture = { jobs: [{ ...job(1, 'Transcoding', null), mediaKind: 'Video', progress: .42 }] }
+  await mockWorkingQueue(page, fixture)
+  const send = await queueHub(page)
+  const asked: string[] = []
+  await page.route('**/api/media/*/frames/*', route => {
+    asked.push(new URL(route.request().url()).pathname)
+    // One still the film cannot give: the card keeps the last one rather than going blank.
+    if (route.request().url().endsWith('/5')) return route.fulfill({ status: 404 })
+    return route.fulfill({ contentType: 'image/svg+xml', headers: { 'cache-control': 'max-age=60' }, body: '<svg xmlns="http://www.w3.org/2000/svg" width="640" height="360"><rect width="640" height="360" fill="#52748c"/></svg>' })
+  })
+  await page.goto('/#/queue')
+  const card = page.getByRole('region', { name: 'Working now' }).locator('article')
+  const still = card.locator('[data-film-backdrop] img')
+  await expect(still).toHaveAttribute('src', '/api/media/1/frames/4')
+  // It is a picture of the film, not information: nothing is announced and nothing is in the way.
+  await expect(card.locator('[data-film-backdrop]')).toHaveAttribute('aria-hidden', 'true')
+  await card.getByRole('link', { name: 'View job' }).click({ trial: true })
+
+  for (const progress of [.45, .52]) await send('jobProgress', { jobId: 1, progress, fps: 24, speed: 2, etaSeconds: 60 })
+  await expect.poll(() => asked).toContain('/api/media/1/frames/5')
+  await expect(still).toHaveAttribute('src', '/api/media/1/frames/4')
+  await send('jobProgress', { jobId: 1, progress: .61, fps: 24, speed: 2, etaSeconds: 60 })
+  // The two overlap while one fades into the other, then only the new one is left.
+  await expect(still.last()).toHaveAttribute('src', '/api/media/1/frames/6')
+  await expect(still).toHaveCount(1)
+})
+
+test('work with no film to show uses its artwork, and no artwork leaves a plain card', async ({ page }) => {
+  await mockWorkingQueue(page, { jobs: [{ ...job(1, 'Transcoding', null), mediaKind: 'Audio', progress: .4 }, { ...job(2, 'Transcoding', null), mediaKind: 'Video', progress: .4 }] })
+  const asked: string[] = []
+  await page.route('**/api/media/*/frames/*', route => { asked.push(route.request().url()); return route.fulfill({ status: 404 }) })
+  await page.route('**/api/media/1/thumbnail', route => route.fulfill({ contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200"><rect width="200" height="200" fill="#52748c"/></svg>' }))
+  await page.route('**/api/media/2/thumbnail', route => route.fulfill({ status: 404 }))
+  await page.goto('/#/queue')
+  const cards = page.getByRole('region', { name: 'Working now' }).locator('article')
+  await expect(cards.filter({ hasText: 'Film 1' }).locator('[data-film-backdrop] img')).toHaveAttribute('src', '/api/media/1/thumbnail')
+  await expect.poll(() => asked.length).toBeGreaterThan(0)
+  await expect(cards.filter({ hasText: 'Film 2' }).locator('[data-film-backdrop]')).toHaveCount(0)
+  expect(asked.every(url => url.includes('/media/2/'))).toBe(true)
 })
 
 test('a missing working poster stays settled through refreshes and recovers for the next media item', async ({ page }) => {
@@ -931,7 +949,9 @@ test('a missing working poster stays settled through refreshes and recovers for 
   const working = page.getByRole('region', { name: 'Working now' })
   await expect(working.locator('[data-thumbnail]')).toBeVisible()
   await expect(working.locator('img')).toHaveCount(0)
-  // The poster asks once and may not ask again.
+  // The poster and the backdrop ask for the same picture, which the browser may fetch once for
+  // both. Once they have their answer, neither may ask again.
+  await page.waitForLoadState('networkidle')
   const initialRequests = missingRequests
   fixture.jobs = [{ ...fixture.jobs[0], progress: .5 }]
   await send('jobsChanged')
@@ -944,8 +964,6 @@ test('a missing working poster stays settled through refreshes and recovers for 
   await expect(poster).toHaveAttribute('src', '/api/media/2/thumbnail')
   await expect(poster).toHaveJSProperty('naturalWidth', 192)
   await expect(poster).toHaveCSS('opacity', '1')
-  // The strip is a calm panel: the artwork is the poster alone, with no glow behind it.
-  await expect(working.locator('.poster-glow')).toHaveCount(0)
 })
 
 for (const width of [375, 1440]) {
@@ -964,7 +982,7 @@ for (const width of [375, 1440]) {
         await mockWorkingQueue(page, { jobs: [{ ...job(31, 'Failed', false), relativePath: 'Fresh retry fixture',
           verificationReportJson: JSON.stringify({ checks: [], perceptualSearch: search }) }] })
         await page.goto('/#/queue')
-        await page.getByRole('button', { name: /^Fresh retry fixture/ }).click()
+        await page.getByRole('link', { name: /^Fresh retry fixture/ }).click()
         const panel = page.getByRole('region', { name: 'Quality-first search', exact: true })
         const suffix = kind === 'Audio' ? ' kbps' : ''
         await expect(panel).toContainText(`Selected setting: ${selected}${suffix}`)
@@ -983,7 +1001,7 @@ test('a pending quality retry labels the earlier selection separately from the u
     result: { decision: { selectedValue: 96, nextValue: null, fellBack: false, reason: 'Previous attempt selected 96 kbps.' }, probes: [] } }
   await mockWorkingQueue(page, { jobs: [{ ...job(32, 'Queued', false), relativePath: 'Pending retry fixture', perceptualSearchJson: JSON.stringify(search) }] })
   await page.goto('/#/queue')
-  await page.getByRole('button', { name: /^Pending retry fixture/ }).click()
+  await page.getByRole('link', { name: /^Pending retry fixture/ }).click()
   const panel = page.getByRole('region', { name: 'Quality-first search', exact: true })
   await expect(panel).toContainText('Previous selected setting: 96 kbps')
   await expect(panel).toContainText('Minimum setting for the retry: 112 kbps')
@@ -1002,7 +1020,7 @@ for (const width of [375, 1440]) {
         await mockWorkingQueue(page, { jobs: [{ ...job(15, 'Verifying', null), relativePath: 'Synthetic.webp',
           verificationReportJson: JSON.stringify({ checks: [], imagePerceptualQuality: image }) }] })
         await page.goto('/#/queue')
-        await page.getByRole('button', { name: 'View job', exact: true }).click()
+        await page.getByRole('link', { name: 'View job', exact: true }).click()
         const panel = page.getByRole('region', { name: 'Image quality report', exact: true })
         if (available) {
           await expect(panel).toContainText('82.1')
@@ -1035,7 +1053,7 @@ for (const width of [375, 1440]) {
       }
       await mockWorkingQueue(page, { jobs: [{ ...job(15, 'Verifying', null), relativePath: 'Free music.opus', verificationReportJson: JSON.stringify(report) }] })
       await page.goto('/#/queue')
-      await page.getByRole('button', { name: 'View job', exact: true }).click()
+      await page.getByRole('link', { name: 'View job', exact: true }).click()
       const panel = page.getByRole('region', { name: 'Audio quality report', exact: true })
       await expect(panel).toContainText('0.00123')
       await expect(panel).toContainText('0.00568')
@@ -1056,7 +1074,7 @@ test('missing worker audio evidence shows an unavailable report with the reason'
     audioQuality: { measurementLocation: 'Worker', evidence: null, unavailableReason: 'The worker returned no audio quality report.' } }
   await mockWorkingQueue(page, { jobs: [{ ...job(15, 'Verifying', null), verificationReportJson: JSON.stringify(report) }] })
   await page.goto('/#/queue')
-  await page.getByRole('button', { name: 'View job', exact: true }).click()
+  await page.getByRole('link', { name: 'View job', exact: true }).click()
   const panel = page.getByRole('region', { name: 'Audio quality report', exact: true })
   await expect(panel).toContainText('Unavailable')
   await expect(panel).toContainText('The worker returned no audio quality report.')
@@ -1074,7 +1092,7 @@ for (const width of [375, 1440]) {
             windows: [{ window: { startSeconds: 0, durationSeconds: 30 }, distances: { frames: 1440000, channelDistances: [0.001234, 0.005678] } }] } } } }
       await mockWorkingQueue(page, { jobs: [{ ...job(15, 'Verifying', null), verificationReportJson: JSON.stringify(report) }] })
       await page.goto('/#/queue')
-      await page.getByRole('button', { name: 'View job', exact: true }).click()
+      await page.getByRole('link', { name: 'View job', exact: true }).click()
       const panel = page.getByRole('region', { name: 'Audio quality report', exact: true })
       await expect(panel).toContainText('Blocked')
       await expect(panel).toContainText('Maximum allowed difference: 0.005')
@@ -1092,7 +1110,7 @@ test('audio gate blocks missing evidence', async ({ page }) => {
       gateEnabled: true, gatePassed: false, maximumDistance: 0 } }
   await mockWorkingQueue(page, { jobs: [{ ...job(15, 'Verifying', null), verificationReportJson: JSON.stringify(report) }] })
   await page.goto('/#/queue')
-  await page.getByRole('button', { name: 'View job', exact: true }).click()
+  await page.getByRole('link', { name: 'View job', exact: true }).click()
   const panel = page.getByRole('region', { name: 'Audio quality report', exact: true })
   await expect(panel).toContainText('Blocked')
   await expect(panel).toContainText('Maximum allowed difference: 0')
@@ -1106,7 +1124,7 @@ test('a measured passing audio gate shows its verdict and limit', async ({ page 
         windows: [{ window: { startSeconds: 0, durationSeconds: 30 }, distances: { frames: 1440000, channelDistances: [0.001234] } }] } } } }
   await mockWorkingQueue(page, { jobs: [{ ...job(15, 'Verifying', null), verificationReportJson: JSON.stringify(report) }] })
   await page.goto('/#/queue')
-  await page.getByRole('button', { name: 'View job', exact: true }).click()
+  await page.getByRole('link', { name: 'View job', exact: true }).click()
   const panel = page.getByRole('region', { name: 'Audio quality report', exact: true })
   await expect(panel.locator('.badge')).toHaveText('Passed')
   await expect(panel.locator('.badge')).toHaveClass(/tone-ok/)
@@ -1130,7 +1148,7 @@ for (const width of [375, 1440]) {
         })) } })
     await mockWorkingQueue(page, { jobs: [waiting] })
     await page.goto('/#/queue')
-    await page.getByRole('button', { name: 'View job', exact: true }).click()
+    await page.getByRole('link', { name: 'View job', exact: true }).click()
     const panel = page.getByRole('region', { name: 'Soundtrack quality report', exact: true })
     await expect(panel).toBeVisible()
     await expect(panel.getByText('Soundtrack 1 · eng', { exact: true })).toBeVisible()
@@ -1181,12 +1199,12 @@ test('a finished job says how big it was before and after', async ({ page }) => 
 
   await page.goto('/#/queue')
   await page.locator('#queue-job-51').click()
-  const details = page.locator('#queue-job-dialog')
-  const sizes = details.locator('.queue-detail-sizes')
+  const details = page.locator('[data-job-details]')
+  const sizes = details.getByText(/ → /)
   await expect(sizes).toContainText('4.4 GB → 1.7 GB')
   await expect(sizes).toContainText('−61%')
   await expect(sizes).toContainText('61% smaller than source')
-  await details.getByRole('button', { name: 'Close details' }).click()
+  await backToQueue(page)
 
   // A larger output says so in words, rather than claiming a saving it did not make.
   await page.locator('#queue-job-52').click()
@@ -1196,7 +1214,7 @@ test('a finished job says how big it was before and after', async ({ page }) => 
   await expect(sizes).not.toContainText('smaller')
 
   // A file that came out the same size says so, rather than claiming a saving of nothing.
-  await details.getByRole('button', { name: 'Close details' }).click()
+  await backToQueue(page)
   await page.locator('#queue-job-53').click()
   await expect(sizes).toContainText('954 MB → 954 MB')
   await expect(sizes).toContainText('0%')
@@ -1215,8 +1233,8 @@ test('the size change is signed by the file itself, and a file that grew is neve
   await page.route(/\/api\/jobs(\?.*)?$/, (route) => json(route, [smaller, same, bigger, finerShrink, finerGrow]))
 
   await page.goto('/#/queue')
-  const details = page.locator('#queue-job-dialog')
-  const sizes = details.locator('.queue-detail-sizes')
+  const details = page.locator('[data-job-details]')
+  const sizes = details.getByText(/ → /)
 
   // A smaller file carries a negative figure in ink beside the filled ok mark: a saving, told by
   // its glyph rather than by blue text that would read as a link.
@@ -1226,24 +1244,24 @@ test('the size change is signed by the file itself, and a file that grew is neve
   await expect(saved).toHaveClass(/text-ink/)
   await expect(saved).not.toHaveClass(/text-ok/)
   await expect(saved.locator('[data-ok-mark]')).toBeVisible()
-  await details.getByRole('button', { name: 'Close details' }).click()
+  await backToQueue(page)
 
   // A file of the same size carries no sign at all, in neutral ink.
   await page.locator('#queue-job-62').click()
   await expect(sizes.getByText('0%', { exact: true })).toHaveClass(/text-ink-2/)
-  await details.getByRole('button', { name: 'Close details' }).click()
+  await backToQueue(page)
 
   // A bigger file carries a positive figure, in the warning tone rather than the saving one.
   await page.locator('#queue-job-63').click()
   await expect(sizes.getByText('+20%')).toHaveClass(/text-warn/)
   await expect(sizes.getByText('+20%')).not.toHaveClass(/text-ok/)
-  await details.getByRole('button', { name: 'Close details' }).click()
+  await backToQueue(page)
 
   // A change under one percent keeps a decimal, and says which way it went.
   await page.locator('#queue-job-64').click()
   await expect(sizes.getByText('−0.1%')).toHaveAttribute('data-size-change', 'saved')
   await expect(sizes.getByText('0.1% smaller than source')).toBeVisible()
-  await details.getByRole('button', { name: 'Close details' }).click()
+  await backToQueue(page)
 
   await page.locator('#queue-job-65').click()
   await expect(sizes.getByText('+0.4%')).toHaveClass(/text-warn/)
@@ -1259,9 +1277,9 @@ test('a job whose output could not be sized shows no size change', async ({ page
   await page.goto('/#/queue')
   await expect(page.locator('tr', { has: page.locator('#queue-job-81') })).not.toContainText('0 B')
   await page.locator('#queue-job-81').click()
-  const dialog = page.locator('#queue-job-dialog')
-  await expect(dialog.locator('h2')).toBeVisible()
-  await expect(dialog.locator('.queue-detail-sizes')).toHaveCount(0)
+  const dialog = page.locator('[data-job-details]')
+  await expect(dialog.locator('h1')).toBeVisible()
+  await expect(dialog.getByText(/ → /)).toHaveCount(0)
   await expect(dialog).not.toContainText('−100%')
   await expect(dialog).not.toContainText('0 B')
 })
@@ -1276,13 +1294,12 @@ test('the queue detail and the recent results read the same size change', async 
 
   await page.goto('/#/queue')
   await page.locator('#queue-job-71').click()
-  await expect(page.locator('#queue-job-dialog').locator('.queue-detail-sizes')).toContainText('+20%')
+  await expect(page.locator('[data-job-details]').getByText(/ → /)).toContainText('+20%')
 
   await page.goto('/#/')
   const results = page.getByRole('region', { name: 'Recent results' })
   await expect(results.getByText('+20%')).toBeVisible()
 })
-
 
 test('a job shows the audio filter its command applied beside the FFmpeg command', async ({ page }) => {
   await mockQueue(page)
@@ -1295,56 +1312,10 @@ test('a job shows the audio filter its command applied beside the FFmpeg command
 
   await page.goto('/#/queue')
   await page.locator('#queue-job-61').click()
-  const details = page.locator('#queue-job-dialog')
+  const details = page.locator('[data-job-details]')
   await expect(details).toContainText('Audio filter:')
   await expect(details).toContainText('channelmap=channel_layout=5.1')
 })
-
-test('retained capture shows historical gates after a newer capture targets another job', async ({ page }) => {
-  await mockWorkingQueue(page, { jobs: [job(8, 'Failed', false)] })
-  const older = { id: 'retained', status: 'Stopped', scopedJobId: 8, eventsStored: 1, startedAt: '2026-10-01T10:00:00Z', retainUntil: '2026-11-01T10:00:00Z' }
-  await page.route('**/api/diagnostics/capture', route => json(route, { ...older, id: 'newer', scopedJobId: 9 }))
-  await page.route('**/api/diagnostics/captures?jobId=8', route => json(route, [older]))
-  await page.route('**/api/diagnostics/capture/retained/jobs/8/bundle', route => json(route, {
-    manifest: { manifestId: 'retained-reference', schemaVersion: 4, omissions: [] }, job: { id: 8, path: '/private/title.mkv' }, attempts: [],
-    events: [{ id: 1, receivedAt: '2026-10-01T10:00:00Z', occurredAt: '2026-10-01T10:00:00Z', attempt: 1, workerId: 4,
-      source: 'Server', reasonCode: 'Job.StatusChanged', currentStatus: 'Failed', details: { report: { passed: false, location: 'Worker', checks: [{ name: 'TimestampIntegrity', outcome: 'Failed' }], vmafHarmonicMean: 97.5 } } }],
-  }))
-  await page.goto('/#/queue')
-  await page.locator('#queue-job-8').click()
-  const details = page.getByRole('dialog', { name: /Job details/ })
-  await expect(details.getByRole('button', { name: 'Download diagnostics' })).toBeVisible()
-  // The captured history waits behind its own disclosure, below the actions that use it.
-  await expect(details.getByText('Verification · Worker', { exact: true })).toBeHidden()
-  await details.getByText('Captured history', { exact: true }).click()
-  await details.getByText('Verification · Worker', { exact: true }).click()
-  await expect(details.getByText('TimestampIntegrity', { exact: true })).toBeVisible()
-  await expect(details.getByText('VMAF: 97.50')).toBeVisible()
-})
-
-for (const clipboard of ['missing', 'denied']) {
-  test(`diagnostic summaries remain copyable when clipboard access is ${clipboard}`, async ({ page }) => {
-    await page.addInitScript(mode => Object.defineProperty(navigator, 'clipboard', { configurable: true,
-      value: mode === 'missing' ? undefined : { writeText: () => Promise.reject(new Error('Permission denied')) } }), clipboard)
-    await mockWorkingQueue(page, { jobs: [job(8, 'Failed', false)] })
-    const capture = { id: 'summary', status: 'Recording', scopedJobId: null, eventsStored: 146, startedAt: '2026-10-09T10:00:00Z' }
-    await page.route('**/api/diagnostics/capture', route => json(route, capture))
-    await page.route('**/api/diagnostics/captures?jobId=8', route => json(route, [capture]))
-    await page.route('**/api/diagnostics/capture/summary/jobs/8/bundle', route => json(route, {
-      manifest: { manifestId: 'summary-reference', schemaVersion: 4, omissions: [] }, job: { id: 8, path: '/private/title.mkv' }, attempts: [], events: [] }))
-    await page.goto('/#/queue')
-    await page.locator('#queue-job-8').click()
-    const details = page.getByRole('dialog', { name: /Job details/ })
-    await details.getByRole('button', { name: 'Copy issue summary', exact: true }).click()
-    const summary = details.getByRole('textbox', { name: 'Copy issue summary', exact: true })
-    await expect(summary).toBeVisible()
-    await expect(summary).toHaveValue(/summary-reference/)
-    expect(await summary.inputValue()).not.toContain('/private/title.mkv')
-    await details.getByText('Captured history', { exact: true }).click()
-    await expect(details.getByText('No events were captured for this job.', { exact: true })).toBeVisible()
-    await expect(details.locator('.queue-diagnostic-action')).not.toContainText('146 events')
-  })
-}
 
 for (const width of [375, 1440]) {
   for (const kind of ['Audio', 'Image']) {
@@ -1364,7 +1335,7 @@ for (const width of [375, 1440]) {
       await mockWorkingQueue(page, { jobs: [{ ...job(15, 'Failed', false), relativePath: 'Synthetic source',
         verificationReportJson: JSON.stringify({ checks: [{ name: 'Final quality', outcome: 'Failed', detail: 'The finished candidate missed the required target.' }], perceptualSearch: search }) }] })
       await page.goto('/#/queue')
-      await page.getByRole('button', { name: /^Synthetic source/ }).click()
+      await page.getByRole('link', { name: /^Synthetic source/ }).click()
       const panel = page.getByRole('region', { name: 'Quality-first search', exact: true })
       await expect(panel).toContainText(`Selected setting: ${selected}${kind === 'Audio' ? ' kbps' : ''}`)
       await expect(panel).toContainText(kind === 'Audio' ? 'Zimtohrli ≤ 0.01' : 'SSIMULACRA2 ≥ 80')
@@ -1387,8 +1358,8 @@ for (const state of ['Probing', 'Cancelled']) {
         probes: [{ value: 128, encodedBytes: 1000, measurement: { available: true, meetsTarget: true, score: 0.005, error: null } }] } }
     await mockWorkingQueue(page, { jobs: [{ ...job(15, state, null), relativePath: 'Audio probe', perceptualSearchJson: JSON.stringify(search) }] })
     await page.goto('/#/queue')
-    if (state === 'Probing') await page.getByRole('button', { name: 'View job', exact: true }).click()
-    else await page.getByRole('button', { name: /^Audio probe/ }).click()
+    if (state === 'Probing') await page.getByRole('link', { name: 'View job', exact: true }).click()
+    else await page.getByRole('link', { name: /^Audio probe/ }).click()
     const panel = page.getByRole('region', { name: 'Quality-first search', exact: true })
     await expect(panel).toContainText('Candidate: 128 kbps')
     await expect(panel).not.toContainText('Selected setting:')
@@ -1408,8 +1379,8 @@ for (const width of [375, 1440]) {
       await mockWorkingQueue(page, { jobs: [{ ...job(46, 'Queued', null), relativePath: 'Image waiting safely', videoEncoder: null, requestedVideoQuality: null, effectiveVideoQuality: null, videoQualityMode: null, outputSizeBytes: null, waitingForResources: true }] })
       await page.goto('/#/queue')
       await expect(page.getByText('waiting for memory or space…')).toBeVisible()
-      await page.getByRole('button', { name: /^Image waiting safely/ }).click()
-      const dialog = page.getByRole('dialog')
+      await page.getByRole('link', { name: /^Image waiting safely/ }).click()
+      const dialog = page.locator('[data-job-details]')
       await expect(dialog.getByText('Waiting for memory or working space')).toBeVisible()
       await expect(dialog.getByText(/Your original and retry settings are preserved/)).toBeVisible()
       await expect(dialog.getByRole('button', { name: 'Retry', exact: true })).toHaveCount(0)
@@ -1461,7 +1432,7 @@ test('a passed job says what replacing does beside the button', async ({ page })
   await mockReplacementSettings(page, { dryRunMode: false, replacementQuarantineRetentionDays: 30 })
   await page.goto('/#/queue')
   await page.locator('#queue-job-1').click()
-  const result = page.locator('#queue-job-dialog [data-job-result]')
+  const result = page.locator('[data-job-details] [data-job-result]')
 
   await expect(result).toHaveAttribute('data-job-result', 'passed')
   await expect(result.getByRole('heading', { name: 'Every check passed' })).toBeVisible()
@@ -1485,7 +1456,7 @@ test('with replacing locked, Replace is off with the reason and one click unlock
   await expect(page.locator('tbody').getByRole('button', { name: 'Replace', exact: true })).toHaveCount(0)
 
   await page.locator('#queue-job-1').click()
-  const result = page.locator('#queue-job-dialog [data-job-result]')
+  const result = page.locator('[data-job-details] [data-job-result]')
   const replace = result.getByRole('button', { name: 'Replace original' })
   await expect(replace).toBeDisabled()
   await expect(replace).toHaveAccessibleDescription('Replace is off because replacing is locked (dry-run).')
@@ -1505,7 +1476,7 @@ test('with replacing locked, Replace is off with the reason and one click unlock
   await expect(unlock).toHaveCount(0)
   // Only the lock changes; every other setting is sent back as it was read.
   expect(saved).toEqual([{ dryRunMode: false, replacementQuarantineRetentionDays: 0, maxConcurrentJobs: 2 }])
-  await page.keyboard.press('Escape')
+  await backToQueue(page)
   await expect(page.getByRole('button', { name: 'Replace all (2)' })).toBeEnabled()
   await expect(page.locator('[data-replace-all-locked]')).toHaveCount(0)
 })
@@ -1516,7 +1487,7 @@ test('an unlock the server refuses says so and leaves replacing locked', async (
     route => route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'Settings could not be saved.' }) }))
   await page.goto('/#/queue')
   await page.locator('#queue-job-1').click()
-  const result = page.locator('#queue-job-dialog [data-job-result]')
+  const result = page.locator('[data-job-details] [data-job-result]')
 
   await result.getByRole('button', { name: 'Unlock replacing' }).click()
 
@@ -1530,7 +1501,7 @@ test('a job that missed its picture-quality check is told what can be done, and 
   await page.route('**/api/jobs', route => route.request().method() === 'GET' ? json(route, [failedJob('Perceptual quality (VMAF)')]) : route.fallback())
   await page.goto('/#/queue')
   await page.locator('#queue-job-9').click()
-  const dialog = page.locator('#queue-job-dialog')
+  const dialog = page.locator('[data-job-details]')
   const result = dialog.locator('[data-job-result]')
 
   await expect(result).toHaveAttribute('data-job-result', 'missed')
@@ -1553,7 +1524,7 @@ test('a job that missed another check is not told to lower the quality target', 
   await page.route('**/api/jobs', route => route.request().method() === 'GET' ? json(route, [failedJob('Duration')]) : route.fallback())
   await page.goto('/#/queue')
   await page.locator('#queue-job-9').click()
-  const result = page.locator('#queue-job-dialog [data-job-result]')
+  const result = page.locator('[data-job-details] [data-job-result]')
 
   await expect(result.locator('[data-advice]')).toHaveCount(1)
   await expect(result.locator('[data-advice="exclude"]')).toBeVisible()
@@ -1580,7 +1551,7 @@ test('a file that only missed its picture target can be accepted by hand after c
   await page.route(/\/api\/(media\/9\/content|jobs\/9\/output\/content)$/, route => route.fulfill({ status: 404 }))
   await page.goto('/#/queue')
   await page.locator('#queue-job-9').click()
-  const dialog = page.locator('#queue-job-dialog')
+  const dialog = page.locator('[data-job-details]')
 
   await expect(dialog.locator('[data-advice="accept"]')).toContainText('Accept anyway… replaces the original with this file')
   await expect(dialog.locator('[data-job-result]')).toContainText('Only a picture-quality score can be accepted this way')
@@ -1590,7 +1561,7 @@ test('a file that only missed its picture target can be accepted by hand after c
   const confirmation = page.locator('#queue-replacement-dialog')
   await expect(confirmation.getByRole('heading', { name: 'Scored 94, target was 95' })).toBeVisible()
   await expect(confirmation).toContainText('Every other check passed. Accepting moves the original to Quarantine and puts this file in its place.')
-  await expect(confirmation.locator('[data-accept-undo]')).toHaveText('You can put the original back for 30 days. After that it is deleted and this cannot be undone.')
+  await expect(confirmation.locator('[data-replace-undo]')).toHaveText('You can put the original back for 30 days. After that it is deleted and this cannot be undone.')
   await expect(confirmation.locator('[data-replacement-compare] video').last()).toHaveAttribute('src', '/api/jobs/9/output/content')
   await confirmation.getByRole('button', { name: 'Accept and replace' }).click()
 
@@ -1607,7 +1578,7 @@ test('a score just under target never rounds up to the target, and both misses a
   await page.goto('/#/queue')
   await page.locator('#queue-job-9').click()
 
-  await expect(page.locator('#queue-job-dialog [data-accept-below-target-refused]')).toHaveText(
+  await expect(page.locator('[data-job-details] [data-accept-below-target-refused]')).toHaveText(
     'Scored 94.9, target was 95; Weakest scenes scored 88.2, target was 90. Only a video can be accepted below its picture-quality target.')
 })
 
@@ -1618,7 +1589,7 @@ test('accepting below target is locked with the reason while replacing is locked
   await page.goto('/#/queue')
   await page.locator('#queue-job-9').click()
 
-  const accept = page.locator('#queue-job-dialog').getByRole('button', { name: 'Accept anyway…' })
+  const accept = page.locator('[data-job-details]').getByRole('button', { name: 'Accept anyway…' })
   await expect(accept).toBeDisabled()
   await expect(accept).toHaveAccessibleDescription('Replace is off because replacing is locked (dry-run).')
 })
@@ -1628,7 +1599,7 @@ test('a picture-quality miss that cannot be accepted says why and offers no butt
   await page.route('**/api/jobs', route => route.request().method() === 'GET' ? json(route, [belowTargetJob({ eligible: false, refusal: 'SavesToAnotherFolder' })]) : route.fallback())
   await page.goto('/#/queue')
   await page.locator('#queue-job-9').click()
-  const dialog = page.locator('#queue-job-dialog')
+  const dialog = page.locator('[data-job-details]')
 
   await expect(dialog.locator('[data-accept-below-target-refused]')).toHaveText('Scored 94, target was 95. This library saves optimised files to another folder, so there is no original to replace.')
   await expect(dialog.getByRole('button', { name: 'Accept anyway…' })).toHaveCount(0)
@@ -1642,9 +1613,9 @@ test('a job accepted below target says so instead of only failed', async ({ page
     acceptedBelowTargetAt: '2026-11-19T20:00:00Z',
   }]) : route.fallback())
   await page.goto('/#/queue')
-  await page.getByRole('button', { name: 'Accepted below target' }).click()
+  await page.getByRole('link', { name: 'Accepted below target' }).click()
 
-  await expect(page.locator('#queue-job-dialog [data-accepted-below-target]')).toHaveText('Accepted by hand, below its picture-quality target')
+  await expect(page.locator('[data-job-details] [data-accepted-below-target]')).toHaveText('Accepted by hand, below its picture-quality target')
 })
 
 test('each check is named in plain words and keeps the name a log would quote', async ({ page }) => {
@@ -1652,7 +1623,7 @@ test('each check is named in plain words and keeps the name a log would quote', 
   await page.route('**/api/jobs', route => route.request().method() === 'GET' ? json(route, [failedJob('Perceptual quality (VMAF)')]) : route.fallback())
   await page.goto('/#/queue')
   await page.locator('#queue-job-9').click()
-  const dialog = page.locator('#queue-job-dialog')
+  const dialog = page.locator('[data-job-details]')
 
   await expect(dialog.locator('[data-check-name="Decode health"]')).toHaveText('Plays from start to end without errors')
   await expect(dialog.locator('[data-check-name="Decode health"]')).toHaveAttribute('title', 'Decode health')
@@ -1670,13 +1641,13 @@ test('verification evidence reads at body size with drawn glyphs, never typed ma
   // The list says passed or failed with a drawn mark beside the word, not a typed one.
   for (const [id, word] of [[9, 'failed'], [10, 'passed']] as const) {
     const cell = page.locator('tr').filter({ has: page.locator(`#queue-job-${id}`) }).locator('td.verification-column')
-    await expect(cell.getByRole('button')).toHaveText(word)
+    await expect(cell.getByRole('link')).toHaveText(word)
     await expect(cell.locator('svg')).toHaveCount(1)
     expect(await cell.textContent()).not.toMatch(/[✓✗✔✘]/)
   }
 
   await page.locator('#queue-job-9').click()
-  const evidence = page.locator('#queue-job-dialog [data-evidence-list]')
+  const evidence = page.locator('[data-job-details] [data-evidence-list]')
   const rows = evidence.locator('li')
   await expect(rows).toHaveCount(2)
   await expect(rows.nth(0)).toHaveAttribute('data-evidence', 'passed')
@@ -1694,7 +1665,7 @@ test('verification evidence reads at body size with drawn glyphs, never typed ma
 })
 
 for (const width of [375, 1440]) {
-  test(`job detail leads with the outcome and its proof, then facts, then the command at ${width}px`, async ({ page }) => {
+  test(`job detail leads with the outcome and its proof, then facts, then its log and command at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 900 })
     await mockQueue(page)
     const audioQuality = { measurementLocation: 'Server', unavailableReason: null,
@@ -1705,9 +1676,9 @@ for (const width of [375, 1440]) {
     await page.route('**/api/jobs', route => route.request().method() === 'GET' ? json(route, [failed]) : route.fallback())
     await page.goto('/#/queue')
     await page.locator('#queue-job-9').click()
-    const dialog = page.locator('#queue-job-dialog')
+    const dialog = page.locator('[data-job-details]')
 
-    const order = ['[data-job-result]', '[data-job-evidence]', '[data-measure-report]', '[data-job-facts]', '[data-job-command]', '.queue-diagnostic-action']
+    const order = ['[data-job-result]', '[data-job-evidence]', '[data-measure-report]', '[data-job-facts]', '[data-job-log]', '[data-job-command]']
     for (const selector of order) await expect(dialog.locator(selector)).toHaveCount(1)
     expect(await dialog.evaluate((root, selectors) => {
       const nodes = selectors.map(selector => root.querySelector(selector)!)
@@ -1744,7 +1715,7 @@ test('quality reports are flat sections with tabular figures and a lit chosen ca
   await page.route('**/api/jobs', route => route.request().method() === 'GET' ? json(route, [reported]) : route.fallback())
   await page.goto('/#/queue')
   await page.locator('#queue-job-12').click()
-  const dialog = page.locator('#queue-job-dialog')
+  const dialog = page.locator('[data-job-details]')
   const reports = dialog.locator('[data-measure-report]')
   // Audio, soundtrack (with one nested track report), image and the quality-first search.
   await expect(reports).toHaveCount(5)
@@ -1784,7 +1755,7 @@ test('when unlocking would delete or replace straight away, it shows the counts 
   })
   await page.goto('/#/queue')
   await page.locator('#queue-job-1').click()
-  const unlock = page.locator('#queue-job-dialog [data-dry-run-unlock]')
+  const unlock = page.locator('[data-job-details] [data-dry-run-unlock]')
 
   await unlock.getByRole('button', { name: 'Unlock replacing' }).click()
 
@@ -1798,12 +1769,12 @@ test('when unlocking would delete or replace straight away, it shows the counts 
 
   await confirm.getByRole('button', { name: 'Cancel', exact: true }).click()
   await expect(confirm).toHaveCount(0)
-  await expect(page.locator('#queue-job-dialog').getByRole('button', { name: 'Replace original' })).toBeDisabled()
+  await expect(page.locator('[data-job-details]').getByRole('button', { name: 'Replace original' })).toBeDisabled()
   expect(saved).toEqual([])
 
   await unlock.getByRole('button', { name: 'Unlock replacing' }).click()
   await unlock.getByRole('button', { name: 'Unlock and let this happen' }).click()
-  await expect(page.locator('#queue-job-dialog').getByRole('button', { name: 'Replace original' })).toBeEnabled()
+  await expect(page.locator('[data-job-details]').getByRole('button', { name: 'Replace original' })).toBeEnabled()
   expect(saved).toHaveLength(1)
   expect(saved[0]).toMatchObject({ dryRunMode: false })
 })
@@ -1813,7 +1784,7 @@ test('when the server cannot say what unlocking would start, the confirmation is
   const saved = await mockReplacementSettings(page, { dryRunMode: true, replacementQuarantineRetentionDays: 14 }, undefined, null)
   await page.goto('/#/queue')
   await page.locator('#queue-job-1').click()
-  const unlock = page.locator('#queue-job-dialog [data-dry-run-unlock]')
+  const unlock = page.locator('[data-job-details] [data-dry-run-unlock]')
 
   await unlock.getByRole('button', { name: 'Unlock replacing' }).click()
 
@@ -1827,7 +1798,7 @@ test('a quality search that already tried its highest setting is not told to try
   await page.route('**/api/jobs', route => route.request().method() === 'GET' ? json(route, [fellBack]) : route.fallback())
   await page.goto('/#/queue')
   await page.locator('#queue-job-9').click()
-  const dialog = page.locator('#queue-job-dialog')
+  const dialog = page.locator('[data-job-details]')
 
   await expect(dialog.locator('[data-advice="retry"]')).toHaveCount(0)
   await expect(dialog.locator('[data-advice="target"]')).toBeVisible()
@@ -1841,7 +1812,7 @@ test('a picture check that could not be measured is not blamed on the target', a
   await page.route('**/api/jobs', route => route.request().method() === 'GET' ? json(route, [unmeasured]) : route.fallback())
   await page.goto('/#/queue')
   await page.locator('#queue-job-9').click()
-  const dialog = page.locator('#queue-job-dialog')
+  const dialog = page.locator('[data-job-details]')
 
   await expect(dialog.locator('[data-advice="unmeasured"]')).toContainText('There is no score to compare, so changing the target would not help.')
   await expect(dialog.locator('[data-advice="target"]')).toHaveCount(0)
@@ -1854,7 +1825,7 @@ test('the failure headline leaves the advice to the result card and says target,
   await page.route('**/api/jobs', route => route.request().method() === 'GET' ? json(route, [failedJob('Perceptual quality (VMAF)', 'Harmonic mean 92.4; needed 93.')]) : route.fallback())
   await page.goto('/#/queue')
   await page.locator('#queue-job-9').click()
-  const dialog = page.locator('#queue-job-dialog')
+  const dialog = page.locator('[data-job-details]')
 
   await expect(dialog).toContainText('Its picture-quality score fell below this library’s target.')
   await expect(dialog).not.toContainText('lower the gate')
@@ -2007,12 +1978,92 @@ test('opening a light completed row fetches its verification report and argument
   })
   await page.goto('/#/queue')
 
-  await page.getByRole('button', { name: /Film 42\.mkv/ }).click()
-  const details = page.getByRole('dialog', { name: /Job details/ })
+  await page.locator('#queue-job-42').click()
+  const details = page.locator('[data-job-details]')
   await expect(details).toBeVisible()
   await expect(details.getByText('Plays from start to end without errors')).toBeVisible()
   await expect(details.getByText('Output decoded cleanly.')).toBeVisible()
   await details.getByText('FFmpeg command').click()
   await expect(details.getByText('-c:v libx265 -crf 22')).toBeVisible()
   expect(detailRequests).toBe(1)
+})
+
+test('queue sorts completed jobs newest first by default, supports sort, search, library filter, and links to quarantine', async ({ page }) => {
+  const olderDone = {
+    ...job(10, 'Completed', true),
+    libraryId: 1,
+    relativePath: 'Films/Older Movie.mkv',
+    enqueuedAt: '2026-12-01T08:00:00Z',
+    finishedAt: '2026-12-01T09:00:00Z',
+    sourceSizeBytes: 5_000_000_000,
+    outputSizeBytes: 1_000_000_000,
+  }
+  const newerDone = {
+    ...job(20, 'Completed', true),
+    libraryId: 2,
+    relativePath: 'Photos/IMG_0091.heic',
+    enqueuedAt: '2026-12-20T08:00:00Z',
+    finishedAt: '2026-12-20T10:30:00Z',
+    sourceSizeBytes: 2_000_000,
+    outputSizeBytes: 600_000,
+  }
+  await mockWorkingQueue(page, { jobs: [olderDone, newerDone] })
+  await page.route('**/api/libraries', route => json(route, [
+    { id: 1, name: 'Films', path: '/data/films', mediaType: 'Film', enabled: true },
+    { id: 2, name: 'Photos', path: '/data/photos', mediaType: 'Photo', enabled: true },
+  ]))
+  await page.route('**/api/replacements', route => json(route, [
+    { id: 77, jobId: 20, mediaFileId: 20, status: 'Replaced' },
+  ]))
+
+  await page.goto('/#/queue')
+  await page.getByRole('button', { name: /^Completed · 2$/ }).click()
+
+  // Switching to Completed defaults to newest finished first so IMG_0091.heic leads over Older Movie.mkv.
+  const sortSelect = page.locator('[data-queue-sort]')
+  await expect(sortSelect).toHaveValue('newest_finished')
+  await expect(page.locator('#queue-list tbody tr').first()).toContainText('IMG_0091.heic')
+
+  // Switching sort to biggest saving brings Older Movie.mkv (4 GB saved) to the top.
+  await sortSelect.selectOption('largest_saving')
+  await expect(page.locator('#queue-list tbody tr').first()).toContainText('Older Movie.mkv')
+
+  // Library dropdown isolates the Photos library.
+  await page.locator('[data-queue-library]').selectOption('2')
+  await expect(page.locator('#queue-list tbody tr')).toHaveCount(1)
+  await expect(page.locator('#queue-list tbody tr').first()).toContainText('IMG_0091.heic')
+
+  // Search box filters by filename and offers Clear filters when nothing matches.
+  const search = page.locator('[data-queue-search]')
+  await search.fill('no-such-file')
+  await expect(page.getByRole('button', { name: 'Clear filters' })).toBeVisible()
+  await page.getByRole('button', { name: 'Clear filters' }).click()
+  await expect(page.locator('#queue-list tbody tr')).toHaveCount(2)
+
+  // Opening a completed job that has a Quarantine replacement links directly to its review page.
+  await page.locator('#queue-job-20').click()
+  await expect(page.locator('[data-review-in-quarantine]')).toHaveAttribute('href', '#/quarantine/77')
+})
+
+test('a completed save-elsewhere job offers side-by-side comparison on Job details', async ({ page }) => {
+  const lightRow = {
+    ...job(43, 'Completed', true),
+    mediaKind: 'Image',
+    relativePath: 'Photos/IMG_0091.heic',
+    sourceSizeBytes: 3_100_000,
+    outputSizeBytes: 512_000,
+    finishedAt: '2026-01-01T00:05:00Z',
+    verifiedAt: '2026-01-01T00:04:50Z',
+  }
+  const fullRow = {
+    ...lightRow,
+    savedElsewhereOutput: true,
+  }
+  await mockWorkingQueue(page, { jobs: [lightRow] })
+  await page.route('**/api/jobs/43', route => json(route, fullRow))
+  await page.goto('/#/queue/43')
+
+  const compare = page.locator('[data-job-details] [data-job-compare]')
+  await expect(compare).toBeVisible()
+  await expect(compare.getByRole('heading', { name: 'Compare' })).toBeVisible()
 })

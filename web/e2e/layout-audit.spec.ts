@@ -1,39 +1,11 @@
 import { expect, test, type Page, type TestInfo } from '@playwright/test'
 import { writeFile } from 'node:fs/promises'
-import { mockApp } from './helpers/audit-app'
+import { mockApp, routes } from './helpers/audit-app'
 import { measure, type Layout } from './helpers/layout-measure'
 
-// A route inventory, rather than a handful of screenshots. These fixtures are fabricated;
-// the audit never needs a running Optimisarr server or a user's library.
-const routes = [
-  ['dashboard', '/'],
-  ['libraries', '/libraries'],
-  ['library overview', '/libraries/1/configure'],
-  ['library files', '/libraries/1/configure/files'],
-  ['library video', '/libraries/1/configure/video'],
-  ['library audio', '/libraries/1/configure/audio'],
-  ['library checks', '/libraries/1/configure/checks'],
-  ['library schedule', '/libraries/1/configure/schedule'],
-  ['photo images', '/libraries/4/configure/images'],
-  ['photo checks', '/libraries/4/configure/checks'],
-  ['inventory', '/inventory'],
-  ['optimise file', '/inventory/optimise/1'],
-  ['queue', '/queue'],
-  ['quarantine', '/quarantine'],
-  ['quarantine review', '/quarantine/1'],
-  ['schedule', '/schedule'],
-  ['settings overview', '/settings'],
-  ['settings encoding', '/settings/encoding'],
-  ['settings files', '/settings/files'],
-  ['settings media servers', '/settings/media-servers'],
-  ['settings download managers', '/settings/download-managers'],
-  ['settings notifications', '/settings/notifications'],
-  ['settings workers', '/settings/workers'],
-  ['settings system', '/settings/system'],
-  ['personal quality check', '/libraries/1/quality-check'],
-] as const
-
 const viewports = [
+  { name: 'colour-blind desktop light', width: 1440, height: 900, theme: 'light', enhanced: true },
+  { name: 'colour-blind phone dark', width: 390, height: 844, theme: 'dark', enhanced: true },
   { name: 'desktop dark', width: 1440, height: 900, theme: 'dark' },
   { name: 'wide desktop light', width: 1600, height: 900, theme: 'light' },
   { name: 'laptop light', width: 1024, height: 768, theme: 'light' },
@@ -86,7 +58,7 @@ for (const viewport of [
       }
     }
 
-    for (const [name, route] of [...routes.filter(([, route]) => route.startsWith('/libraries') && !route.endsWith('/quality-check')), ['new library', '/libraries/new']]) {
+    for (const [name, route] of routes.filter(([, route]) => route.startsWith('/libraries') && !/(quality-check|duplicates)$/.test(route))) {
       await page.goto(`/#${route}`)
       await expect(page.locator('main h1')).toBeVisible()
       if (route !== '/libraries') await expect(page.locator('[data-library-workflow]')).toBeVisible()
@@ -117,6 +89,7 @@ for (const viewport of viewports) {
     test.setTimeout(180_000)
     await page.setViewportSize({ width: viewport.width, height: viewport.height })
     await page.emulateMedia({ colorScheme: viewport.theme, reducedMotion: 'reduce' })
+    if ('enhanced' in viewport) await page.addInitScript(() => localStorage.setItem('optimisarr.contrast', 'on'))
     await page.addInitScript(theme => localStorage.setItem('optimisarr.theme', theme), viewport.theme)
     const unexpected = await mockApp(page)
     const pageErrors: string[] = []
@@ -131,6 +104,7 @@ for (const viewport of viewports) {
       if ('fontScale' in viewport) {
         await page.locator('html').evaluate((element, scale) => { element.style.fontSize = `${scale * 100}%` }, viewport.fontScale)
       }
+      if ('enhanced' in viewport) await expect(page.locator('html')).toHaveClass(/enhanced/)
       const layout = await measure(page)
       if (viewport.name === 'large text' && name === 'dashboard') {
         const columns = await page.locator('.dashboard-grid').evaluate(element => getComputedStyle(element).gridTemplateColumns.split(' ').length)
@@ -163,14 +137,14 @@ for (const viewport of viewports) {
 }
 
 test('translated controls stay inside their cards at phone width', async ({ page }, testInfo) => {
-  // Nine locales across six pages need a total budget beyond one ordinary page test.
-  test.setTimeout(120_000)
+  // Ten locales across six pages need a total budget beyond one ordinary page test.
+  test.setTimeout(150_000)
   const unexpected = await mockApp(page)
   await page.setViewportSize({ width: 320, height: 720 })
   await page.emulateMedia({ reducedMotion: 'reduce' })
   await page.goto('/')
   const findings: string[] = []
-  for (const locale of ['en', 'de', 'es', 'fr', 'it', 'ja', 'pt', 'ru', 'zh']) {
+  for (const locale of ['en', 'de', 'es', 'fr', 'it', 'ja', 'pl', 'pt', 'ru', 'zh']) {
     await page.evaluate(code => localStorage.setItem('optimisarr:locale', code), locale)
     await page.reload()
     for (const [name, route] of routes.filter(([name]) =>
@@ -199,22 +173,16 @@ test('detail surfaces fit the viewport and leave the page scrollable', async ({ 
   for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 }]) {
     await page.setViewportSize(viewport)
     for (const [route, opener] of [
-      ['/inventory', 'button:has-text("Lumen Coast.mkv")'],
-      ['/queue', '[aria-label="Working now"] button:has-text("View job")'],
+      ['/inventory', 'a:has-text("Lumen Coast.mkv")'],
+      ['/queue', '[aria-label="Working now"] a:has-text("View job")'],
     ]) {
       await page.goto(`/#${route}`)
       await page.locator(opener).first().click()
-      const dialog = page.getByRole('dialog')
-      await expect(dialog).toBeVisible()
-      const box = await dialog.boundingBox()
-      expect(box!.x).toBeGreaterThanOrEqual(-2)
-      expect(box!.x + box!.width).toBeLessThanOrEqual(viewport.width + 2)
-      expect(box!.height).toBeLessThanOrEqual(viewport.height + 2)
-      expect(await dialog.evaluate(element => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(2)
+      await expect(page.locator('[data-file-details], [data-job-details]')).toBeVisible()
+      expect(await page.locator('main').evaluate(main => main.scrollWidth - main.clientWidth)).toBeLessThanOrEqual(2)
       await testInfo.attach(`${route.slice(1)}-${viewport.width}`, {
         body: await page.screenshot({ animations: 'disabled' }), contentType: 'image/png',
       })
-      await page.keyboard.press('Escape')
     }
   }
 })
@@ -262,3 +230,19 @@ for (const probeViewport of [{ name: 'desktop', width: 1440, height: 900, theme:
     expect([...unexpected]).toEqual([])
   })
 }
+
+test('colour-blind mode marks the current page, filters and choices without relying on colour', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await page.addInitScript(() => localStorage.setItem('optimisarr.contrast', 'on'))
+  await mockApp(page)
+  await page.goto('/#/queue')
+  const current = page.locator('aside .nav-button[aria-current="page"]').first()
+  await expect(current).toContainText('Queue')
+  await expect(current).toHaveCSS('text-decoration-line', 'underline')
+  const filter = page.locator('.filter-pill-on').first()
+  await expect(filter).toHaveCSS('text-decoration-line', 'underline')
+  await page.goto('/#/schedule')
+  await expect(page.locator('.schedule-configure').first()).toHaveCSS('text-decoration-line', 'underline')
+  await page.goto('/#/libraries/1/configure')
+  await expect(page.locator('.segment-on, .segment[aria-selected=true], .segment[aria-pressed=true]').first()).toHaveCSS('text-decoration-line', 'underline')
+})

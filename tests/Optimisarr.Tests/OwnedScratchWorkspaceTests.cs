@@ -4,6 +4,7 @@ using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Optimisarr.Api.Deduplication;
+using Optimisarr.Api.Library;
 using Optimisarr.Api.Queue;
 using Optimisarr.Core.Deduplication;
 using Optimisarr.Data;
@@ -57,14 +58,17 @@ public sealed class OwnedScratchWorkspaceTests : IAsyncLifetime
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task Adaptive_sample_cleanup_keeps_reserved_files_and_can_retry_after_release(bool busy)
+    [InlineData("reservation")]
+    [InlineData("same-media")]
+    [InlineData("recursive-cleanup")]
+    public async Task Adaptive_sample_cleanup_keeps_reserved_files_and_can_retry_after_release(string conflict)
     {
         var workspace = await CreateAsync();
         var sample = await SampleAsync(workspace);
-        using var held = busy ? _claims.TryAcquire(["another file operation"]) : null;
-        if (!busy) await ReserveAsync();
+        using var held = conflict == "same-media" ? _claims.TryAcquire(FileOperationClaims.Keys(1, Original))
+            : conflict == "recursive-cleanup" ? _claims.TryAcquireRecursiveCleanup()
+            : null;
+        if (conflict == "reservation") await ReserveAsync();
         Assert.False(await workspace.TryDeleteAsync(sample));
         await workspace.DisposeAsync();
         Assert.Equal("sample evidence", await File.ReadAllTextAsync(sample));
@@ -75,6 +79,112 @@ public sealed class OwnedScratchWorkspaceTests : IAsyncLifetime
         await workspace.DisposeAsync();
         Assert.False(Directory.Exists(workspace.Root));
         await AssertMainEvidenceAsync();
+    }
+
+    [Fact]
+    public async Task Unrelated_file_replacement_claim_does_not_block_scratch_creation_or_cleanup()
+    {
+        var otherOriginal = Path.Combine(_root, "library", "other-movie.mkv");
+        await File.WriteAllTextAsync(otherOriginal, "other movie being replaced");
+        using var unrelatedReplacement = _claims.TryAcquire(FileOperationClaims.Keys(999, otherOriginal));
+        Assert.NotNull(unrelatedReplacement);
+
+        var workspace = await CreateAsync();
+        var sample = await SampleAsync(workspace);
+        Assert.True(await workspace.TryDeleteAsync(sample));
+        await workspace.DisposeAsync();
+        Assert.False(Directory.Exists(workspace.Root));
+        await AssertMainEvidenceAsync();
+    }
+
+    [Fact]
+    public async Task Disposing_a_workspace_prunes_an_empty_media_parent_unless_reserved()
+    {
+        File.Delete(Candidate);
+        using (var scope = _services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<OptimisarrDbContext>();
+            (await db.Jobs.SingleAsync()).WorkOutputPath = null;
+            await db.SaveChangesAsync();
+        }
+
+        // Reserved parent is kept even when empty.
+        await using (var reserved = await OwnedScratchWorkspace.CreateAsync(
+            _services.GetRequiredService<IServiceScopeFactory>(), _claims,
+            WorkRoot, 1, 2, Parent, "adaptive-quality", NullLogger.Instance, default, _ => true))
+        {
+            await SampleAsync(reserved);
+        }
+        Assert.True(Directory.Exists(Parent));
+
+        // Unreserved empty parent is pruned once disposal removes the workspace.
+        await using (var unreserved = await CreateAsync())
+        {
+            await SampleAsync(unreserved);
+        }
+        Assert.False(Directory.Exists(Parent));
+    }
+
+    [PosixFact]
+    public async Task Resting_quarantined_duplicate_in_same_library_allows_unrelated_scratch_and_blocks_reserved_source()
+    {
+        var libraryDir = Path.GetDirectoryName(Original)!;
+        var keeper = Path.Combine(libraryDir, "other-keeper.mkv");
+        var quarantined = Path.Combine(_root, "trash", "other-copy.mkv");
+        Directory.CreateDirectory(Path.GetDirectoryName(quarantined)!);
+        await File.WriteAllTextAsync(keeper, "keeper");
+        await File.WriteAllTextAsync(quarantined, "quarantined copy");
+
+        var actionId = Guid.NewGuid();
+        using (var scope = _services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<OptimisarrDbContext>();
+            db.DedupeActions.Add(new()
+            {
+                Id = actionId,
+                State = DedupeActionState.Quarantined,
+                ReviewKey = new('a', 64),
+                ScopeKey = new('b', 64),
+                PlanHash = new('c', 64)
+            });
+            db.DedupeActionFiles.Add(new()
+            {
+                ActionId = actionId,
+                MediaFileId = 999,
+                LibraryId = 1,
+                IsKeeper = false,
+                Root = libraryDir,
+                Path = keeper,
+                QuarantinePath = quarantined,
+                Identity = ExactFileIdentity.Read(quarantined)!
+            });
+            db.DedupeFileClaims.Add(new() { ActionId = actionId, Key = FileClaimKeys.Media(999) });
+            await db.SaveChangesAsync();
+        }
+
+        // Unrelated file in the same library must still create and clean up its scratch workspace.
+        var workspace = await CreateAsync();
+        var sample = await SampleAsync(workspace);
+        Assert.True(await workspace.TryDeleteAsync(sample));
+        await workspace.DisposeAsync();
+        Assert.False(Directory.Exists(workspace.Root));
+
+        // When this file's own source is reserved by that resting quarantined action, creation is blocked.
+        using (var scope = _services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<OptimisarrDbContext>();
+            db.DedupeFileClaims.Add(new() { ActionId = actionId, Key = FileClaimKeys.Identity(ExactFileIdentity.Read(Original)!) });
+            await db.SaveChangesAsync();
+        }
+        await Assert.ThrowsAsync<FileCleanupDeferredException>(() => CreateAsync());
+    }
+
+    [Fact]
+    public async Task Same_source_path_claim_under_different_media_id_still_blocks_scratch_creation()
+    {
+        using var held = _claims.TryAcquire(FileOperationClaims.Keys(999, Original));
+        Assert.NotNull(held);
+        await Assert.ThrowsAsync<FileCleanupDeferredException>(() => CreateAsync());
     }
 
     [Theory]
@@ -159,13 +269,16 @@ public sealed class OwnedScratchWorkspaceTests : IAsyncLifetime
 
     [Theory]
     [InlineData("reservation")]
-    [InlineData("busy")]
+    [InlineData("same-media")]
+    [InlineData("recursive-cleanup")]
     [InlineData("wrong-attempt")]
     [InlineData("wrong-parent")]
     public async Task Scratch_creation_is_fenced_before_any_workspace_is_created(string conflict)
     {
         if (conflict == "reservation") await ReserveAsync();
-        using var held = conflict == "busy" ? _claims.TryAcquire(["another operation"]) : null;
+        using var held = conflict == "same-media" ? _claims.TryAcquire(FileOperationClaims.Keys(1, Original))
+            : conflict == "recursive-cleanup" ? _claims.TryAcquireRecursiveCleanup()
+            : null;
         await Assert.ThrowsAsync<FileCleanupDeferredException>(() => CreateAsync(
             conflict == "wrong-attempt" ? 1 : 2, conflict == "wrong-parent" ? Path.GetDirectoryName(Original) : null));
         Assert.Single(Directory.EnumerateFileSystemEntries(Parent));
@@ -188,7 +301,7 @@ public sealed class OwnedScratchWorkspaceTests : IAsyncLifetime
         var sample = await SampleAsync(workspace);
         using var scope = _services.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<OptimisarrDbContext>();
-        await using var write = await db.BeginDiagnosticWriteAsync();
+        await using var write = await db.BeginWriteAsync();
         AddReservation(db);
         await db.SaveChangesAsync();
         var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);

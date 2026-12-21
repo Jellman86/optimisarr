@@ -1,3 +1,4 @@
+using Optimisarr.Core.Tools;
 using System.Diagnostics;
 
 namespace Optimisarr.Core.Verification;
@@ -80,6 +81,7 @@ public sealed class ImageQualityService(string? ffmpegCommand = null)
                     process.StartInfo.ArgumentList.Add(argument);
                 }
 
+                using var trace = ToolTrace.Start(process.StartInfo);
                 process.Start();
 
                 var stdoutTask = process.StandardOutput.ReadToEndAsync(cancellationToken);
@@ -101,6 +103,7 @@ public sealed class ImageQualityService(string? ffmpegCommand = null)
                 await stdoutTask;
                 stderr = await stderrTask;
                 exitCode = process.ExitCode;
+                trace.Completed(exitCode, stderr);
             }
             catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException)
             {

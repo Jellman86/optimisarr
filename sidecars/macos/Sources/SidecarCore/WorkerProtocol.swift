@@ -11,7 +11,9 @@ public enum WorkerProtocol {
     // Protocol 12 accepts per-soundtrack bitrates (-b:a:N) chosen by the server.
     // Protocol 14 fixes soundtrack duration qualification and near-start decoder pre-roll.
     // Protocol 15 accepts a bounded keyframe interval (-g).
-    public static let maximum = 15
+    // Protocol 16 is AMD AMF, which no Mac has; the server never sends it to a worker without that encoder.
+    // Protocol 17 sends this worker's own lines for a job's log.
+    public static let maximum = 17
 }
 
 /// What this machine has *proved* it can do.

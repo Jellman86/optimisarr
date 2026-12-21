@@ -68,6 +68,17 @@ public sealed class AutoReplacePolicyTests
             manuallyPaused: true));
     }
 
+    [Fact]
+    public void Skips_while_inline_auto_replace_is_already_running()
+    {
+        Assert.False(AutoReplacePolicy.ShouldReconcile(
+            JobStatus.ReadyToReplace,
+            verificationPassed: true,
+            libraryAutoReplace: true,
+            dryRunMode: false,
+            alreadyReplacing: true));
+    }
+
     [Theory]
     [InlineData(JobStatus.Queued)]
     [InlineData(JobStatus.Transcoding)]

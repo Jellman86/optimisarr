@@ -75,12 +75,13 @@ public static class WorkPaths
         while (!string.IsNullOrEmpty(dir)
             && !PathsEqual(dir, root)
             && IsUnder(dir, root)
-            && Directory.Exists(dir)
-            && isReserved?.Invoke(dir) != true
-            && !Directory.EnumerateFileSystemEntries(dir).Any())
+            && isReserved?.Invoke(dir) != true)
         {
             try
             {
+                if (!Directory.Exists(dir)) break;
+                if ((File.GetAttributes(dir) & FileAttributes.ReparsePoint) != 0) break;
+                if (Directory.EnumerateFileSystemEntries(dir).Any()) break;
                 Directory.Delete(dir);
             }
             catch (IOException)

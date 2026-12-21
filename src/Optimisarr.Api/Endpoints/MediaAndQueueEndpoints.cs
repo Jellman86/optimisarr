@@ -239,6 +239,16 @@ internal static class MediaAndQueueEndpoints
         })
         .WithName("GetInventory");
 
+        // One inventory row, for the file's own page: it can be opened from a link when the list that
+        // holds it is on another page or filtered differently.
+        app.MapGet("/api/inventory/{id:int}", async (int id, InventoryQueries inventory, CancellationToken cancellationToken) =>
+            await inventory.FindAsync(id, cancellationToken) is { } row
+                ? Results.Ok(row)
+                : ApiErrors.NotFound("media.notFound", $"No media file with id {id}.", new { id }))
+        .WithName("GetInventoryFile")
+        .Produces<InventoryRow>()
+        .Produces<ApiError>(StatusCodes.Status404NotFound);
+
         // Phase 3: enqueue a library's eligible candidates as transcode jobs.
         app.MapPost("/api/libraries/{id:int}/enqueue", async (
             int id,
@@ -331,9 +341,9 @@ internal static class MediaAndQueueEndpoints
         })
         .WithName("GetPreviewContent");
 
-        // Streams an output that Replace or Accept anyway could put in place of its original, so the two
-        // can be compared before either is pressed: a verified output waiting to replace, or a failed
-        // one whose only fault is a picture-quality score under target. Anything else has nothing to compare.
+        // Streams an output that can be compared against its original: a verified output waiting
+        // to replace, a verified output saved elsewhere into a target folder, or a failed output
+        // whose only fault is a picture-quality score under target. Anything else has nothing to compare.
         app.MapGet("/api/jobs/{id:int}/output/content", async (
             int id,
             OptimisarrDbContext db,
@@ -344,6 +354,9 @@ internal static class MediaAndQueueEndpoints
             var comparable = job switch
             {
                 { Status: JobStatus.ReadyToReplace, VerificationPassed: true } => true,
+                { Status: JobStatus.Completed, VerificationPassed: true, WorkOutputPath: { Length: > 0 } outputPath,
+                    MediaFile.Library: { MoveOnComplete: true, TargetFolder: { Length: > 0 } targetFolder } }
+                    => LibraryPathSafety.IsSafeFile(outputPath, targetFolder),
                 { Status: JobStatus.Failed, MediaFile: { } media } => BelowTargetEligibility.Decide(
                     job, media.MediaKind, media.Library?.MoveOnComplete == true, dryRun: false).Eligible,
                 _ => false
@@ -465,21 +478,6 @@ internal static class MediaAndQueueEndpoints
         .WithName("JobFailureSummary")
         .Produces<IReadOnlyList<FailureGroupDto>>();
 
-        // The captured ffmpeg log (non-progress stderr) for a failed job, as plain text, so the full reason
-        // is available from the API without container access. 404 when the job is unknown or has no log
-        // (only failed transcodes capture one).
-        app.MapGet("/api/jobs/{id:int}/log", async (int id, OptimisarrDbContext db, CancellationToken cancellationToken) =>
-        {
-            var log = await db.Jobs
-                .AsNoTracking()
-                .Where(job => job.Id == id && job.Status == JobStatus.Failed)
-                .Select(job => job.ProcessLog)
-                .FirstOrDefaultAsync(cancellationToken);
-
-            return string.IsNullOrEmpty(log) ? Results.NotFound() : Results.Text(log, "text/plain");
-        })
-        .WithName("JobLog");
-
         // Backdrop artwork for a job's title, proxied from the first connected media server. 404 when
         // there's no server, no match, or the file isn't film/TV — the hero just shows no background then.
         app.MapGet("/api/jobs/{id:int}/artwork", async (
@@ -520,13 +518,47 @@ internal static class MediaAndQueueEndpoints
         })
         .WithName("MediaThumbnail");
 
+        // A still from one tenth of a film (step 0 to 9), shown behind the job working on it. 404 for
+        // anything else, and the UI then uses the poster.
+        app.MapGet("/api/media/{id:int}/frames/{step:int}", async (
+            int id,
+            int step,
+            ArtworkService artwork,
+            HttpContext context,
+            CancellationToken cancellationToken) =>
+        {
+            var frame = await artwork.GetFrameAsync(id, step, cancellationToken);
+            if (frame is null)
+            {
+                return Results.NotFound();
+            }
+
+            var etag = $"\"{Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(frame.Value.Bytes).AsSpan(0, 8))}\"";
+            context.Response.Headers.ETag = etag;
+            context.Response.Headers.CacheControl = "private, max-age=300";
+            if (string.Equals(context.Request.Headers.IfNoneMatch.ToString(), etag, StringComparison.Ordinal))
+            {
+                return Results.StatusCode(StatusCodes.Status304NotModified);
+            }
+            return Results.File(frame.Value.Bytes, frame.Value.ContentType);
+        })
+        .WithName("MediaFrame");
+
         app.MapGet("/api/playback/{key}/artwork", async (
             string key, ArtworkService artwork, ActivityMonitor activityMonitor,
             HttpContext context, CancellationToken cancellationToken) =>
         {
-            context.Response.Headers.CacheControl = "private, no-store";
             var result = await artwork.GetPlaybackAsync(key, activityMonitor, cancellationToken);
-            return result is null ? Results.NotFound() : Results.File(result.Value.Bytes, result.Value.ContentType);
+            if (result is null)
+            {
+                context.Response.Headers.CacheControl = "private, no-store";
+                return Results.NotFound();
+            }
+
+            // The key is a SHA-256 of watcher + artwork path, so a short private cache avoids
+            // re-fetching the same still on every status poll without ever serving stale art.
+            context.Response.Headers.CacheControl = "private, max-age=60";
+            return Results.File(result.Value.Bytes, result.Value.ContentType);
         })
         .WithName("PlaybackArtwork");
 
@@ -738,9 +770,14 @@ internal static class MediaAndQueueEndpoints
 
         app.MapPost("/api/jobs/replace-ready", async (
             ReplacementService replacement,
-            CancellationToken cancellationToken) =>
+            IHubContext<JobsHub> hub,
+            IHostApplicationLifetime lifetime) =>
         {
-            var result = await replacement.ReplaceReadyAsync(cancellationToken);
+            // Large-file hashing and cross-filesystem staging can exceed reverse-proxy timeouts.
+            // Bind the replacement lifecycle to host shutdown rather than HTTP RequestAborted,
+            // and broadcast jobsChanged so clients that timed out still see the completed state.
+            var result = await replacement.ReplaceReadyAsync(lifetime.ApplicationStopping);
+            await hub.Clients.All.SendAsync("jobsChanged", CancellationToken.None);
             return Results.Ok(result);
         })
         .WithName("ReplaceReadyJobs")
@@ -752,9 +789,11 @@ internal static class MediaAndQueueEndpoints
         app.MapPost("/api/jobs/{id:int}/replace", async (
             int id,
             ReplacementService replacement,
-            CancellationToken cancellationToken) =>
+            IHubContext<JobsHub> hub,
+            IHostApplicationLifetime lifetime) =>
         {
-            var result = await replacement.ReplaceAsync(id, cancellationToken);
+            var result = await replacement.ReplaceAsync(id, lifetime.ApplicationStopping);
+            await hub.Clients.All.SendAsync("jobsChanged", CancellationToken.None);
             return ReplacementResults.ToHttp(result);
         })
         .WithName("ReplaceFromJob");
@@ -765,9 +804,11 @@ internal static class MediaAndQueueEndpoints
             int id,
             AcceptBelowTargetRequest request,
             ReplacementService replacement,
-            CancellationToken cancellationToken) =>
+            IHubContext<JobsHub> hub,
+            IHostApplicationLifetime lifetime) =>
         {
-            var result = await replacement.AcceptBelowTargetAsync(id, request.ExecutionAttempt, cancellationToken);
+            var result = await replacement.AcceptBelowTargetAsync(id, request.ExecutionAttempt, lifetime.ApplicationStopping);
+            await hub.Clients.All.SendAsync("jobsChanged", CancellationToken.None);
             return ReplacementResults.ToHttp(result);
         })
         .WithName("AcceptJobBelowTarget");

@@ -94,6 +94,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var iconWasWorking = false
     private var iconWasReduced = false
     private var lastIdleStatus: SidecarStatus?
+    private var lastIconScheme: SidecarColourScheme = .pulse
     /// False until the stored pairing has been looked for. Reopen arrives before that answer does.
     private var restoreSettled = false
 
@@ -193,33 +194,41 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         item.button?.action = #selector(toggleMonitor)
         item.button?.toolTip = "Optimisarr Sidecar"
         item.button?.setAccessibilityLabel("Optimisarr Sidecar")
-        iconObservation = Publishers.CombineLatest(
+        var appliedAppIconScheme: SidecarColourScheme?
+        iconObservation = Publishers.CombineLatest3(
             AppState.shared.session.$status,
-            AppState.shared.session.$spin
-        ).sink { [weak self] status, spin in
+            AppState.shared.session.$spin,
+            AppState.shared.session.$colourScheme
+        ).sink { [weak self] status, spin, scheme in
             guard let self else { return }
+            if appliedAppIconScheme != scheme {
+                appliedAppIconScheme = scheme
+                NSApp.applicationIconImage = MenuBarIcon.appIcon(for: scheme)
+            }
             if case .working = status {
                 self.lastIdleStatus = nil
                 let reduced = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-                if reduced && self.iconWasWorking && self.iconWasReduced { return }
+                if reduced && self.iconWasWorking && self.iconWasReduced && self.lastIconScheme == scheme { return }
                 self.iconSettleTask?.cancel()
                 self.iconSettleTask = nil
                 self.iconWasWorking = true
                 self.iconWasReduced = reduced
+                self.lastIconScheme = scheme
                 // The session clears its phase just before publishing the idle status. Keep the
                 // last active frame until that status arrives, so the outgoing motion can settle.
                 if spin == 0 && self.lastWorkingPhase > 0 && !reduced { return }
                 self.lastWorkingPhase = spin
-                let frame = MenuBarIcon.image(for: status, spin: spin)
+                let frame = MenuBarIcon.image(for: status, spin: spin, scheme: scheme)
                 self.lastWorkingIcon = frame
                 self.statusItem?.button?.image = frame
             } else {
-                let idle = MenuBarIcon.image(for: status)
-                if self.iconSettleTask != nil && self.lastIdleStatus != status {
+                let idle = MenuBarIcon.image(for: status, scheme: scheme)
+                if self.iconSettleTask != nil && (self.lastIdleStatus != status || self.lastIconScheme != scheme) {
                     self.iconSettleTask?.cancel()
                     self.iconSettleTask = nil
                 }
                 self.lastIdleStatus = status
+                self.lastIconScheme = scheme
                 if self.iconWasWorking, let previous = self.lastWorkingIcon,
                    !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
                     self.iconSettleTask?.cancel()

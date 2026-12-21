@@ -17,7 +17,7 @@ public sealed class RemoteImageVerificationService(string ffmpeg, string ffprobe
             if (contract.Version != 4 || contract.Image is null || contract.MeasureAudio || contract.MeasureAudioQuality
                 || contract.SoundtrackQuality is not null || contract.CountVideoFrames)
                 throw new InvalidOperationException("Unsupported still-image verification contract.");
-            var scorer = new ImagePerceptualQualityService(metric);
+            var scorer = new ImagePerceptualQualityService(metric, ffmpeg, new Library.MediaProbeService(ffprobe), exiftool);
             var original = await scorer.MeasureAsync(source, source, token);
             evidence = evidence with { Image = new(RemoteImagePerceptualEvidence.From(original)) };
             if (original.Error is not null || !Same(sourceHash, original.SourceSha256))
@@ -38,13 +38,15 @@ public sealed class RemoteImageVerificationService(string ffmpeg, string ffprobe
                 return evidence with { Error = final.Error ?? "Image verification does not match the transferred files." };
             var encoderHash = await HashAsync(ffmpeg, token);
             var probeHash = await HashAsync(ffprobe, token);
+            var sourceProbe = await ProbeAsync(source, token);
             evidence = evidence with
             {
-                SourceProbe = await ProbeAsync(source, token), CandidateProbe = await ProbeAsync(candidate, token),
+                SourceProbe = sourceProbe, CandidateProbe = await ProbeAsync(candidate, token),
                 Decode = await DecodeAsync(candidate, token),
                 Image = evidence.Image! with { EncoderSha256 = encoderHash, ProbeSha256 = probeHash, MetadataToolSha256 = metadataHash }
             };
-            var context = new ImageQualityMeasurementContext(original.Measurement!.Width, original.Measurement.Height, original.Measurement.Alpha);
+            var tileGridGroupIndex = Library.MediaProbeService.Parse(sourceProbe, Path.GetExtension(source)).TileGridStreamGroupIndex;
+            var context = new ImageQualityMeasurementContext(original.Measurement!.Width, original.Measurement.Height, original.Measurement.Alpha, tileGridGroupIndex);
             evidence = evidence with { Image = evidence.Image! with
             {
                 Ssim = contract.Image.MeasureSsim ? await new ImageQualityService(ffmpeg).MeasureSampleAsync(source, candidate, context, token) : null,
@@ -65,7 +67,7 @@ public sealed class RemoteImageVerificationService(string ffmpeg, string ffprobe
 
     private async Task<string> ProbeAsync(string path, CancellationToken token)
     {
-        var result = await BoundedToolProcess.RunAsync(ffprobe, ["-v", "error", "-print_format", "json", "-show_format", "-show_streams", path], token);
+        var result = await BoundedToolProcess.RunAsync(ffprobe, ["-v", "error", "-print_format", "json", "-show_format", "-show_streams", "-show_stream_groups", path], token);
         if (result.ExitCode != 0) throw new InvalidOperationException("Image probe failed: " + result.Error);
         return result.Output;
     }

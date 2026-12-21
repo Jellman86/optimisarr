@@ -33,15 +33,19 @@ tests/                          Core and local pipe tests.
 `Optimisarr.Sidecar.Service` hosts the worker; `Optimisarr.Sidecar.Tray` provides the compact
 monitor anchored to the notification-area screen. Preferences and diagnostics stay inside the panel.
 The active card shows a small frame from the worker's downloaded source while the activity panel
-is open; Processing details keeps each preview with its own job. Sampling is best-effort and never
+is open (up to 32 KiB, including during quality measurement and verification) and renders a subtle
+frosted box-art backdrop from `GET /api/workers/leases/{leaseId}/artwork` with a live-frame
+fallback (omitted under reduced transparency or Windows High Contrast); Processing details keeps
+each preview with its own job. Sampling is best-effort and never
 changes an encode. Standalone audio shows a bounded source spectrogram; unsupported previews keep a labelled fallback.
 Changing pages or expanding **Processing details** keeps the rounded panel inside that screen’s
 working area. It dismisses on focus loss or Escape and is not an always-on-top window.
-The tray, panel, executable and Start shortcut share the main application’s Precession icon.
-When working, the tray selects pre-rendered frames of the cube's internal motion from the web
-renderer; the bundled static icon remains the idle and reduced-motion frame. Regenerate both
-themes' native atlases with `node --experimental-strip-types scripts/render-sidecar-motion.ts`
-from `web/` after changing the main Precession geometry or lighting.
+The tray, panel, executable and Start shortcut share the main application’s Pulse icon and follow
+the server's synced colour scheme (**Pulse**, **Green**, or **Blue**) as well as light/dark mode.
+When working, the tray and monitor header logo animate using pre-rendered frames of the Pulse wave
+from the web renderer; the bundled static icon remains the idle and reduced-motion frame. Regenerate both
+themes' native atlases with `npm run brand:assets`
+from `web/` after changing the icon artwork.
 The tray is optional: closing it leaves work running. See [installer notes](installer/README.md)
 for the unsigned MSI preview, pairing, upgrade safeguards and release limitations.
 
@@ -61,7 +65,7 @@ example server addresses. No copyrighted media material is used.
 See the [sidecar screenshot gallery](../../docs/usage/screenshots.md#windows-tray) for idle,
 light appearance, preferences and audio fallback views, and [capture provenance](../../docs/images/README.md#sidecar-captures).
 
-<img src="../../docs/images/optimisarr-sidecar-windows-encoding.png" width="390" alt="Dark Windows Compact Monitor showing a fabricated Prism Field encoding job and resource readings">
+<img src="../../docs/images/optimisarr-sidecar-windows-encoding.png" width="390" alt="Dark Windows Compact Monitor showing a fabricated Prism Field encoding job with frosted preview backdrop and resource readings">
 
 <img src="../../docs/images/optimisarr-sidecar-windows-two-jobs.png" width="390" alt="Expanded Windows Processing details showing two separate fabricated job previews">
 
@@ -88,16 +92,28 @@ is offered.
 
 ### Running more than one job at a time
 
-The worker takes one job at a time. To let it run up to four together, set the machine-wide
-environment variable `OPTIMISARR_SIDECAR_CONCURRENCY` from an administrator PowerShell window, then
-restart Windows so the service starts with it:
+The worker takes one job at a time by default. To let it run up to four together, change it in one
+of two ways (the file takes precedence over the environment variable, and both are read when the
+service starts):
+
+1. **From the tray (recommended):** open **Preferences** and choose **Change work folder & jobs…**,
+   or right-click the notification-area icon and choose **Work folder & jobs… (administrator)**.
+   Saving writes `%ProgramData%\Optimisarr\Sidecar\concurrency` (locked to SYSTEM and Administrators),
+   restarts `OptimisarrSidecar`, and reads back what the restarted service actually accepted.
+2. **From an administrator PowerShell window:** set the machine-wide environment variable
+   `OPTIMISARR_SIDECAR_CONCURRENCY` (or write `%ProgramData%\Optimisarr\Sidecar\concurrency` and
+   lock it to SYSTEM and Administrators with `icacls`), then restart the service (or restart Windows
+   so the service picks up a changed environment variable):
 
 ```powershell
 [Environment]::SetEnvironmentVariable('OPTIMISARR_SIDECAR_CONCURRENCY', '2', 'Machine')
 ```
 
-A value other than a whole number from 1 to 4 is ignored: the worker keeps taking one job and
-writes a warning to the Event Log. Remove the variable and restart to return to one job.
+The service trusts the `concurrency` override file only under the same rules as `work-location`: it
+must be an ordinary file with one name, owned by Administrators or SYSTEM, and changeable by no
+other account. An unusable or untrusted value is ignored: the worker keeps taking one job and writes
+a warning to the Event Log (and shows the reason in Preferences). Remove the override file, or the
+variable, and restart to return to one job.
 
 The worker reports this number to the server as its job slots. It does not assign jobs to a
 particular GPU: two jobs use whichever encoders their libraries chose, so they can share one
@@ -173,8 +189,10 @@ disable Smart App Control or other Windows protections to run a preview.
 
 Each job downloads its source and writes its candidate into its own folder under the work
 directory, `C:\OptimisarrWork` by default. That sits on the system drive, which is rarely where
-anyone wants tens of gigabytes of scratch. Move it in one of two ways, both read when the service
-starts, with the file taking precedence:
+anyone wants tens of gigabytes of scratch. Move it from **Preferences -> Change work folder & jobs…**
+in the tray (which prompts for administrator approval, writes the locked override file, restarts the
+service, and checks what the restarted worker accepted), or in one of two headless ways, both read
+when the service starts, with the file taking precedence:
 
 1. **The work-location file**, `%ProgramData%\Optimisarr\Sidecar\work-location`, holding one
    line: the folder, for example `D:\OptimisarrWork`. Upgrades and uninstalls leave this folder in
@@ -392,18 +410,13 @@ measurement; NVENC can encode while complete v1 scoring runs on the same worker'
 filter listing does not prove the missing upstream v1 feature extractors. Use the bundled pinned
 v3.2.1 toolchain; upstream score logs can still label that archive `3.2.0`.
 
-## Diagnostic capture and local export
+## Job logs
 
-Enhanced capture is off by default and requires an explicit session in the server’s
-**Settings → System → Diagnostic capture**. Protocol 10 sidecars mirror structured job,
-stage, transfer and tool-identity records during that session. Loss of server contact
-stops recording within 90 seconds; restarting a sidecar never reactivates capture by itself.
-
-Use **Export local diagnostics… (administrator)** in the tray menu to recover retained records while the server is unavailable.
-The local journal is bounded to 2,048 records, 1 MiB and seven days. It excludes pairing
-credentials, arbitrary process output and media payloads. See the
-[diagnostic guide](../../docs/troubleshooting/diagnostics.md#collect-diagnostic-evidence)
-for collection, retention and sharing boundaries.
-
-Local diagnostic export requests administrator access because the service journal shares the
-protected worker data directory. Cancelling that Windows prompt leaves the worker running.
+Protocol 17 sidecars automatically record their own steps, failures, and (at **Verbose** or when a
+command fails) FFmpeg/ffprobe commands and output for each job they hold, and also stream on-device
+operational logs (`POST /api/workers/log`) to the main server. Lines are spooled to disk
+under `%ProgramData%\Optimisarr\Sidecar\job-logs` (capped at 10 MB per job), filtered for
+credentials, sent in numbered batches while the job runs, and retried after a lost connection or
+restart for up to 24 hours after the lease ends. Open any job's log from Queue, or open this
+machine's operational log from **Settings → Remote workers** or **Settings → System → Logging**.
+See the [troubleshooting guide](../../docs/troubleshooting/diagnostics.md#job-logs-and-server-logs).

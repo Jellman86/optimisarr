@@ -283,7 +283,7 @@ test('the inventory picks the rows on the page and excludes them in one request'
   await routeInventory(page, requests)
 
   await page.goto('/#/inventory')
-  await expect(page.getByRole('button', { name: /a\.mkv/ })).toBeVisible()
+  await expect(page.getByRole('link', { name: /a\.mkv/ })).toBeVisible()
 
   await page.getByRole('checkbox', { name: 'Select a.mkv' }).check()
   await page.getByRole('checkbox', { name: 'Select b.mkv' }).check()
@@ -305,7 +305,7 @@ test('the inventory re-probes the picked rows in the background and reports what
   await routeInventory(page, requests)
 
   await page.goto('/#/inventory')
-  await expect(page.getByRole('button', { name: /a\.mkv/ })).toBeVisible()
+  await expect(page.getByRole('link', { name: /a\.mkv/ })).toBeVisible()
 
   await page.getByRole('checkbox', { name: 'Select a.mkv' }).check()
   await page.getByRole('checkbox', { name: 'Select b.mkv' }).check()
@@ -326,7 +326,7 @@ test('the inventory drops the selection when another page is shown', async ({ pa
   await routeInventory(page, requests, { total: 60 })
 
   await page.goto('/#/inventory')
-  await expect(page.getByRole('button', { name: /a\.mkv/ })).toBeVisible()
+  await expect(page.getByRole('link', { name: /a\.mkv/ })).toBeVisible()
   await page.getByRole('checkbox', { name: 'Select a.mkv' }).check()
   await expect(page.getByText('1 of 3 selected', { exact: true })).toBeVisible()
 
@@ -341,7 +341,7 @@ test('the inventory header checkbox picks every row on the page and no more', as
   await routeInventory(page, requests, { total: 60 })
 
   await page.goto('/#/inventory')
-  await expect(page.getByRole('button', { name: /a\.mkv/ })).toBeVisible()
+  await expect(page.getByRole('link', { name: /a\.mkv/ })).toBeVisible()
   await page.getByRole('checkbox', { name: 'Select every row on this page' }).check()
   // The page holds three rows, though the inventory holds sixty — the pick is the page.
   await expect(page.getByText('3 selected', { exact: true })).toBeVisible()
@@ -370,7 +370,7 @@ test('the inventory drops the selection when the filter or the library changes',
   })
 
   await page.goto('/#/inventory')
-  await expect(page.getByRole('button', { name: /a\.mkv/ })).toBeVisible()
+  await expect(page.getByRole('link', { name: /a\.mkv/ })).toBeVisible()
   await page.getByRole('checkbox', { name: 'Select a.mkv' }).check()
   await expect(page.getByText('1 of 3 selected', { exact: true })).toBeVisible()
 
@@ -416,7 +416,7 @@ test('picking and clearing rows asks the server for nothing', async ({ page }) =
   })
 
   await page.goto('/#/inventory')
-  await expect(page.getByRole('button', { name: /a\.mkv/ })).toBeVisible()
+  await expect(page.getByRole('link', { name: /a\.mkv/ })).toBeVisible()
   // The list itself is fetched once, to show the page.
   await expect.poll(() => caused.length).toBe(1)
 
@@ -459,7 +459,7 @@ test('a batch that fails says so and keeps the rows picked', async ({ page }) =>
   })
 
   await page.goto('/#/inventory')
-  await expect(page.getByRole('button', { name: /a\.mkv/ })).toBeVisible()
+  await expect(page.getByRole('link', { name: /a\.mkv/ })).toBeVisible()
   await page.getByRole('checkbox', { name: 'Select a.mkv' }).check()
   await page.locator('[data-selection-toolbar]').getByRole('button', { name: 'Exclude' }).click()
   await page.getByRole('dialog').getByRole('button', { name: 'Exclude' }).click()

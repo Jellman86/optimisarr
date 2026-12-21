@@ -30,17 +30,80 @@
    <Setter Property="CornerRadius" Value="10"/><Setter Property="Padding" Value="8,2,8,3"/><Setter Property="VerticalAlignment" Value="Center"/>
    <Setter Property="Background" Value="{DynamicResource InfoSoft}"/><Setter Property="TextElement.Foreground" Value="{DynamicResource InfoStrong}"/>
    <Style.Triggers>
-    <DataTrigger Binding="{Binding StateTone}" Value="ok"><Setter Property="Background" Value="{DynamicResource OkSoft}"/><Setter Property="TextElement.Foreground" Value="{DynamicResource OkStrong}"/></DataTrigger>
+    <DataTrigger Binding="{Binding StateTone}" Value="live"><Setter Property="Background" Value="{DynamicResource AccentSoft}"/><Setter Property="TextElement.Foreground" Value="{DynamicResource AccentStrong}"/></DataTrigger>
     <DataTrigger Binding="{Binding StateTone}" Value="warn"><Setter Property="Background" Value="{DynamicResource WarnSoft}"/><Setter Property="TextElement.Foreground" Value="{DynamicResource WarnStrong}"/></DataTrigger>
     <DataTrigger Binding="{Binding StateTone}" Value="bad"><Setter Property="Background" Value="{DynamicResource BadSoft}"/><Setter Property="TextElement.Foreground" Value="{DynamicResource BadStrong}"/></DataTrigger>
    </Style.Triggers>
   </Style>
-  <Style x:Key="StatusDetail" TargetType="TextBlock">
-   <Setter Property="TextWrapping" Value="Wrap"/><Setter Property="FontSize" Value="12"/><Setter Property="Foreground" Value="{DynamicResource Info}"/>
+  <!-- Filled while the server is connected, a hollow ring when it is not: shape as well as colour. -->
+  <Style x:Key="StatusDot" TargetType="Ellipse">
+   <Setter Property="Width" Value="8"/><Setter Property="Height" Value="8"/><Setter Property="VerticalAlignment" Value="Center"/><Setter Property="Margin" Value="0,1,6,0"/>
+   <Setter Property="StrokeThickness" Value="1.5"/><Setter Property="Stroke" Value="{DynamicResource Info}"/><Setter Property="Fill" Value="Transparent"/>
    <Style.Triggers>
-    <DataTrigger Binding="{Binding StateTone}" Value="ok"><Setter Property="Foreground" Value="{DynamicResource Ok}"/></DataTrigger>
-    <DataTrigger Binding="{Binding StateTone}" Value="warn"><Setter Property="Foreground" Value="{DynamicResource Warn}"/></DataTrigger>
-    <DataTrigger Binding="{Binding StateTone}" Value="bad"><Setter Property="Foreground" Value="{DynamicResource Bad}"/></DataTrigger>
+    <DataTrigger Binding="{Binding StateTone}" Value="live"><Setter Property="Stroke" Value="{DynamicResource Accent}"/></DataTrigger>
+    <DataTrigger Binding="{Binding StateTone}" Value="warn"><Setter Property="Stroke" Value="{DynamicResource Warn}"/></DataTrigger>
+    <DataTrigger Binding="{Binding StateTone}" Value="bad"><Setter Property="Stroke" Value="{DynamicResource Bad}"/></DataTrigger>
+    <DataTrigger Binding="{Binding Connected}" Value="True"><Setter Property="Fill" Value="{Binding Stroke, RelativeSource={RelativeSource Self}}"/></DataTrigger>
+   </Style.Triggers>
+  </Style>
+  <Style x:Key="StatusDetail" TargetType="TextBlock">
+   <Setter Property="TextWrapping" Value="Wrap"/><Setter Property="FontSize" Value="12"/><Setter Property="Foreground" Value="{DynamicResource Warn}"/>
+   <Style.Triggers>
+    <DataTrigger Binding="{Binding StatusDetailTone}" Value="bad"><Setter Property="Foreground" Value="{DynamicResource Bad}"/></DataTrigger>
+   </Style.Triggers>
+  </Style>
+  <!-- One machine reading, with the same thin rounded bar as the web dashboard. The number and the
+       resource's name sit above it, so colour never carries the reading alone. -->
+  <Style x:Key="LoadMeter" TargetType="ProgressBar">
+   <Setter Property="Height" Value="6"/><Setter Property="MinHeight" Value="0"/><Setter Property="Margin" Value="0,7,0,0"/><Setter Property="Maximum" Value="100"/>
+   <Setter Property="Template"><Setter.Value>
+    <ControlTemplate TargetType="ProgressBar">
+     <Grid>
+      <Border x:Name="PART_Track" CornerRadius="3" Background="{DynamicResource SubtleFillColorSecondaryBrush}" BorderBrush="{DynamicResource MeterEdge}" BorderThickness="1"/>
+      <Border x:Name="PART_Indicator" CornerRadius="3" Background="{TemplateBinding Foreground}" HorizontalAlignment="Left"/>
+     </Grid>
+    </ControlTemplate>
+   </Setter.Value></Setter>
+  </Style>
+  <!-- The worker has no total duration, so this shows activity and never a fraction. A soft window
+       slides along a spectrum laid across the whole track. With animation off in Windows, or while
+       the panel is hidden, it rests as a still glow in the middle, which cannot be read as progress. -->
+  <Style x:Key="ActivityBar" TargetType="ProgressBar">
+   <Setter Property="Height" Value="6"/><Setter Property="MinHeight" Value="0"/><Setter Property="IsIndeterminate" Value="True"/><Setter Property="Foreground" Value="{DynamicResource Accent}"/>
+   <Setter Property="Template"><Setter.Value>
+    <ControlTemplate TargetType="ProgressBar">
+     <Grid>
+      <Border CornerRadius="3" Background="{DynamicResource SubtleFillColorSecondaryBrush}" BorderBrush="{DynamicResource MeterEdge}" BorderThickness="1"/>
+      <Border x:Name="Glow" CornerRadius="3" Background="{TemplateBinding Foreground}">
+       <Border.OpacityMask>
+        <LinearGradientBrush StartPoint="0,0.5" EndPoint="1,0.5">
+         <LinearGradientBrush.RelativeTransform><TranslateTransform X="0"/></LinearGradientBrush.RelativeTransform>
+         <GradientStop Offset="0.1" Color="#00000000"/><GradientStop Offset="0.4" Color="#FF000000"/><GradientStop Offset="0.6" Color="#FF000000"/><GradientStop Offset="0.9" Color="#00000000"/>
+        </LinearGradientBrush>
+       </Border.OpacityMask>
+      </Border>
+     </Grid>
+     <ControlTemplate.Triggers>
+      <MultiDataTrigger>
+       <MultiDataTrigger.Conditions>
+        <Condition Binding="{Binding Path=(SystemParameters.ClientAreaAnimation)}" Value="True"/>
+        <Condition Binding="{Binding IsVisible, RelativeSource={RelativeSource Self}}" Value="True"/>
+       </MultiDataTrigger.Conditions>
+       <MultiDataTrigger.EnterActions>
+        <BeginStoryboard x:Name="Sweep"><Storyboard RepeatBehavior="Forever" Timeline.DesiredFrameRate="30">
+         <DoubleAnimation Storyboard.TargetName="Glow" Storyboard.TargetProperty="(UIElement.OpacityMask).(Brush.RelativeTransform).(TranslateTransform.X)" From="-0.9" To="0.9" Duration="0:0:1.8">
+          <DoubleAnimation.EasingFunction><SineEase EasingMode="EaseInOut"/></DoubleAnimation.EasingFunction>
+         </DoubleAnimation>
+        </Storyboard></BeginStoryboard>
+       </MultiDataTrigger.EnterActions>
+       <MultiDataTrigger.ExitActions><StopStoryboard BeginStoryboardName="Sweep"/></MultiDataTrigger.ExitActions>
+      </MultiDataTrigger>
+     </ControlTemplate.Triggers>
+    </ControlTemplate>
+   </Setter.Value></Setter>
+   <Style.Triggers>
+    <DataTrigger Binding="{Binding ProgressTone}" Value="encoding"><Setter Property="Foreground" Value="{DynamicResource PulseSpectrum}"/></DataTrigger>
+    <DataTrigger Binding="{Binding ProgressTone}" Value="checking"><Setter Property="Foreground" Value="{DynamicResource Ok}"/></DataTrigger>
    </Style.Triggers>
   </Style>
  </Window.Resources>
@@ -52,7 +115,7 @@
     <Grid><Grid.ColumnDefinitions><ColumnDefinition Width="42"/><ColumnDefinition/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
      <Image x:Name="BrandImage" Source="Resources/BrandMark.png" Width="30" Height="30" HorizontalAlignment="Left" RenderOptions.BitmapScalingMode="HighQuality"/>
      <StackPanel Grid.Column="1" VerticalAlignment="Center"><TextBlock Text="Optimisarr" FontSize="17" FontWeight="SemiBold"/><TextBlock Text="{Binding Machine}" Style="{StaticResource Caption}" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap"/></StackPanel>
-     <Border Grid.Column="2" Style="{StaticResource StatusChip}" Margin="8,0" AutomationProperties.Name="{Binding State}"><TextBlock Text="{Binding State}" FontSize="11" FontWeight="SemiBold" TextWrapping="NoWrap"/></Border>
+     <Border Grid.Column="2" Style="{StaticResource StatusChip}" Margin="8,0" ToolTip="{Binding ConnectionHint}" AutomationProperties.Name="{Binding State}"><StackPanel Orientation="Horizontal"><Ellipse Style="{StaticResource StatusDot}"/><TextBlock Text="{Binding State}" AutomationProperties.HelpText="{Binding ConnectionHint}" FontSize="11" FontWeight="SemiBold" TextWrapping="NoWrap"/></StackPanel></Border>
      <Button Grid.Column="3" Style="{StaticResource Subtle}" Padding="8" ToolTip="Preferences" AutomationProperties.Name="Preferences" Click="Preferences_Click">
      <TextBlock Text="&#xE713;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="14"/>
     </Button>
@@ -76,38 +139,54 @@
    <Grid Margin="20">
     <StackPanel x:Name="ActivityPage">
      <Border Style="{StaticResource Card}" Margin="0,0,0,14" Visibility="{Binding UpdateAvailable, Converter={StaticResource BoolVisibility}}" AutomationProperties.Name="Update available"><StackPanel>
-      <StackPanel Orientation="Horizontal"><TextBlock Text="&#xE896;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" Foreground="{DynamicResource AccentTextFillColorPrimaryBrush}" VerticalAlignment="Center" Margin="0,0,8,0"/><TextBlock Text="Update available" FontWeight="SemiBold" Foreground="{DynamicResource AccentTextFillColorPrimaryBrush}"/></StackPanel>
+      <StackPanel Orientation="Horizontal"><TextBlock Text="&#xE896;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" Foreground="{DynamicResource Accent}" VerticalAlignment="Center" Margin="0,0,8,0"/><TextBlock Text="Update available" FontWeight="SemiBold" Foreground="{DynamicResource Accent}"/></StackPanel>
       <TextBlock Text="{Binding UpdateText}" Style="{StaticResource Caption}" Margin="0,4,0,10"/>
       <Button Content="Open release page" HorizontalAlignment="Left" Click="OpenRelease_Click"/>
      </StackPanel></Border>
-     <Border Style="{StaticResource Card}"><StackPanel>
-      <Grid><Grid.ColumnDefinitions><ColumnDefinition Width="{Binding PreviewColumnWidth}"/><ColumnDefinition/></Grid.ColumnDefinitions>
-       <Border Visibility="{Binding ShowThumbnail, Converter={StaticResource BoolVisibility}}" Width="96" Height="54" CornerRadius="6" Background="{DynamicResource SubtleFillColorSecondaryBrush}" HorizontalAlignment="Left" VerticalAlignment="Top" ClipToBounds="True" ToolTip="{Binding PreviewDescription}">
-        <Grid>
-         <TextBlock Text="&#xE714;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="16" Foreground="{DynamicResource TextFillColorTertiaryBrush}" HorizontalAlignment="Center" VerticalAlignment="Center" ToolTip="{Binding PreviewLabel}"/>
-         <Image Source="{Binding VideoPreview, Converter={StaticResource PreviewImage}}" Stretch="UniformToFill" RenderOptions.BitmapScalingMode="HighQuality" AutomationProperties.Name="Current media preview"/>
+     <Border Style="{StaticResource Card}" Padding="0" ClipToBounds="True">
+      <Grid>
+       <Grid x:Name="CardBackdropLayer" Visibility="{Binding HasCardBackdrop, Converter={StaticResource BoolVisibility}}" IsHitTestVisible="False" SizeChanged="CardBackdropLayer_SizeChanged">
+        <Rectangle x:Name="CardBackdropImage" Opacity="0.30" RenderTransformOrigin="0.5,0.5">
+         <Rectangle.Fill>
+          <ImageBrush ImageSource="{Binding CardBackdrop, Converter={StaticResource PreviewImage}, ConverterParameter=artwork}" Stretch="UniformToFill" AlignmentX="Center" AlignmentY="Center"/>
+         </Rectangle.Fill>
+         <Rectangle.RenderTransform><ScaleTransform ScaleX="1.18" ScaleY="1.18"/></Rectangle.RenderTransform>
+         <Rectangle.Effect><BlurEffect Radius="22" RenderingBias="Performance"/></Rectangle.Effect>
+        </Rectangle>
+        <Rectangle x:Name="CardBackdropScrim"/>
+       </Grid>
+       <StackPanel Margin="14">
+        <Grid><Grid.ColumnDefinitions><ColumnDefinition Width="{Binding PreviewColumnWidth}"/><ColumnDefinition/></Grid.ColumnDefinitions>
+         <Border Visibility="{Binding ShowThumbnail, Converter={StaticResource BoolVisibility}}" Width="96" Height="54" CornerRadius="6" Background="{DynamicResource SubtleFillColorSecondaryBrush}" HorizontalAlignment="Left" VerticalAlignment="Top" ClipToBounds="True" ToolTip="{Binding PreviewDescription}">
+          <Grid>
+           <TextBlock Text="&#xE714;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="16" Foreground="{DynamicResource TextFillColorTertiaryBrush}" HorizontalAlignment="Center" VerticalAlignment="Center" ToolTip="{Binding PreviewLabel}"/>
+           <Image Source="{Binding VideoPreview, Converter={StaticResource PreviewImage}}" Stretch="UniformToFill" RenderOptions.BitmapScalingMode="HighQuality" AutomationProperties.Name="Current media preview"/>
+          </Grid>
+         </Border>
+         <StackPanel Grid.Column="1"><TextBlock Text="{Binding Title}" FontSize="15" FontWeight="SemiBold" ToolTip="{Binding Title}" MaxHeight="60" TextTrimming="CharacterEllipsis"/>
+         <TextBlock Text="{Binding Stage}" Style="{StaticResource Caption}" Margin="0,4,0,0"/></StackPanel>
         </Grid>
-       </Border>
-       <StackPanel Grid.Column="1"><TextBlock Text="{Binding Title}" FontSize="15" FontWeight="SemiBold" ToolTip="{Binding Title}" MaxHeight="60" TextTrimming="CharacterEllipsis"/>
-       <TextBlock Text="{Binding Stage}" Style="{StaticResource Caption}" Margin="0,4,0,0"/></StackPanel>
+        <StackPanel Margin="0,12,0,0" Visibility="{Binding ActiveAudio, Converter={StaticResource BoolVisibility}}">
+         <Grid Margin="0,0,0,5"><TextBlock Text="Source audio" Style="{StaticResource Label}" FontWeight="SemiBold"/><TextBlock Text="24 kHz" Style="{StaticResource Label}" HorizontalAlignment="Right"/></Grid>
+         <Border Height="96" CornerRadius="6" ClipToBounds="True" Background="{DynamicResource SubtleFillColorSecondaryBrush}">
+          <Grid><TextBlock Text="Waiting for source spectrum…" Style="{StaticResource Caption}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+           <Image Source="{Binding Preview, Converter={StaticResource PreviewImage}}" Stretch="Fill" AutomationProperties.Name="Source audio spectrogram"/>
+          </Grid>
+         </Border>
+         <TextBlock Text="Brighter colour = stronger signal. Source preview; verification runs separately." FontSize="10" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Margin="0,5,0,0"/>
+        </StackPanel>
+        <ProgressBar Style="{StaticResource ActivityBar}" Margin="0,14,0,0" AutomationProperties.Name="{Binding Stage}" Visibility="{Binding Working, Converter={StaticResource BoolVisibility}}"/>
+        <TextBlock Text="{Binding ProgressText}" Style="{StaticResource Label}" Margin="0,8,0,0" Visibility="{Binding ShowProgressText, Converter={StaticResource BoolVisibility}}"/>
+       </StackPanel>
       </Grid>
-      <StackPanel Margin="0,12,0,0" Visibility="{Binding ActiveAudio, Converter={StaticResource BoolVisibility}}">
-       <Grid Margin="0,0,0,5"><TextBlock Text="Source audio" Style="{StaticResource Label}" FontWeight="SemiBold"/><TextBlock Text="24 kHz" Style="{StaticResource Label}" HorizontalAlignment="Right"/></Grid>
-       <Border Height="96" CornerRadius="6" ClipToBounds="True" Background="{DynamicResource SubtleFillColorSecondaryBrush}">
-        <Grid><TextBlock Text="Waiting for source spectrum…" Style="{StaticResource Caption}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
-         <Image Source="{Binding Preview, Converter={StaticResource PreviewImage}}" Stretch="Fill" AutomationProperties.Name="Source audio spectrogram"/>
-        </Grid>
-       </Border>
-       <TextBlock Text="Brighter colour = stronger signal. Source preview; verification runs separately." FontSize="10" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Margin="0,5,0,0"/>
-      </StackPanel>
-      <ProgressBar x:Name="WorkProgress" IsIndeterminate="True" Margin="0,14,0,0" Visibility="{Binding Working, Converter={StaticResource BoolVisibility}}"/>
-      <TextBlock Text="{Binding ProgressText}" Style="{StaticResource Label}" Margin="0,8,0,0" Visibility="{Binding ShowProgressText, Converter={StaticResource BoolVisibility}}"/>
-     </StackPanel></Border>
+     </Border>
      <Border Style="{StaticResource Card}" Margin="0,14,0,0">
       <Grid><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="25"/><ColumnDefinition/><ColumnDefinition Width="25"/><ColumnDefinition/></Grid.ColumnDefinitions>
-       <StackPanel><TextBlock Text="{Binding Cpu}" FontSize="17" FontWeight="SemiBold"/><TextBlock Text="CPU load" Style="{StaticResource Label}"/></StackPanel>
+       <StackPanel><TextBlock Text="{Binding Cpu}" FontSize="17" FontWeight="SemiBold"/><TextBlock Text="CPU load" Style="{StaticResource Label}"/>
+        <ProgressBar Style="{StaticResource LoadMeter}" Foreground="{DynamicResource Accent}" Value="{Binding CpuPercent, Mode=OneWay}" Visibility="{Binding HasCpu, Converter={StaticResource BoolVisibility}}" AutomationProperties.Name="CPU load"/></StackPanel>
        <Rectangle Grid.Column="1" Width="1" Fill="{DynamicResource DividerStrokeColorDefaultBrush}" HorizontalAlignment="Center"/>
-       <StackPanel Grid.Column="2"><TextBlock Text="{Binding Gpu}" FontSize="17" FontWeight="SemiBold"/><TextBlock Text="GPU load" Style="{StaticResource Label}" ToolTip="Unavailable readings are shown as a dash, not zero."/></StackPanel>
+       <StackPanel Grid.Column="2"><TextBlock Text="{Binding Gpu}" FontSize="17" FontWeight="SemiBold"/><TextBlock Text="GPU load" Style="{StaticResource Label}" ToolTip="Unavailable readings are shown as a dash, not zero."/>
+        <ProgressBar Style="{StaticResource LoadMeter}" Foreground="{DynamicResource Orchid}" Value="{Binding GpuPercent, Mode=OneWay}" Visibility="{Binding HasGpu, Converter={StaticResource BoolVisibility}}" AutomationProperties.Name="GPU load"/></StackPanel>
        <Rectangle Grid.Column="3" Width="1" Fill="{DynamicResource DividerStrokeColorDefaultBrush}" HorizontalAlignment="Center"/>
        <StackPanel Grid.Column="4"><TextBlock Text="{Binding Free}" FontSize="17" FontWeight="SemiBold"/><TextBlock Text="Free space" Style="{StaticResource Label}"/></StackPanel>
       </Grid>
@@ -155,11 +234,20 @@
      </Button>
      <TextBlock Text="Preferences" FontSize="20" FontWeight="SemiBold" Margin="0,14,0,10"/>
      <TextBlock Text="The worker runs in the background, even when this tray client is closed." Style="{StaticResource Caption}"/>
-     <Button Style="{StaticResource Wide}" Content="Pair this PC…" Click="Pair_Click" Margin="0,18,0,8" ToolTip="Administrator permission is needed to save machine-wide pairing and start the service."/>
+     <Border Style="{StaticResource Card}" Margin="0,14,0,12"><StackPanel>
+      <TextBlock Text="Work folder" Style="{StaticResource Label}"/>
+      <TextBlock Text="{Binding WorkLocation}" Margin="0,2,0,0" TextTrimming="CharacterEllipsis" ToolTip="{Binding WorkLocation}"/>
+      <TextBlock Text="{Binding WorkLocationProblem}" Foreground="{DynamicResource Warn}" FontSize="12" Margin="0,4,0,0" Visibility="{Binding HasWorkLocationProblem, Converter={StaticResource BoolVisibility}}"/>
+      <TextBlock Text="Jobs at once" Style="{StaticResource Label}" Margin="0,10,0,0"/>
+      <TextBlock Text="{Binding ConcurrencySummary}" Margin="0,2,0,0"/>
+      <TextBlock Text="{Binding ConcurrencyProblem}" Foreground="{DynamicResource Warn}" FontSize="12" Margin="0,4,0,0" Visibility="{Binding HasConcurrencyProblem, Converter={StaticResource BoolVisibility}}"/>
+      <Button Style="{StaticResource Wide}" Content="Change work folder &amp; jobs…" Click="Settings_Click" Margin="0,12,0,0" ToolTip="Administrator permission is needed to update machine-wide worker settings and restart the service."/>
+     </StackPanel></Border>
+     <Button Style="{StaticResource Wide}" Content="Pair this PC…" Click="Pair_Click" Margin="0,0,0,8" ToolTip="Administrator permission is needed to save machine-wide pairing and start the service."/>
      <Button Style="{StaticResource Wide}" Content="Start worker…" Click="Start_Click" Margin="0,0,0,16"/>
      <CheckBox x:Name="LoginToggle" Content="Open tray at sign-in" Checked="Login_Changed" Unchecked="Login_Changed"/>
      <TextBlock Text="The worker itself starts with Windows. Pairing and service changes use Windows administrator approval." Style="{StaticResource Caption}" Margin="0,14,0,0"/>
-     <TextBlock x:Name="ActionMessage" Foreground="{DynamicResource AccentTextFillColorPrimaryBrush}" Margin="0,14,0,0"/>
+     <TextBlock x:Name="ActionMessage" Foreground="{DynamicResource Accent}" Margin="0,14,0,0"/>
     </StackPanel>
     <StackPanel x:Name="DiagnosticsPage" Visibility="Collapsed">
      <Button Style="{StaticResource Subtle}" HorizontalAlignment="Left" Margin="-8,0,0,0" Click="Back_Click">

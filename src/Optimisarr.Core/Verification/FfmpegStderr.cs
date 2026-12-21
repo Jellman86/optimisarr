@@ -1,3 +1,4 @@
+using Optimisarr.Core.Tools;
 using System.Diagnostics;
 
 namespace Optimisarr.Core.Verification;
@@ -36,6 +37,7 @@ internal static class FfmpegStderr
                 process.StartInfo.ArgumentList.Add(argument);
             }
 
+            using var trace = ToolTrace.Start(process.StartInfo);
             process.Start();
             var stdoutTask = process.StandardOutput.ReadToEndAsync(cancellationToken);
             var stderrTask = process.StandardError.ReadToEndAsync(cancellationToken);
@@ -59,6 +61,7 @@ internal static class FfmpegStderr
 
             var stdout = await stdoutTask;
             var stderr = await stderrTask;
+            trace.Completed(process.ExitCode, stderr);
             return process.ExitCode == 0 ? (stdout, stderr) : null;
         }
         catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException)

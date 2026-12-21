@@ -1,18 +1,21 @@
 <script lang="ts">
-  import WorkerDiagnosticDownload from './WorkerDiagnosticDownload.svelte'
+  import LoadMeter from './LoadMeter.svelte'
   // Remote transcoding sidecars: pair one with a PIN, see what is paired, revoke it.
   // Loads its own data so it can be dropped into the Settings "Workers" tab without the
   // host wiring anything up, the same way ToolsPanel does.
   import { api, type Worker, type WorkerJob, type WorkerPairingCode } from '../api'
+  import { isChecking } from '../job-presentation'
   import { formatSize } from '../format'
   import Banner from './Banner.svelte'
   import Chip from './Chip.svelte'
   import ConfigSection from './ConfigSection.svelte'
   import { i18n, t } from '../i18n/i18n.svelte'
   import InfoTip from './InfoTip.svelte'
+  import LogDialog from './LogDialog.svelte'
 
   let workers = $state<Worker[]>([])
   let pairing = $state<WorkerPairingCode | null>(null)
+  let logWorker = $state<Worker | null>(null)
   let error = $state<string | null>(null)
   let loading = $state(true)
   let busy = $state(false)
@@ -179,7 +182,7 @@
 
   const amber = 'tone-warn'
   const grey = 'tone-muted'
-  const green = 'tone-ok'
+  const online = 'tone-accent'
 
   function status(worker: Worker): { label: string; classes: string } {
     if (worker.revokedAt) return { label: i18n.m.workers.status_revoked, classes: grey }
@@ -195,7 +198,7 @@
       }
     }
     if (worker.maxConcurrency <= 0) return { label: i18n.m.workers.status_drained, classes: amber }
-    return { label: i18n.m.workers.status_online, classes: green }
+    return { label: i18n.m.workers.status_online, classes: online }
   }
 
   function paired(worker: Worker): string {
@@ -347,14 +350,12 @@
             <!-- How busy the machine says it is. Only shown when it has actually said: a worker
                  that reports nothing shows nothing, rather than a 0% that would read as an idle
                  Mac and invite someone to send it more work. -->
-            {#if worker.cpuBusyFraction != null || worker.gpuBusyFraction != null}
+            {#if worker.online && (worker.cpuBusyFraction != null || worker.gpuBusyFraction != null)}
               <div class="flex flex-wrap items-center gap-3 text-xs text-ink-2" data-testid="worker-load">
                 {#if worker.cpuBusyFraction != null}
                   <span class="flex items-center gap-1.5">
                     <span class="text-ink-3">{i18n.m.workers.cpu_label}</span>
-                    <span class="h-1.5 w-16 overflow-hidden rounded-full bg-sunken">
-                      <span class="block h-full rounded-full bg-accent" style="width: {Math.round(worker.cpuBusyFraction * 100)}%"></span>
-                    </span>
+                    <LoadMeter resource="cpu" percent={Math.round(worker.cpuBusyFraction * 100)} compact />
                     <span class="tabular-nums">{Math.round(worker.cpuBusyFraction * 100)}%</span>
                   </span>
                 {/if}
@@ -365,9 +366,7 @@
                        conclude the accelerator is idle. -->
                   <span class="flex items-center gap-1.5">
                     <span class="text-ink-3">{i18n.m.workers.gpu_label}</span>
-                    <span class="h-1.5 w-16 overflow-hidden rounded-full bg-sunken">
-                      <span class="block h-full rounded-full bg-ink-3" style="width: {Math.round(worker.gpuBusyFraction * 100)}%"></span>
-                    </span>
+                    <LoadMeter resource="gpu" percent={Math.round(worker.gpuBusyFraction * 100)} compact />
                     <span class="tabular-nums">{Math.round(worker.gpuBusyFraction * 100)}%</span>
                     <InfoTip label={t(i18n.m.common.about_information, { label: i18n.m.workers.gpu_label })} text={i18n.m.workers.gpu_hint} />
                   </span>
@@ -386,7 +385,13 @@
                       <li>
                         <div class="truncate font-mono text-xs" title={job.relativePath ?? ''}>{fileName(job.relativePath, job.jobId)}</div>
                         <div class="mt-1 flex items-center gap-2">
-                          <div class="progress-track h-1.5 flex-1"><div class="progress-fill" style="width: {Math.round(job.progress * 100)}%"></div></div>
+                          <div class="progress-track h-1.5 flex-1">
+                            {#if job.stage === 'Encoding'}
+                              <div class="progress-fill progress-fill-encoding" style="width: {Math.round(job.progress * 100)}%"></div>
+                            {:else if isChecking({ status: 'Leased', remoteStage: job.stage })}
+                              <div class="progress-indeterminate"></div>
+                            {/if}
+                          </div>
                           <span class="flex-shrink-0 whitespace-nowrap text-xs tabular-nums text-ink-3">
                             {stageLabel(job)}{job.stage === 'Encoding' ? ` ${Math.round(job.progress * 100)}%` : ''}
                           </span>
@@ -396,9 +401,6 @@
                   </ul>
                 {/if}
               </dd>
-
-              <dt class="text-ink-3">{i18n.m.settings.diagnostics_title}</dt>
-              <dd><WorkerDiagnosticDownload workerId={worker.id} /></dd>
 
               <dt class="text-ink-3">{i18n.m.workers.load}</dt>
               <dd class="min-w-0 break-words text-ink">
@@ -418,8 +420,11 @@
               </dd>
             </dl>
 
-            {#if !worker.revokedAt}
-              <div class="mt-auto flex flex-wrap gap-2 pt-1">
+            <div class="mt-auto flex flex-wrap gap-2 pt-1">
+              <button class="btn btn-ghost" onclick={() => (logWorker = worker)} data-worker-log>
+                {i18n.m.log.open}
+              </button>
+              {#if !worker.revokedAt}
                 {#if worker.drainRequestedAt}
                   <button class="btn" disabled={busy} onclick={() => resume(worker)}>
                     {i18n.m.workers.resume}
@@ -432,21 +437,25 @@
                 <button class="btn btn-ghost text-bad" disabled={busy} onclick={() => revoke(worker)}>
                   {i18n.m.workers.revoke}
                 </button>
-                <!-- Only for a sidecar that is not coming back. A live one should be revoked, which
-                     stops it working while keeping the record of what it did. -->
-                {#if worker.revokedAt || !worker.online}
-                  <button class="btn btn-ghost text-ink-3" disabled={busy} onclick={() => forget(worker)}>
-                    {i18n.m.workers.forget}
-                  </button>
-                {/if}
-              </div>
-            {/if}
+              {/if}
+              <!-- Available once a sidecar is offline or revoked and holds no leases, so retired or
+                   re-paired entries can be cleared from the list without keeping dead cards around. -->
+              {#if worker.revokedAt || !worker.online}
+                <button class="btn btn-ghost text-ink-3" disabled={busy || worker.heldLeases > 0} onclick={() => forget(worker)}>
+                  {i18n.m.workers.forget}
+                </button>
+              {/if}
+            </div>
           </article>
         {/each}
       </div>
     {/if}
   </section>
 </div>
+
+{#if logWorker}
+  <LogDialog source={{ worker: logWorker.id }} name={logWorker.name} live={logWorker.online} onclose={() => (logWorker = null)} />
+{/if}
 
 <style>
   .worker-card { container-type: inline-size; }

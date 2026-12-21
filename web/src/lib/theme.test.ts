@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { nextThemeMode, parseThemeMode, resolveDark, type ThemeMode } from './theme.ts'
+import { colourSchemes, parseColourScheme, nextThemeMode, parseThemeMode, resolveDark, type ThemeMode } from './theme.ts'
 
 test('a stored scheme is honoured and anything else falls back to the system', () => {
   assert.equal(parseThemeMode('dark'), 'dark')
@@ -57,3 +57,9 @@ function walk(start: ThemeMode, prefersDark: boolean): ThemeMode[] {
   }
   return modes
 }
+
+test('only named colour schemes are restored and Pulse is the default', () => {
+  assert.deepEqual(colourSchemes, ['pulse', 'green', 'blue'])
+  for (const scheme of colourSchemes) assert.equal(parseColourScheme(scheme), scheme)
+  for (const value of [null, undefined, '', 'dark', 'purple', 'Blue']) assert.equal(parseColourScheme(value), 'pulse')
+})

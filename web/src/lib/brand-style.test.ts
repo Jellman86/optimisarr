@@ -1,14 +1,15 @@
 import { strict as assert } from 'node:assert'
 import { test } from 'node:test'
-import { parseBrandStyle, brandAsset } from './brand-style.ts'
+import { brandAsset } from './brand-style.ts'
 
-test('precession is the default while a saved stellar choice is retained', () => {
-  for (const value of [null, '', 'unknown', 'precession']) assert.equal(parseBrandStyle(value), 'precession')
-  assert.equal(parseBrandStyle('stellar'), 'stellar')
+test('Pulse supplies every theme and activity state', () => {
+  assert.equal(brandAsset(true, false), '/brand/pulse/dark-steady.webp')
+  assert.equal(brandAsset(false, true, true), '/brand/pulse/favicon-light-excited.png')
 })
 
-test('both styles have distinct theme and activity assets without replacing the original', () => {
-  assert.equal(brandAsset('precession', true, false, true), '/brand/favicon-dark-steady.png')
-  assert.equal(brandAsset('stellar', false, true, true), '/brand/stellar/favicon-light-excited.png')
-  assert.equal(brandAsset('stellar', true, false), '/brand/stellar/dark-steady.webp')
+test('coloured stills and tab icons keep the Pulse activity and brightness variants', () => {
+  for (const scheme of ['green', 'blue'] as const) {
+    assert.equal(brandAsset(true, false, false, scheme), `/brand/pulse/${scheme}/dark-steady.webp`)
+    assert.equal(brandAsset(false, true, true, scheme), `/brand/pulse/${scheme}/favicon-light-excited.png`)
+  }
 })

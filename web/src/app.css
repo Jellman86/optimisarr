@@ -34,12 +34,14 @@
    Text never sits on clear glass, only on solid fills; that is where Liquid Glass lost
    legibility and Apple added the tinted variant.
 
-   State colours are chosen to survive colour blindness, not only to look right: success is
-   blue, never green, because every green tested sits within ΔE 7 of the failure colour under
-   deuteranopia. theme-tokens.test.ts measures that and fails if a change undoes it. */
+   Success follows the accent. The check and stage labels carry meaning alongside colour.
+   theme-tokens.test.ts checks separation from warning and failure under simulated
+   deuteranopia and protanopia for every palette. */
 :root {
   /* Surfaces. A cool window grey that a white group can separate from without a border. */
   --ground: #e7e9ee;
+  /* Laid over a film still behind a card. Strong enough that text passes over any picture. */
+  --film-tint: rgba(255, 255, 255, 0.89);
   --panel: #ffffff;
   --panel-hi: #ffffff;
   --raised: #f1f2f5;
@@ -79,30 +81,32 @@
   /* Tones. The bare tone is an ink that clears AA on a panel, and a fill for a
      dot or a bar; -soft is a tinted fill that works on any surface; -strong is
      text on that fill; -line is a hairline of the tone. */
-  --ok: #0062cc;
-  --ok-strong: #004593;
-  --ok-soft: rgba(0, 98, 204, 0.1);
-  --ok-line: rgba(0, 98, 204, 0.3);
+  --ok: var(--accent);
+  --ok-strong: var(--accent-strong);
+  --ok-soft: var(--accent-soft);
+  --ok-line: var(--accent-line);
   /* The check knocked out of a filled ok mark. */
   --ok-on: #ffffff;
 
-  --warn: #946b00;
+  --warn: #815d00;
   --warn-strong: #5c4200;
   --warn-soft: rgba(214, 160, 0, 0.17);
   --warn-line: rgba(196, 146, 0, 0.45);
 
-  --bad: #d0216e;
-  --bad-strong: #8e0f48;
-  --bad-soft: rgba(208, 33, 110, 0.1);
-  --bad-line: rgba(208, 33, 110, 0.32);
+  --bad: #c41663;
+  --bad-strong: #971348;
+  --bad-soft: rgba(196, 22, 99, 0.08);
+  --bad-line: rgba(196, 22, 99, 0.32);
 
-  --accent: #0062cc;
-  --accent-strong: #004593;
-  --accent-soft: rgba(0, 98, 204, 0.11);
-  --accent-line: rgba(0, 98, 204, 0.32);
+  --pulse-spectrum: linear-gradient(90deg, #7135c9, #ad259d 34%, #cc275a 64%, #c34b24 84%, #a66b00);
+  --pulse-orchid: #922789;
+  --accent: #6d32bf;
+  --accent-strong: #522494;
+  --accent-soft: rgba(113, 53, 201, 0.10);
+  --accent-line: rgba(113, 53, 201, 0.33);
   /* The fill behind white text on a primary control, and its pressed step. */
-  --accent-fill: #0066d6;
-  --accent-fill-hi: #0058b8;
+  --accent-fill: #7135c9;
+  --accent-fill-hi: #5923ab;
   --accent-on: #ffffff;
 
   /* Information is not a verdict, so it is graphite rather than a hue. */
@@ -115,7 +119,7 @@
      on the ground and on a panel alike. The tip surface is also the dark slab a busy toolbar
      sits on, so it carries its own inks: one that reads on it, and one red that still reads
      as a warning on it. */
-  --focus: #0066d6;
+  --focus: #7135c9;
   --tip: #2c2c2e;
   --tip-ink: #f5f5f7;
   --tip-bad: #ff8fae;
@@ -134,6 +138,7 @@ html.dark,
 .scheme-dark {
   /* Elevation in the dark is a lighter fill, not a shadow: a shadow has nothing to fall on. */
   --ground: #161618;
+  --film-tint: rgba(12, 12, 14, 0.86);
   --panel: #232326;
   --panel-hi: #26262a;
   --raised: #2e2e32;
@@ -144,7 +149,7 @@ html.dark,
   --field-edge: rgba(255, 255, 255, 0.36);
   --field-edge-hover: rgba(255, 255, 255, 0.5);
   --switch-off: #78787f;
-  --control-on: #5b5b61;
+  --control-on: #46375c;
 
   --divide: rgba(255, 255, 255, 0.1);
   --divide-soft: rgba(255, 255, 255, 0.055);
@@ -163,28 +168,30 @@ html.dark,
   --ink-4: #98989f;
   --ink-5: #48484e;
 
-  --ok: #4ea1ff;
-  --ok-strong: #bcdaff;
-  --ok-soft: rgba(78, 161, 255, 0.15);
-  --ok-line: rgba(78, 161, 255, 0.35);
+  --ok: var(--accent);
+  --ok-strong: var(--accent-strong);
+  --ok-soft: var(--accent-soft);
+  --ok-line: var(--accent-line);
   --ok-on: #161618;
 
-  --warn: #f5cc4f;
+  --warn: #ffc760;
   --warn-strong: #fde7a2;
-  --warn-soft: rgba(245, 204, 79, 0.14);
-  --warn-line: rgba(245, 204, 79, 0.32);
+  --warn-soft: rgba(255, 199, 96, 0.14);
+  --warn-line: rgba(255, 199, 96, 0.32);
 
-  --bad: #ff6b9a;
-  --bad-strong: #ffc6d8;
-  --bad-soft: rgba(255, 107, 154, 0.14);
-  --bad-line: rgba(255, 107, 154, 0.34);
+  --bad: #ff7192;
+  --bad-strong: #ffcad6;
+  --bad-soft: rgba(255, 113, 146, 0.11);
+  --bad-line: rgba(255, 113, 146, 0.33);
 
-  --accent: #6cb1ff;
-  --accent-strong: #bcdaff;
-  --accent-soft: rgba(78, 161, 255, 0.17);
-  --accent-line: rgba(78, 161, 255, 0.36);
-  --accent-fill: #0a6fe0;
-  --accent-fill-hi: #0860c4;
+  --pulse-spectrum: linear-gradient(90deg, #a779ff, #e16cde 34%, #ff7192 64%, #ff9162 84%, #ffcc57);
+  --pulse-orchid: #eb9ce9;
+  --accent: #c3a6ff;
+  --accent-strong: #e2d2ff;
+  --accent-soft: rgba(185, 153, 255, 0.15);
+  --accent-line: rgba(189, 158, 255, 0.34);
+  --accent-fill: #8c58e7;
+  --accent-fill-hi: #804cde;
   --accent-on: #ffffff;
 
   --info: #b4b4bb;
@@ -192,10 +199,84 @@ html.dark,
   --info-soft: rgba(142, 142, 150, 0.18);
   --info-line: rgba(142, 142, 150, 0.36);
 
-  --focus: #4ea1ff;
+  --focus: #bf9dff;
   --tip: #3a3a3e;
   --tip-ink: #f5f5f7;
-  --tip-bad: #ff8fae;
+  --tip-bad: #ffbed2;
+}
+
+/* Keep amber and raspberry consistent. The deeper teal in light mode keeps
+   a successful check distinct from a failure under red-green deficiencies. */
+:root[data-scheme="green"] {
+  --ground: #e4ece9;
+  --raised: #eff5f2;
+  --sunken: #e9f0ed;
+  --glass: rgba(243, 249, 246, 0.94);
+  --pulse-spectrum: linear-gradient(90deg, #00668c, #007b79 34%, #008261 64%, #33812e 84%, #568020);
+  --pulse-orchid: #00648b;
+  --accent: #006e6b;
+  --accent-strong: #00453e;
+  --accent-soft: rgba(0, 123, 85, 0.11);
+  --accent-line: rgba(0, 123, 85, 0.34);
+  --accent-fill: #007552;
+  --accent-fill-hi: #005d44;
+  --focus: #007552;
+}
+
+html.dark[data-scheme="green"],
+html[data-scheme="green"] .scheme-dark {
+  --ground: #121917;
+  --panel: #1f2624;
+  --panel-hi: #222a27;
+  --raised: #282e2b;
+  --sunken: #18201d;
+  --glass: rgba(35, 44, 41, 0.94);
+  --control-on: #204e40;
+  --pulse-spectrum: linear-gradient(90deg, #38b9e2, #22d6c0 34%, #40e797 64%, #86ed63 84%, #c8f463);
+  --pulse-orchid: #63d4ff;
+  --accent: #62ebbc;
+  --accent-strong: #a1f8d5;
+  --accent-soft: rgba(54, 226, 161, 0.14);
+  --accent-line: rgba(73, 230, 174, 0.35);
+  --accent-fill: #00865c;
+  --accent-fill-hi: #007454;
+  --focus: #55deb0;
+}
+
+:root[data-scheme="blue"] {
+  --ground: #e6ebf4;
+  --raised: #f0f4fb;
+  --sunken: #eaf0f8;
+  --glass: rgba(245, 248, 254, 0.94);
+  --pulse-spectrum: linear-gradient(90deg, #573ad3, #2454d5 34%, #006cc6 64%, #0076a1 84%, #007e83);
+  --pulse-orchid: #006884;
+  --accent: #194fbe;
+  --accent-strong: #133d97;
+  --accent-soft: rgba(30, 91, 212, 0.10);
+  --accent-line: rgba(30, 91, 212, 0.33);
+  --accent-fill: #2459cc;
+  --accent-fill-hi: #1446b3;
+  --focus: #2459cc;
+}
+
+html.dark[data-scheme="blue"],
+html[data-scheme="blue"] .scheme-dark {
+  --ground: #131820;
+  --panel: #1f252f;
+  --panel-hi: #222935;
+  --raised: #282d38;
+  --sunken: #181f29;
+  --glass: rgba(36, 43, 55, 0.94);
+  --control-on: #263f67;
+  --pulse-spectrum: linear-gradient(90deg, #a088ff, #6b98ff 34%, #45baff 64%, #36def8 84%, #60f4e4);
+  --pulse-orchid: #56e1f5;
+  --accent: #8ebaff;
+  --accent-strong: #c3ddff;
+  --accent-soft: rgba(91, 155, 255, 0.16);
+  --accent-line: rgba(115, 171, 255, 0.37);
+  --accent-fill: #386eec;
+  --accent-fill-hi: #255bd4;
+  --focus: #81b4ff;
 }
 
 /* The tokens as Tailwind colours, so `text-ink-3`, `bg-panel`, `border-line`,
@@ -250,11 +331,12 @@ html.dark,
 }
 
 /* ── Scale: type, radius and control height ─────────────────────────────────
-   Six type roles, every one in rem so the large-display root steps below scale
+   Seven type roles, every one in rem so the large-display root steps below scale
    them together. Each role carries its own line height, so `text-body` is the
    whole decision rather than a size that still needs a leading beside it.
 
-     display  the page's one headline figure or title     28/32
+     hero     the one figure the dashboard leads with     56/56
+     display  a page title, or the headline of a card     28/32
      title    a panel or dialog heading                   17/24
      body     running text and table cells                14/20
      label    a field or group label, a segment           13/18
@@ -264,6 +346,9 @@ html.dark,
    Four radii: a pill (`rounded-full`) for buttons, chips and segments; `field`
    for inputs; `panel` for cards; `dialog` for modals. */
 @theme {
+  --text-hero: 3.5rem;
+  --text-hero--line-height: 1;
+  --text-hero--letter-spacing: -0.04em;
   --text-display: 1.75rem;
   --text-display--line-height: 2rem;
   --text-title: 1.0625rem;
@@ -307,6 +392,8 @@ html.dark,
   --motion-fast: 120ms;
   --motion-base: 180ms;
   --motion-slow: 300ms;
+  /* One picture giving way to another behind a card: slow enough not to draw the eye. */
+  --motion-scene: 1500ms;
   --motion-ease-standard: cubic-bezier(0.2, 0, 0, 1);
   --motion-ease-enter: cubic-bezier(0, 0, 0.2, 1);
   --motion-ease-exit: cubic-bezier(0.4, 0, 1, 1);
@@ -316,6 +403,7 @@ html.dark,
     --motion-fast: 0s;
     --motion-base: 0s;
     --motion-slow: 0s;
+    --motion-scene: 0s;
   }
 }
 
@@ -469,7 +557,7 @@ p {
   /* The row you are on is a tinted fill with its symbol lit in the accent, as in a macOS
      sidebar. Never a coloured rail down one edge. */
   .nav-button-active {
-    @apply font-semibold text-ink;
+    @apply font-semibold text-accent-strong;
     background: var(--accent-soft);
   }
   .nav-button-active > svg {
@@ -478,8 +566,7 @@ p {
   /* Carried only by the entries that can ask something of you. Tabular so a changing figure
      does not make the row twitch. */
   .nav-badge {
-    @apply ml-auto min-w-[1.5rem] rounded-full px-2 py-0.5 text-center text-micro font-semibold tabular-nums text-ink-2;
-    background: var(--lit);
+    @apply ml-auto min-w-[1.5rem] rounded-full px-2 py-0.5 text-center text-micro font-semibold tabular-nums;
   }
   .nav-button-inactive {
     @apply text-ink-2;
@@ -501,7 +588,9 @@ p {
      covering half of it. */
   .sticky-actions {
     position: sticky;
-    bottom: 0;
+    /* Leave 1px above the scrollport bottom: Chromium snaps sticky paint offsets to integer
+       pixels, so bottom: 0 clips up to 0.5px past main whenever content above ends on a subpixel. */
+    bottom: 1px;
     z-index: 10;
     padding-bottom: 1rem;
     box-shadow: var(--lift-3);
@@ -673,7 +762,7 @@ p {
   .btn-primary:hover {
     background: var(--accent-fill-hi);
   }
-  /* A primary action that cannot run goes grey, as on macOS, rather than a washed-out blue
+  /* A primary action that cannot run goes grey, as on macOS, rather than a washed-out violet
      that still looks pressable. */
   .btn-primary:disabled {
     @apply opacity-100;
@@ -697,6 +786,14 @@ p {
   .btn-ghost:hover {
     @apply text-ink;
     background: var(--lit);
+  }
+  .btn-tinted {
+    background: var(--accent-soft);
+    color: var(--accent-strong);
+    box-shadow: none;
+  }
+  .btn-tinted:hover:not(:disabled) {
+    background: var(--accent-line);
   }
   /* Sizes. Compact sits inside a table row or beside a line of text; large is the action a
      form or dialog exists for. An icon-only button is as wide as it is tall. */
@@ -739,7 +836,7 @@ p {
   .segment-on,
   .segment[aria-pressed='true'],
   .segment[aria-selected='true'] {
-    @apply font-semibold text-ink;
+    @apply font-semibold text-accent-strong;
     background: var(--control-on);
     box-shadow: var(--lift-1);
   }
@@ -759,7 +856,7 @@ p {
   }
   .filter-pill-on,
   .filter-pill-on:hover {
-    @apply font-semibold text-ink;
+    @apply font-semibold text-accent-strong;
     background: var(--accent-soft);
   }
   /* An on/off filter that narrows whichever pill is chosen, such as "Interlaced". It is a raised
@@ -776,8 +873,8 @@ p {
   }
   .filter-toggle[aria-pressed='true'],
   .filter-toggle[aria-pressed='true']:hover {
-    @apply font-semibold text-ink;
-    background: var(--control-on);
+    @apply font-semibold text-accent-strong;
+    background: var(--panel);
     box-shadow: var(--lift-2);
   }
 
@@ -811,10 +908,102 @@ p {
     background-size: 1.1rem;
   }
 
-  /* Checkbox for compact inline options (kept distinct from toggle switches). */
+  /* Strip native search-field pill chrome on iOS/macOS WebKit so search fields match every other input. */
+  input[type='search'].input {
+    -webkit-appearance: none;
+    appearance: none;
+  }
+
+  /* Checkbox for compact inline options (kept distinct from toggle switches). Drawn with our
+     surface and accent tokens rather than the OS widget so iOS, macOS, Windows and Linux all
+     render the same crisp box. */
   .checkbox {
-    @apply h-4 w-4 cursor-pointer rounded border-line focus-ring;
-    accent-color: var(--accent-fill);
+    @apply inline-block h-4 w-4 shrink-0 cursor-pointer appearance-none rounded-[4px] border-0 align-middle transition-[background-color,box-shadow] duration-(--motion-fast) focus-ring disabled:cursor-not-allowed disabled:opacity-50;
+    background-color: var(--field);
+    background-position: center;
+    background-repeat: no-repeat;
+    background-size: 0.75rem 0.75rem;
+    box-shadow: inset 0 0 0 1.25px var(--field-edge);
+  }
+  .checkbox:hover:not(:disabled) {
+    box-shadow: inset 0 0 0 1.25px var(--field-edge-hover);
+  }
+  .checkbox:checked {
+    background-color: var(--accent-fill);
+    box-shadow: inset 0 0 0 1px var(--accent-fill);
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='none' stroke='%23ffffff' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2.25 6.25 4.75 8.75 9.75 3.25'/%3E%3C/svg%3E");
+  }
+  .checkbox:indeterminate {
+    background-color: var(--accent-fill);
+    box-shadow: inset 0 0 0 1px var(--accent-fill);
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='none' stroke='%23ffffff' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2.5 6h7'/%3E%3C/svg%3E");
+  }
+
+  /* Radio button styled with the same surface and accent tokens as .checkbox. */
+  .radio {
+    @apply inline-block h-4 w-4 shrink-0 cursor-pointer appearance-none rounded-full border-0 align-middle transition-[background-color,box-shadow] duration-(--motion-fast) focus-ring disabled:cursor-not-allowed disabled:opacity-50;
+    background-color: var(--field);
+    box-shadow: inset 0 0 0 1.25px var(--field-edge);
+  }
+  .radio:hover:not(:disabled) {
+    box-shadow: inset 0 0 0 1.25px var(--field-edge-hover);
+  }
+  .radio:checked {
+    background-color: var(--accent-on);
+    box-shadow: inset 0 0 0 4.5px var(--accent-fill);
+  }
+
+  /* Range slider drawn with our track and accent tokens rather than the OS slider. */
+  .range {
+    @apply h-5 cursor-pointer appearance-none rounded-full bg-transparent focus-ring disabled:cursor-not-allowed disabled:opacity-50;
+  }
+  .range::-webkit-slider-runnable-track {
+    height: 0.375rem;
+    border-radius: 9999px;
+    background: var(--divide);
+  }
+  .range::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    appearance: none;
+    height: 1.125rem;
+    width: 1.125rem;
+    margin-top: -0.375rem;
+    border-radius: 9999px;
+    border: 2px solid var(--panel);
+    background: var(--accent-fill);
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25);
+    transition: transform var(--motion-fast) var(--motion-ease-standard), filter var(--motion-fast) var(--motion-ease-standard);
+  }
+  .range:hover:not(:disabled)::-webkit-slider-thumb {
+    filter: brightness(1.08);
+  }
+  .range:active:not(:disabled)::-webkit-slider-thumb {
+    transform: scale(1.08);
+  }
+  .range::-moz-range-track {
+    height: 0.375rem;
+    border-radius: 9999px;
+    background: var(--divide);
+  }
+  .range::-moz-range-progress {
+    height: 0.375rem;
+    border-radius: 9999px;
+    background: var(--accent-fill);
+  }
+  .range::-moz-range-thumb {
+    height: 1.125rem;
+    width: 1.125rem;
+    border-radius: 9999px;
+    border: 2px solid var(--panel);
+    background: var(--accent-fill);
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25);
+    transition: transform var(--motion-fast) var(--motion-ease-standard), filter var(--motion-fast) var(--motion-ease-standard);
+  }
+  .range:hover:not(:disabled)::-moz-range-thumb {
+    filter: brightness(1.08);
+  }
+  .range:active:not(:disabled)::-moz-range-thumb {
+    transform: scale(1.08);
   }
 
   /* A switch, drawn as the macOS one: a grey capsule that fills with the accent, and a
@@ -838,7 +1027,7 @@ p {
     outline-offset: 2px;
   }
 
-  /* Passed, verified, healthy, saved: ink text beside this filled mark. Blue text alone means
+  /* Passed, verified, healthy, saved: ink text beside this filled mark. Violet text alone means
      "you can press this", so a verdict is never told by the colour of its words. */
   .ok-mark {
     @apply inline-block h-3.5 w-3.5 flex-none;
@@ -896,6 +1085,10 @@ p {
   .status-strip {
     @apply flex flex-wrap items-center gap-x-6 gap-y-1;
     padding: 0.55rem 1rem;
+  }
+  /* The pause button arrives with the first answer: its height is held so the page below stays put. */
+  .status-strip-collapsible {
+    min-height: calc(var(--control-sm) + 1.1rem);
   }
   .status-strip:has(.status-strip-action) {
     padding-right: 0.6rem;
@@ -1135,8 +1328,7 @@ p {
   .data-table tbody tr:first-child td {
     border-top: 0;
   }
-  .data-table tbody tr:hover td,
-  .data-table tbody tr.selected-row td {
+  .data-table tbody tr:hover td {
     background: var(--lit);
   }
   .data-table-compact th,
@@ -1150,9 +1342,10 @@ p {
   .data-table .selection-column .checkbox {
     @apply block;
   }
-  /* A sortable header is a button inside a `th[aria-sort]`; the arrow follows the attribute. A
-     header breaks between its words only, so a long translation widens its column rather than
-     standing letter over letter. */
+  /* A sortable header is a button inside a `th[aria-sort]`; the indicator follows the attribute
+     and uses inline SVG masks rather than Unicode arrows, because iOS Safari renders U+2195,
+     U+2191 and U+2193 as bright-blue colour emoji tiles. A header breaks between its words only,
+     so a long translation widens its column rather than standing letter over letter. */
   .table-sort {
     @apply -mx-1 inline-flex max-w-full items-center gap-1 rounded px-1 text-left font-semibold [overflow-wrap:break-word] focus-ring;
     color: inherit;
@@ -1161,16 +1354,21 @@ p {
     @apply text-ink;
   }
   .table-sort::after {
-    content: '↕' / '';
-    @apply text-ink-4;
+    content: '';
+    @apply inline-block h-3.5 w-3.5 flex-none text-ink-4;
+    background-color: currentColor;
+    -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M5 6.25 8 3.25l3 3M5 9.75l3 3 3-3'/%3E%3C/svg%3E") center / contain no-repeat;
+    mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M5 6.25 8 3.25l3 3M5 9.75l3 3 3-3'/%3E%3C/svg%3E") center / contain no-repeat;
   }
   th[aria-sort='ascending'] .table-sort::after {
-    content: '↑' / '';
     @apply text-ink-2;
+    -webkit-mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.9' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M8 12.5V3.5M4.5 7 8 3.5 11.5 7'/%3E%3C/svg%3E");
+    mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.9' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M8 12.5V3.5M4.5 7 8 3.5 11.5 7'/%3E%3C/svg%3E");
   }
   th[aria-sort='descending'] .table-sort::after {
-    content: '↓' / '';
     @apply text-ink-2;
+    -webkit-mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.9' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M8 3.5v9M4.5 9 8 12.5 11.5 9'/%3E%3C/svg%3E");
+    mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.9' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M8 3.5v9M4.5 9 8 12.5 11.5 9'/%3E%3C/svg%3E");
   }
   /* Loading, empty and error read the same in every list: one calm, centred line. */
   .data-table-state {
@@ -1270,10 +1468,10 @@ p {
     .data-table tbody tr + tr {
       border-top: 1px solid var(--divide-soft);
     }
-    .data-table tbody tr:is(:hover, .selected-row) td {
+    .data-table tbody tr:hover td {
       background: none;
     }
-    .data-table tbody tr:is(:hover, .selected-row) {
+    .data-table tbody tr:hover {
       background: var(--lit);
     }
   }
@@ -1286,20 +1484,334 @@ p {
     color: var(--tip-ink);
     box-shadow: var(--lift-3);
   }
+  /* A bar's figures in words while a mouse rests on it. It never takes the pointer from the bar. */
+  .bar-hint {
+    @apply pointer-events-none fixed top-0 left-0 z-50 hidden w-max max-w-80 px-2.5 py-1.5 text-xs tabular-nums;
+  }
+  .bar-hint[data-open] {
+    display: block;
+  }
+
+  /* Keep the check and signed figure together in tables and compact lists. */
+  [data-size-change='saved'] {
+    padding: 0.0625rem 0.375rem;
+    border-radius: 0.5rem;
+    background: var(--accent-soft);
+  }
+  [data-size-change='saved'] .ok-mark {
+    color: var(--accent);
+  }
+  /* A film still behind the card working on it: clear of the poster, and tinted under the text. */
+  .film-backdrop {
+    @apply pointer-events-none absolute inset-0 -z-10 overflow-hidden rounded-[inherit];
+    mask-image: linear-gradient(90deg, transparent, #000 45%);
+  }
+  .film-backdrop img {
+    @apply absolute inset-0 size-full object-cover;
+    object-position: 50% 30%;
+    /* Softened a little, so grain and fine detail do not compete with the words over them. */
+    filter: blur(1.5px);
+    transform: scale(1.02);
+  }
+  .film-backdrop .film-artwork {
+    filter: blur(40px);
+    transform: scale(1.3);
+  }
+  .film-backdrop::after {
+    content: '';
+    @apply absolute inset-0;
+    background: var(--film-tint);
+  }
+  @media (prefers-reduced-transparency: reduce), (prefers-contrast: more), (forced-colors: active) {
+    .film-backdrop {
+      display: none;
+    }
+  }
+  .fleet-dot {
+    @apply size-2 flex-none rounded-full;
+    box-shadow: inset 0 0 0 1.5px var(--ink-4);
+  }
+  .fleet-online {
+    background: var(--accent);
+    box-shadow: 0 0 0 3px var(--accent-soft);
+  }
+  /* A level meter: one bar cut into twenty segments, ten when it is small. The reading lights every
+     segment it reaches, so the smallest load still shows; its exact figure is printed beside it. */
+  .load-meter {
+    --segment: 5%;
+    @apply h-2.5 min-w-0 overflow-hidden;
+    background: var(--divide);
+    mask-image: repeating-linear-gradient(90deg, #000 0 calc(var(--segment) - 2px), transparent calc(var(--segment) - 2px) var(--segment));
+  }
+  /* A narrow card has room for half as many segments that can still be told apart. */
+  @container (max-width: 36rem) {
+    .load-meter {
+      --segment: 10%;
+    }
+  }
+  .load-meter-compact {
+    --segment: 10%;
+    @apply h-2 w-16;
+  }
+  .load-meter > span {
+    width: var(--load);
+  }
+  @supports (width: round(up, 1%, 5%)) {
+    .load-meter > span {
+      /* Short by a pixel, so rounding never spills into the segment after it. */
+      width: calc(round(up, var(--load), var(--segment)) - 1px);
+    }
+  }
+  .load-gpu {
+    background: var(--pulse-orchid);
+  }
+  /* Split lengthways, so it cannot be mistaken for the gaps between segments. */
+  .enhanced .load-gpu {
+    background: repeating-linear-gradient(var(--pulse-orchid) 0 38%, var(--panel) 38% 62%, var(--pulse-orchid) 62% 100%);
+  }
+  .size-meter-saved {
+    background: var(--pulse-spectrum);
+    box-shadow: inset 2px 0 var(--panel);
+  }
+  .savings-swatch-freed {
+    background: var(--pulse-spectrum);
+  }
+  .enhanced :is(.size-meter-saved, .savings-swatch-freed) {
+    background: repeating-linear-gradient(60deg, transparent 0 4px, var(--panel) 4px 6px) var(--accent);
+  }
+
+  /* The tall form of the size meter, for the one comparison the dashboard leads with. */
+  .size-meter-gauge {
+    @apply h-4.5 gap-0.5 bg-transparent;
+  }
+  .size-meter-gauge > span {
+    @apply min-w-0 rounded-[3px];
+  }
+  .size-meter-gauge .size-meter-saved {
+    container-type: inline-size;
+    box-shadow: none;
+  }
+  .size-meter-freed {
+    @apply hidden px-2 text-micro font-semibold whitespace-nowrap;
+    line-height: 1.125rem;
+    color: var(--ok-on);
+  }
+  @container (min-width: 8.5rem) {
+    .size-meter-freed {
+      display: block;
+    }
+  }
+  /* Stripes are no ground for words, and the same figure heads the card. */
+  .enhanced .size-meter-freed {
+    display: none;
+  }
+
+  /* Savings card: a themed wash behind the total, the two gauges, the trend of the month and
+     each library's share, all following the colour scheme and the enhanced-contrast mode. */
+  .savings-hero {
+    background-image: radial-gradient(ellipse 90% 55% at 0% 0%, var(--accent-soft), transparent 72%);
+  }
+  .savings-unit {
+    @apply font-semibold text-ink-3;
+    font-size: 0.5em;
+    letter-spacing: -0.02em;
+    margin-inline-start: -0.1em;
+  }
+  /* The two bars and their key share one set of columns, so the key starts where the bars do. */
+  .savings-gauges {
+    @apply grid items-center gap-x-2.5 text-xs;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+  }
+  .savings-compare {
+    @apply col-span-full m-0 grid items-center gap-y-1.5;
+    grid-template-columns: subgrid;
+  }
+  .savings-compare > div {
+    @apply col-span-full grid grid-cols-subgrid items-center;
+  }
+  .savings-compare dt {
+    @apply text-ink-3;
+  }
+  .savings-compare dd:last-child {
+    @apply text-right text-label font-semibold tabular-nums text-ink;
+  }
+  /* The key to both bars, set under the bars' own column so it reads as part of them. */
+  .savings-legend {
+    @apply col-span-2 col-start-2 mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-micro text-ink-3;
+  }
+  .savings-legend > span {
+    @apply inline-flex items-center gap-1.5;
+  }
+  .savings-swatch {
+    @apply inline-block h-2.5 w-4 flex-none rounded-[3px];
+  }
+  .savings-trend {
+    @apply relative mx-4 mt-3 h-11;
+  }
+  .savings-trend svg {
+    @apply block size-full overflow-visible;
+  }
+  .savings-spark-line {
+    fill: none;
+    stroke: var(--accent);
+    stroke-width: 1.75;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+    vector-effect: non-scaling-stroke;
+  }
+  .savings-spark-earlier {
+    opacity: 0.45;
+  }
+  .savings-spark-area {
+    fill: var(--accent-soft);
+  }
+  .savings-spark-rule {
+    stroke: var(--divide);
+    vector-effect: non-scaling-stroke;
+  }
+  .savings-spark-point {
+    @apply absolute size-2 -translate-1/2 rounded-full bg-accent;
+    box-shadow: 0 0 0 2px var(--sunken);
+  }
+  .savings-library {
+    @apply grid items-center gap-x-2.5 py-1 text-xs tabular-nums text-ink-2;
+    grid-template-columns: minmax(0, 8rem) minmax(1.5rem, 1fr) 3.75rem 2.25rem;
+  }
+  /* Measured against the whole track, like the encoding bar, so equal lengths are equal colours. */
+  .savings-lib-fill {
+    @apply block h-full rounded-full;
+    background: var(--pulse-spectrum) 0 0 / 100cqw 100% no-repeat;
+  }
+  .enhanced .savings-lib-fill {
+    background: var(--accent);
+  }
+
+  /* The dashboard: a rail of standing figures beside the work and its history. */
+  .dashboard-grid,
+  .dashboard-history {
+    @apply grid grid-cols-1 gap-4 *:min-w-0;
+  }
+  .dashboard-column {
+    @apply flex flex-col gap-4;
+  }
+  .dashboard-history {
+    @apply flex-1;
+  }
+  @container (min-width: 40rem) {
+    .dashboard-history {
+      grid-template-columns: minmax(0, 1fr) minmax(19rem, 1fr);
+    }
+  }
+  @container (min-width: 56rem) {
+    .dashboard-grid {
+      grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
+    }
+  }
+  @container (min-width: 100rem) {
+    .dashboard-grid {
+      @apply gap-5;
+      grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
+    }
+    .dashboard-column,
+    .dashboard-history {
+      @apply gap-5;
+    }
+  }
+  .decision {
+    @apply flex min-w-0 flex-auto items-center gap-3 rounded-panel py-1.5 pr-2 pl-3.5 max-sm:basis-full;
+    background: var(--panel);
+    box-shadow: var(--lift-2);
+  }
+  .saved-peak {
+    @apply pointer-events-none absolute -translate-x-1/2 pb-1 text-micro font-semibold whitespace-nowrap text-ink-2;
+  }
+  /* Posters and sizes name each row, so the column names are for a reader who cannot see them.
+     The header row stays in the table, with no height, because it sets the column widths. */
+  .results-table > thead,
+  .results-table > thead tr,
+  .results-table > thead th {
+    @apply py-0;
+    min-height: 0;
+    box-shadow: none;
+  }
+
+  /* A job in flight, over the film it is working on. The picture keeps to the right. The title
+     sits on the film tint, the facts on capsules of their own, and the foot on the card's plain
+     fill, so every word keeps its contrast whatever the picture is. */
+  .flight-grid {
+    --flight-text: 66%;
+    @apply m-0 grid list-none grid-cols-1 gap-2.5 p-2.5;
+  }
+  .flight-card {
+    --flight-pad: 0.875rem;
+    @apply relative isolate flex min-w-0 flex-col gap-2.5 overflow-hidden rounded-[10px];
+    min-height: 11rem;
+    padding: var(--flight-pad);
+    background: var(--sunken);
+  }
+  .flight-lead {
+    --flight-pad: 1.125rem;
+    min-height: 16rem;
+  }
+  .flight-many .flight-card {
+    min-height: 8rem;
+  }
+  .flight-many .flight-lead {
+    min-height: 12.5rem;
+  }
+  .flight-title {
+    @apply flex items-center gap-3;
+    max-width: var(--flight-text);
+  }
+  .flight-pill {
+    @apply inline-flex max-w-full items-center gap-1.5 rounded-full bg-panel px-2.5 py-1 text-micro font-medium text-ink;
+    box-shadow: var(--lift-1);
+  }
+  .flight-foot {
+    margin: auto calc(-1 * var(--flight-pad)) calc(-1 * var(--flight-pad));
+    padding: 2rem var(--flight-pad) var(--flight-pad);
+    background: linear-gradient(0deg, var(--sunken) calc(100% - 2rem), transparent);
+  }
+  .flight-card .film-backdrop {
+    mask-image: linear-gradient(90deg, transparent 24%, #000 88%);
+  }
+  .flight-card .film-backdrop::after {
+    background: linear-gradient(90deg, var(--film-tint) var(--flight-text), color-mix(in srgb, var(--film-tint) 20%, transparent));
+  }
+  .flight-card .film-backdrop img:not(.film-artwork) {
+    left: auto;
+    width: 76%;
+    filter: none;
+    transform: none;
+  }
+  @container (min-width: 28rem) {
+    .flight-grid {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+    .flight-lead,
+    .flight-wide {
+      grid-column: 1 / -1;
+    }
+  }
 
   /* Progress bar: a determinate fill for transcoding, an indeterminate sweep for
      phases without a percentage (probing, verifying). */
   .progress-track {
     @apply relative h-1.5 flex-1 overflow-hidden rounded-full;
     background: var(--lit);
+    container-type: inline-size;
   }
   .progress-fill {
     @apply h-full rounded-full transition-[width] duration-(--motion-slow) ease-(--motion-ease-standard);
-    background: var(--accent-fill);
+    background: var(--accent);
   }
-  /* Verifying is checking work that is already done, so it fills in the "ok" colour. */
-  .progress-fill-verifying {
-    background: var(--ok);
+  /* Measure the spectrum against the whole track. A short encode shows the first stop. */
+  .progress-fill-encoding {
+    background-image: var(--pulse-spectrum);
+    background-size: 100cqw 100%;
+  }
+  .progress-fill-paused {
+    background: var(--warn);
   }
   .progress-indeterminate {
     @apply absolute inset-y-0 w-2/5 rounded-full;
@@ -1308,6 +1820,43 @@ p {
     animation: progress-sweep 1.2s ease-in-out infinite;
   }
 
+  /* Shape and weight carry the extra information. No additional motion. */
+  .enhanced .progress-track {
+    min-height: .5rem;
+  }
+  .enhanced .progress-fill-encoding {
+    /* The pattern marks encoding without relying on hue. */
+    background: repeating-linear-gradient(120deg, transparent 0 5px, var(--panel) 5px 7px) var(--accent);
+  }
+  .enhanced .callout:is(.tone-bad, .tone-warn) {
+    border-inline-start: 4px solid var(--tone-ink);
+  }
+  .enhanced .switch-track {
+    outline: 1px solid var(--ink-2);
+    outline-offset: 1px;
+  }
+  /* Use a second cue for selections and urgency without changing target sizes.
+     Inset strokes leave the keyboard focus ring outside the control. */
+  .enhanced :is(.choice-selected, [role="option"][aria-selected="true"]) {
+    box-shadow: inset 0 0 0 2px currentColor;
+  }
+  .enhanced :is(.badge, .chip, .nav-badge):is(.tone-warn, .tone-bad) {
+    outline: 1px solid currentColor;
+    outline-offset: -1px;
+  }
+  .enhanced :is(.badge, .chip, .nav-badge).tone-warn {
+    outline-style: dashed;
+  }
+  .enhanced .nav-button-active > .truncate,
+  .enhanced .nav-button-active,
+  .enhanced .filter-pill-on,
+  .enhanced .segment:is(.segment-on, [aria-pressed="true"], [aria-selected="true"]),
+  .enhanced .filter-toggle[aria-pressed="true"],
+  .enhanced button.text-accent,
+  .enhanced a.text-accent {
+    text-decoration: underline;
+    text-underline-offset: .2em;
+  }
   /* The room a page takes while its code arrives: tall enough that the page landing in it does
      not drag the scroll position or the strip above it about, and silent until the wait is long
      enough to notice, so a quick navigation never flashes a word. */
@@ -1326,8 +1875,29 @@ p {
     .segment,
     .filter-pill,
     .filter-toggle,
-    .table-sort {
+    .table-sort,
+    .touch-target,
+    summary {
       min-height: var(--control-lg);
+    }
+    .touch-target,
+    summary {
+      align-content: center;
+    }
+    .table-sort {
+      min-width: var(--control-lg);
+    }
+    /* A short text action in a tight header: the finger gets its 44px without the row growing. */
+    .touch-area {
+      position: relative;
+    }
+    .touch-area::after {
+      content: '';
+      position: absolute;
+      inset-inline: -0.25rem;
+      top: 50%;
+      height: var(--control-lg);
+      translate: 0 -50%;
     }
     .btn-icon,
     .btn-sm.btn-icon {
@@ -1336,11 +1906,66 @@ p {
   }
 }
 
+/* Accessibility overrides must outrank utility classes for shape, motion and colour. */
+.enhanced .live-marker,
+.enhanced .stage-live {
+  border-radius: 2px;
+  rotate: 45deg;
+  animation: none;
+}
+.enhanced .nav-activity {
+  animation: none;
+}
+
+@media (forced-colors: active) {
+  :is([role="option"][aria-selected="true"], .filter-toggle[aria-pressed="true"], .choice-selected, .nav-button-active, .filter-pill-on, .segment-on) {
+    outline: 2px solid Highlight;
+    outline-offset: -3px;
+  }
+  .fleet-dot {
+    outline: 1px solid CanvasText;
+  }
+  .fleet-online {
+    forced-color-adjust: none;
+    background: CanvasText;
+    box-shadow: none;
+  }
+  .load-meter, .size-meter, .progress-track, .switch-track, .savings-swatch {
+    outline: 1px solid CanvasText;
+  }
+  .load-meter {
+    mask-image: none;
+  }
+  .size-meter-gauge .size-meter-freed {
+    display: none;
+  }
+  .load-meter > span, .enhanced .load-gpu, .size-meter > .flex-1, .enhanced .size-meter-saved, .savings-swatch-freed,
+  .savings-lib-fill, .enhanced .savings-lib-fill,
+  .enhanced .progress-fill, .progress-fill, .progress-indeterminate, .switch-knob, .live-marker, .stage-live {
+    forced-color-adjust: none;
+    background: Highlight;
+  }
+  .peer:checked ~ .switch-track {
+    background: Canvas;
+  }
+  .checkbox,
+  .radio,
+  .range {
+    appearance: auto;
+  }
+  .table-sort::after {
+    forced-color-adjust: none;
+    background-color: ButtonText;
+  }
+}
+
 /* Anyone who has asked for less motion gets the lift without the movement, and
    the state without the throb. Transitions already collapse with the motion tokens. */
 @media (prefers-reduced-motion: reduce) {
   .choice:hover,
-  .choice:active {
+  .choice:active,
+  .range:active::-webkit-slider-thumb,
+  .range:active::-moz-range-thumb {
     transform: none;
   }
   .animate-pulse,

@@ -2,8 +2,7 @@
 
 See the main application and its Mac, Windows and Linux sidecars before setting them up.
 These captures use fabricated documentation data. Capture dates and source revisions are recorded in
-the screenshot manifests; older captures may differ from the current interface. Web captures were
-regenerated on 2 November 2026 from `ee3c6514` (0.2.24 development UI). Original artwork, invented
+the screenshot manifests; older captures may differ from the current interface. Original artwork, invented
 machine names and example server addresses keep private library data out of the images. Readings
 illustrate the interface; they are not performance benchmarks.
 
@@ -16,11 +15,13 @@ The server keeps authority over replacement and quarantine; workers return candi
 
 | Explore | What it shows |
 |---|---|
-| [Dashboard](../images/optimisarr-dashboard-dark.png) | Lifetime savings, recent results and service health. |
+| [Dashboard](../images/optimisarr-dashboard-dark.png) | Telemetry bento with **Total space saved** (Originals vs Now and per-library breakdown), **Fleet** CPU/GPU meters, lead **In flight** card, **Saved per day**, **Recent results**, and **Needs you** capsules. |
+| [Phone dashboard](../images/optimisarr-dashboard-mobile-dark.png) | Stacked single-column phone dashboard with **Last finished**, **Fleet**, and **Saved per day** while the queue is idle. |
 | [Libraries](../images/optimisarr-libraries-dark.png) | Media paths, presets and workflow controls. |
 | [Inventory](../images/optimisarr-inventory-dark.png) | Discovered files and their media facts. |
-| [Quarantine review](../images/optimisarr-quarantine-review-dark.png) | Original/candidate comparison and verification before a decision. |
-| [Remote worker settings](../images/optimisarr-settings-workers-dark.png) | Pairing, capabilities and server-side worker controls. |
+| [Job details comparison](../images/optimisarr-job-compare-dark.png) | Side-by-side **Compare files** panel on a completed save-elsewhere job. |
+| [Quarantine review](../images/optimisarr-quarantine-review-dark.png) | Original/candidate comparison, verification checks, and **Job log** card before a decision. |
+| [Remote worker settings](../images/optimisarr-settings-workers-dark.png) | Pairing, capabilities, **Open log**, and server-side worker controls. |
 | [Personal quality check](../images/optimisarr-personal-quality-video-dark.png) | Anonymous candidates compared with the marked reference. |
 
 See [the user workflow](workflow.md) for the steps behind these screens.
@@ -49,14 +50,13 @@ Mac and Windows use native desktop panels. Linux uses a browser dashboard hosted
 All three show work and available resource readings; missing telemetry stays unavailable.
 
 These captures use fabricated documentation data. Capture dates and source revisions are recorded in
-the screenshot manifests. Native Mac and Windows captures were re-rendered from the same dev build
-(eec61bad) on 2026-11-02; Linux sidecar captures were retained from their recorded build.
+the screenshot manifests.
 
 ### Mac menu bar
 
 | Working, dark | Working, light |
 |---|---|
-| <img src="../images/optimisarr-sidecar-macos-encoding.png" width="390" alt="Dark Mac Compact Monitor encoding the fabricated Prism Field clip with stage and resource readings"> | <img src="../images/optimisarr-sidecar-macos-light-encoding.png" width="390" alt="Light Mac Compact Monitor showing the same fabricated encode"> |
+| <img src="../images/optimisarr-sidecar-macos-encoding.png" width="390" alt="Dark Mac Compact Monitor encoding the fabricated Prism Field clip with animated Pulse header logo, frosted preview backdrop, stage and resource readings"> | <img src="../images/optimisarr-sidecar-macos-light-encoding.png" width="390" alt="Light Mac Compact Monitor showing the same fabricated encode"> |
 
 | Processing details | Preferences |
 |---|---|
@@ -83,7 +83,7 @@ See the [Mac installation guide](../../sidecars/macos/README.md).
 
 | Working, dark | Working, light |
 |---|---|
-| <img src="../images/optimisarr-sidecar-windows-encoding.png" width="390" alt="Dark Windows Compact Monitor encoding the fabricated Prism Field clip with CPU and GPU load"> | <img src="../images/optimisarr-sidecar-windows-light-encoding.png" width="390" alt="Light Windows Compact Monitor showing the same fabricated encode"> |
+| <img src="../images/optimisarr-sidecar-windows-encoding.png" width="390" alt="Dark Windows Compact Monitor encoding the fabricated Prism Field clip with frosted preview backdrop, CPU and GPU load"> | <img src="../images/optimisarr-sidecar-windows-light-encoding.png" width="390" alt="Light Windows Compact Monitor showing the same fabricated encode"> |
 
 | Two jobs in Processing details | Preferences |
 |---|---|
@@ -130,13 +130,14 @@ See [Linux container setup](../setup/linux-sidecar.md) and [worker placement and
 native-renderer limitations and repeatable commands. Dated review evidence is kept separately
 and retains its original screenshots.
 
-## Diagnostic capture
+## Job logs and logging settings
 
-Explicit consent, bounded retention, final collection and local recovery are described in the
-[diagnostic guide](../troubleshooting/diagnostics.md#collect-diagnostic-evidence).
+Every job writes its own readable log file, configurable in Settings unless locked by an
+environment variable. See the
+[troubleshooting guide](../troubleshooting/diagnostics.md#job-logs-and-server-logs).
 
-![Diagnostic capture controls before recording](../images/optimisarr-diagnostics-settings-dark.png)
+![Logging settings with level, folder, retention and size limits](../images/optimisarr-settings-logging-dark.png)
 
-![Recording diagnostics and retained-history controls](../images/optimisarr-diagnostics-recording-dark.png)
+![Job log viewer with attempts, filters, search and hide file names](../images/optimisarr-job-log-dark.png)
 
-![Diagnostic capture on a phone](../images/optimisarr-diagnostics-mobile-dark.png)
+![Job log viewer on a phone](../images/optimisarr-job-log-mobile-dark.png)

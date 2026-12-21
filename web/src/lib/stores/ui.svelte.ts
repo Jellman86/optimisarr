@@ -1,4 +1,8 @@
-import { nextThemeMode, parseThemeMode, resolveDark, themeIcon, THEME_STORAGE_KEY, type ThemeMode } from '../theme'
+import {
+  COLOUR_SCHEME_STORAGE_KEY, parseColourScheme, type ColourScheme,
+  nextThemeMode, parseThemeMode, resolveDark, themeIcon, THEME_STORAGE_KEY, type ThemeMode,
+} from '../theme'
+
 
 // Small UI state holders: dark theme, sidebar collapse, and hash-based routing.
 
@@ -6,21 +10,35 @@ function storedPreference(key: string): string | null {
   try { return localStorage.getItem(key) } catch { return null }
 }
 
-function themeMedia(): MediaQueryList | null {
-  try { return window.matchMedia('(prefers-color-scheme: dark)') } catch { return null }
+function themeMedia(query: string): MediaQueryList | null {
+  try { return window.matchMedia(query) } catch { return null }
 }
 
 function createTheme() {
-  const media = themeMedia()
-  let mode = $state<ThemeMode>(parseThemeMode(storedPreference(THEME_STORAGE_KEY)))
-  let dark = $state(resolveDark(mode, media?.matches ?? false))
+  const media = themeMedia('(prefers-color-scheme: dark)')
+  const contrast = themeMedia('(prefers-contrast: more)')
+  const contrastKey = 'optimisarr.contrast'
+  let preference = storedPreference(contrastKey)
+  let enhanced = $state(preference === 'on' || (preference !== 'off' && Boolean(contrast?.matches)))
+  contrast?.addEventListener('change', (event) => {
+    if (preference === 'on' || preference === 'off') return
+    enhanced = event.matches
+    apply()
+  })
+  let scheme = $state(parseColourScheme(storedPreference(COLOUR_SCHEME_STORAGE_KEY)))
+  let schemeChosenLocally = false
+  const initialMode = parseThemeMode(storedPreference(THEME_STORAGE_KEY))
+  let mode = $state<ThemeMode>(initialMode)
+  let dark = $state(resolveDark(initialMode, media?.matches ?? false))
 
   // The browser chrome (iOS Safari's toolbar, Android's status bar) takes the page ground so
   // the app never sits in a differently coloured frame. Read from the stylesheet rather than
   // repeated here, so the ground has exactly one definition.
   function apply() {
     const root = document.documentElement
+    root.dataset.scheme = scheme
     root.classList.toggle('dark', dark)
+    root.classList.toggle('enhanced', enhanced)
     const ground = getComputedStyle(root).getPropertyValue('--ground').trim()
     if (ground) document.querySelector('meta[name="theme-color"]')?.setAttribute('content', ground)
   }
@@ -48,6 +66,29 @@ function createTheme() {
   apply()
 
   return {
+    get scheme() { return scheme },
+    set scheme(value: ColourScheme) {
+      schemeChosenLocally = true
+      scheme = value
+      try { localStorage.setItem(COLOUR_SCHEME_STORAGE_KEY, value) } catch { /* Keep the session choice. */ }
+      apply()
+    },
+    applyServerScheme(value: string | null | undefined, options?: { respectLocalChoice?: boolean }) {
+      if (!value) return
+      if (options?.respectLocalChoice && schemeChosenLocally) return
+      const next = parseColourScheme(value)
+      if (scheme === next) return
+      scheme = next
+      try { localStorage.setItem(COLOUR_SCHEME_STORAGE_KEY, next) } catch { /* Keep the session choice. */ }
+      apply()
+    },
+    get enhanced() { return enhanced },
+    set enhanced(value: boolean) {
+      enhanced = value
+      preference = value ? 'on' : 'off'
+      try { localStorage.setItem(contrastKey, preference) } catch { /* Keep the session choice. */ }
+      apply()
+    },
     // What the owner asked for: follow the system, or pin one scheme.
     get mode() {
       return mode

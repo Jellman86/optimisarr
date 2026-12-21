@@ -380,33 +380,6 @@ public sealed class WorkerLeaseEndpointTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task A_diagnostic_capture_records_a_job_skipped_at_claim()
-    {
-        await EnableRemoteWorkers();
-        var worker = await PairCapableWorker("Captured skip");
-        var id = await QueueAJob(placement: WorkPlacement.WorkerOnly, fileName: "interlaced capture.mkv");
-        using var admin = Admin();
-        using var started = await admin.PostAsJsonAsync("/api/diagnostics/capture", new { durationHours = 1, scopedJobId = id, includePaths = false });
-        Assert.Equal(HttpStatusCode.Created, started.StatusCode);
-        var captureId = (await started.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetString();
-
-        try
-        {
-            using var claim = await worker.PostAsJsonAsync("/api/workers/claim", new { });
-            Assert.Equal(HttpStatusCode.NoContent, claim.StatusCode);
-
-            using var scope = _api.Services.CreateScope();
-            var entry = await scope.ServiceProvider.GetRequiredService<OptimisarrDbContext>().DiagnosticEvents.AsNoTracking()
-                .SingleAsync(e => e.JobId == id && e.ReasonCode == "Job.StatusChanged");
-            Assert.Equal("Cancelled", entry.CurrentStatus);
-        }
-        finally
-        {
-            (await admin.PostAsync($"/api/diagnostics/capture/{captureId}/stop", null)).EnsureSuccessStatusCode();
-        }
-    }
-
-    [Fact]
     public async Task A_failed_field_order_probe_does_not_produce_an_assignment()
     {
         await EnableRemoteWorkers();
@@ -1966,11 +1939,10 @@ public sealed class WorkerLeaseEndpointTests : IAsyncLifetime
         var db = scope.ServiceProvider.GetRequiredService<OptimisarrDbContext>();
         var lease = await db.JobLeases.SingleAsync(l => l.Id == Guid.Parse(leaseId));
         Assert.Equal("cafe", lease.QualityCandidateSha256);
+        Assert.Equal(sourceHash, lease.QualitySourceSha256);
         Assert.Contains("94.9", lease.QualityScoresJson);
         var job = await db.Jobs.SingleAsync(j => j.Id == jobId);
-        Assert.Contains("94.9", job.ProcessLog);
-        Assert.Contains("windows", job.ProcessLog);
-        Assert.Contains(sourceHash, job.ProcessLog);
+        Assert.Null(job.ProcessLog);
     }
 
     [Fact]
@@ -2101,7 +2073,7 @@ public sealed class WorkerLeaseEndpointTests : IAsyncLifetime
         using var listed = await Admin().GetAsync("/api/workers");
         var row = (await listed.Content.ReadFromJsonAsync<JsonElement>())
             .EnumerateArray().Single(w => w.GetProperty("id").GetInt32() == quietId);
-        Assert.Contains("lapsed", row.GetProperty("lastProblem").GetString());
+        Assert.Contains("went back to the queue", row.GetProperty("lastProblem").GetString());
         Assert.Contains("film.mkv", row.GetProperty("lastProblem").GetString());
         Assert.Empty(row.GetProperty("activeJobs").EnumerateArray());
     }
@@ -2987,8 +2959,7 @@ public sealed class WorkerLeaseEndpointTests : IAsyncLifetime
         var job = await db.Jobs.Include(item => item.MediaFile).SingleAsync(item => item.Id == jobId);
         Assert.Equal(FailureCategory.SizeSaving, job.FailureCategory);
         Assert.Contains("Size saving", job.ErrorMessage);
-        Assert.Contains(budget.ToString(), job.ProcessLog);
-        Assert.Contains((budget + 1).ToString(), job.ProcessLog);
+        Assert.Null(job.ProcessLog);
         Assert.Equal(1, job.MediaFile!.FailureCount);
         var lease = await db.JobLeases.SingleAsync(item => item.Id == Guid.Parse(leaseId));
         Assert.Equal(budget + 1, lease.SizeBudgetExceededAtBytes);

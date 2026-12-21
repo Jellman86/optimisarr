@@ -36,7 +36,7 @@ test('the panels that show a size change all show it through the shared componen
   const panels = [
     'lib/components/RecentResultsPanel.svelte',
     'lib/components/InFlightPanel.svelte',
-    'lib/pages/Queue.svelte',
+    'lib/components/JobDetails.svelte',
     'lib/pages/Quarantine.svelte',
   ]
   const missing = panels.filter((name) => !readFileSync(join(root, name), 'utf8').includes('<SizeChange'))

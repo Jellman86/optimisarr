@@ -20,7 +20,7 @@
   } as const
 </script>
 
-<div class="callout flex items-start gap-2 {styles[kind].tone} {className}">
+<div role={kind === 'error' ? 'alert' : undefined} class="callout flex items-start gap-2 {styles[kind].tone} {className}">
   <Icon name={styles[kind].icon} class="mt-0.5 h-4 w-4 flex-shrink-0 {styles[kind].ink}" />
-  <span class="min-w-0">{@render children()}</span>
+  <div class="min-w-0">{@render children()}</div>
 </div>

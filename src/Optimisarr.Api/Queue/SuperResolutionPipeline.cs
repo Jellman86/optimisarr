@@ -1,3 +1,4 @@
+using Optimisarr.Core.Tools;
 using System.Diagnostics;
 using System.Globalization;
 using System.Text;
@@ -331,10 +332,12 @@ internal sealed class OwnedProcess : IAsyncDisposable
     private readonly IDisposable? _registration;
     private readonly StringBuilder _log = new();
     private readonly Task _stderr;
+    private readonly ToolRun _trace;
 
-    private OwnedProcess(Process process, IDisposable? registration)
+    private OwnedProcess(Process process, IDisposable? registration, ToolRun trace)
     {
         _process = process;
+        _trace = trace;
         _registration = registration;
         _stderr = Task.Run(async () =>
         {
@@ -380,6 +383,7 @@ internal sealed class OwnedProcess : IAsyncDisposable
         {
             process.StartInfo.ArgumentList.Add(argument);
         }
+        var trace = ToolTrace.Start(process.StartInfo);
         process.Start();
         IDisposable? registration;
         try
@@ -391,9 +395,10 @@ internal sealed class OwnedProcess : IAsyncDisposable
             process.Kill(entireProcessTree: true);
             process.WaitForExit();
             process.Dispose();
+            trace.Dispose();
             throw;
         }
-        return new OwnedProcess(process, registration)
+        return new OwnedProcess(process, registration, trace)
         {
             Stdout = readStdout ? process.StandardOutput.BaseStream : null,
             Stdin = writeStdin ? process.StandardInput.BaseStream : null,
@@ -415,10 +420,12 @@ internal sealed class OwnedProcess : IAsyncDisposable
         // A finished process may be disposed early, before the pipeline's final sweep.
         if (_disposed) return;
         _disposed = true;
+        var stopped = false;
         try
         {
             if (!_process.HasExited)
             {
+                stopped = true;
                 _process.Kill(entireProcessTree: true);
             }
         }
@@ -429,6 +436,8 @@ internal sealed class OwnedProcess : IAsyncDisposable
         await _process.WaitForExitAsync(CancellationToken.None);
         _exitCode = _process.ExitCode;
         try { await _stderr; } catch (Exception error) when (error is IOException or ObjectDisposedException) { }
+        if (!stopped) _trace.Completed(_exitCode.Value, Log);
+        _trace.Dispose();
         _registration?.Dispose();
         _process.Dispose();
     }

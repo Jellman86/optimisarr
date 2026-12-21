@@ -12,6 +12,53 @@ Appearance follows the browser or system theme by default, including changes whi
 The theme button first pins the opposite scheme, then the other scheme, then returns to following
 the system. Existing saved light/dark choices are retained.
 
+Pulse moves while work is running and settles when it stops. With reduced motion
+enabled, the app uses still poses for idle and active work. Browser tabs always
+use still icons. Installed sidecars pick up the artwork when you update them.
+
+Choose **Pulse** (violet), **Green** or **Blue** under **Settings → System → Appearance**.
+The colour scheme persists on the server and syncs across browsers and paired
+Linux, Windows and macOS sidecars, updating the web UI, browser tab favicon,
+Windows tray icon and monitor window, and macOS menu-bar icon, app icon and
+popover in light and dark mode. Colour-blind mode remains local to each browser.
+The Linux sidecar page also offers a colour scheme selector and colour-blind
+switch in its footer.
+The icon, tab, actions such as **Save**, current selection, verification and successful
+results follow the chosen colours. A matching band advances as a file encodes.
+Paused work stays gold and errors stay raspberry. Look for the stage name and percentage beside the bar.
+
+On the dashboard, **Total space saved** compares **Originals** with **Now** on
+one scale (grey shows the space still used and the colour band shows the space
+reclaimed), adds 7-day and 30-day savings velocity with a sparkline, average
+saving per file, a clickable **Reclaimable** quarantine shortcut, and a
+per-library breakdown. **In flight** leads with the first running job over its
+cached film frame or artwork and shows encoding speed and time left once
+reported by the encoder. A gold extension and a plus sign mean a file grew.
+In **Saved per day**, the height of each bar shows the saving. The dashed
+line marks the daily average, including quiet days. Tap a day to keep its
+figures on screen. Tap it again to return to the total. In **Fleet**, a filled
+dot means a machine is online, an empty ring means it is offline (with old CPU
+and GPU readings hidden), and segmented CPU/GPU meters show load per machine.
+Select the **issue** button in the **Fleet** header to read worker problem
+messages, and check **Needs you** beside the page title for pending decisions.
+
+Turn on **Settings → System → Appearance → Colour-blind mode** for thicker
+progress bars, static stripes during encoding, diamond stage markers and
+stronger outlines. Savings bars use stripes and the daily chart uses a single
+colour. Selected tabs and filters are underlined, and selected cards have an
+inset outline. Warning badges have dashed outlines and error badges have solid
+ones. CPU and GPU readings keep their labels and percentages, with notches
+on the GPU meter. This browser follows your system’s increased contrast
+preference until you choose a setting here. The change takes effect immediately
+and leaves other browsers alone. The Linux sidecar has its own switch at the
+bottom of its page.
+
+| Standard | Colour-blind mode |
+| --- | --- |
+| ![Encoding with a colour band](../images/optimisarr-progress-dark.png) | ![Encoding with static stripes and a diamond marker](../images/optimisarr-progress-colour-blind-dark.png) |
+
+![Colour-blind mode in Appearance](../images/optimisarr-settings-appearance-dark.png)
+
 ## First-run setup
 
 A genuinely new database opens setup before the normal dashboard. It has five steps, each about one
@@ -97,6 +144,40 @@ curl -H "Authorization: Bearer change-this-long-random-token" \
 `/api/health`, `/api/ready`, and `/api/auth/status` remain open for health
 checks and startup detection. If the token is not set, Optimisarr behaves as it
 did before and logs a warning at startup.
+
+## Logging and server environment variables
+
+Configure job and server logs under **Settings → System → Logging** (or override any setting with
+its environment variable). When a valid environment variable is set, its setting stays visible in
+Settings as locked and names the variable that set it. An invalid variable is ignored with a warning
+at startup and beside the setting. Removing the variable restores the last saved setting.
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `OPTIMISARR_CONFIG_DIR` | `/config` | Folder for `optimisarr.db` and the default `logs/` subfolder. |
+| `OPTIMISARR_WORK_DIR` | `/work` | Temporary transcode scratch folder (keep inside `/data` for atomic moves). |
+| `OPTIMISARR_TRASH_DIR` | `/trash` | Quarantine folder for rollback originals (keep inside `/data` for atomic moves). |
+| `OPTIMISARR_LOG_LEVEL` | `Normal` | Job and server log detail: `Normal` or `Verbose`. Locks the web setting when set. |
+| `OPTIMISARR_LOG_DIR` | `<config>/logs` | Folder for `jobs/` and `server/` log files. Cannot overlap a library, work, or quarantine folder. Locks the web setting when set. |
+| `OPTIMISARR_LOG_KEEP_DAYS` | `90` | Days to retain finished job logs (`1` to `3650`, or `0` to keep until the job is deleted). Locks the web setting when set. |
+| `OPTIMISARR_LOG_MAX_MB` | `500` | Maximum total disk budget for job logs in megabytes (`50` to `102400`, i.e. 50 MB to 100 GB). Locks the web setting when set. |
+| `OPTIMISARR_ADMIN_TOKEN` | unset | Optional bearer token protecting the admin UI and `/api` routes. |
+| `OPTIMISARR_EXPERIMENTAL_REMOTE_WORKERS` | `true` | Set `false` to disable remote workers for this deployment (locks the web switch). |
+| `OPTIMISARR_FFMPEG` | bundled | Override the production FFmpeg executable path. |
+| `OPTIMISARR_FFPROBE` | paired | Override the ffprobe executable path. |
+| `OPTIMISARR_FFMPEG_VMAF` | bundled | Override the FFmpeg executable used for `libvmaf`, loudness, image SSIM, and still-image encoding. |
+| `OPTIMISARR_FFPROBE_VMAF` | bundled | Override the ffprobe executable paired with `OPTIMISARR_FFMPEG_VMAF` for HEIF Tile Grid orientation probing. |
+| `OPTIMISARR_FFMPEG_VMAF_CUDA` | unset | Optional CUDA-capable VMAF FFmpeg path. |
+| `OPTIMISARR_EXIFTOOL` | `exiftool` | Override the ExifTool executable path for image metadata checks. |
+| `OPTIMISARR_AUDIO_QUALITY` | bundled | Override the native audio perceptual metric executable path. |
+| `OPTIMISARR_IMAGE_QUALITY` | bundled | Override the native image perceptual metric executable path. |
+| `OPTIMISARR_VMAF_SHADOW_SERVER` | unset | Set `1` to enable bounded paired v0/v1 VMAF shadow comparisons on the server. |
+| `ASPNETCORE_URLS` | `http://0.0.0.0:8787` | Listen address and port inside the container. |
+| `PUID`, `PGID`, `UMASK`, `TZ` | `1000`, `1000`, `002`, `UTC` | Container process ownership, file mode mask, and timezone. |
+
+Settings backups include the log level and both retention settings, but not the log folder, which
+belongs to one machine. See [Troubleshooting](../troubleshooting/diagnostics.md#job-logs-and-server-logs)
+for details on log viewing, hiding file names, retention, and worker log delivery.
 
 ## Remote workers
 
@@ -851,14 +932,19 @@ and never selects a substitute metric. Existing SSIM floors are preserved withou
 
 ![Image report with the measured score, selected minimum, dimensions and alpha difference](../images/optimisarr-image-quality-report-dark.png)
 
-This first experimental slice supports same-size, straight-alpha, 8-bit SDR sRGB still PNG,
-JPEG and WebP images. Each file must be at most 128 MiB. PNG profile/text/EXIF metadata
-shares a combined 4 MiB budget, including container bytes and expanded payloads; JPEG/WebP
-profiles are limited to 4 MiB each. Dimensions must be at least 8 by 8 and at
-most 16 megapixels. Animation, resizing, non-identity EXIF orientation, other colour profiles,
-HDR, higher bit depths and malformed or ambiguous metadata are unavailable. An untagged RGB
-image uses the decoder's sRGB interpretation. A declared profile must be recognised as sRGB;
-it cannot silently fall back after a parse failure. Image metadata preservation remains a
+This experimental slice supports same-size, straight-alpha, 8-bit SDR RGB still
+PNG, JPEG, WebP, and HEIC/HEIF images (including tiled HEIC grids). Each file
+must be at most 128 MiB. PNG profile/text/EXIF metadata shares a combined 4 MiB
+budget, including container bytes and expanded payloads; JPEG/WebP profiles are
+limited to 4 MiB each. Dimensions must be at least 8 by 8 and at most 26
+megapixels (covering modern 24 MP smartphone photos). Valid EXIF orientations 1
+through 8 are normalised upright before comparison, and sRGB as well as valid SDR
+RGB ICC profiles such as Apple Display P3 are qualified via lcms2. HEIC/HEIF
+originals are decoded to temporary lossless 8-bit PNGs with their ICC profile
+preserved and EXIF stripped for scoring. Animation, resizing, HDR (PQ/HLG),
+CMYK, higher bit depths, and malformed or ambiguous metadata remain unavailable.
+An untagged RGB image uses sRGB; a declared profile must parse cleanly and never
+falls back silently after a parse failure. Image metadata preservation remains a
 separate check.
 
 Compatible protocol-11-or-newer workers can run still-image quality-first jobs and measurements with
@@ -1042,9 +1128,11 @@ and keep a separate backup before enabling this option. Switching it off and sav
 leaves verified jobs ready for manual replacement; a replacement already moving files
 finishes safely.
 
-**Save optimised files in another folder** keeps the original's sub-folders under the
-folder you choose. Plex, Jellyfin, Emby, Sonarr and Radarr are not told about the
-copies. The folder must exist, be writable, and be outside every library, the working
+**Save optimised files in another folder** leaves the original untouched in its
+library, sends nothing to Quarantine, and keeps the original's sub-folders under
+the folder you choose. Completed jobs whose saved output still exists in that
+target folder show a side-by-side **Compare files** panel on **Job details**.
+Plex, Jellyfin, Emby, Sonarr and Radarr are not told about the copies. The folder must exist, be writable, and be outside every library, the working
 space and Quarantine: a folder inside a library would be scanned and its files
 optimised again, and the other two are cleaned up automatically. The editor says why a
 folder is refused before you save. The same rule is checked again before a job

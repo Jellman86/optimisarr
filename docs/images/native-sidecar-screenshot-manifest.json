@@ -1,202 +1,215 @@
 {
- "capturedOn": "2026-11-02",
+ "capturedOn": "2026-12-20",
  "fabricated": true,
  "platforms": {
   "macos": {
-   "applicationVersion": "0.2.24",
-   "uiRevision": "eec61badf1688dc425d7d97849bccde642e45f67",
+   "applicationVersion": "0.2.30",
+   "uiRevision": "0f1ca0cc846c36d21ad1cdfddb3c4709e32ae6d5",
    "source": "sidecars/macos/Sources/OptimisarrSidecar",
-   "renderer": "Release build of dev eec61bad, rendered offscreen with the fabricated native fixture renderer on the Mac worker host",
-   "spectrum": "Measured three-second generated chirp",
+   "renderer": "Release build rendered offscreen with --render-menu on macOS",
+   "spectrum": "Measured three-second generated chirp from web/scripts/fixtures/sidecar-spectrum.jpg",
    "images": [
     {
      "file": "optimisarr-sidecar-macos-encoding.png",
      "rendererFile": "encoding.png",
-     "sha256": "5bf8c07245b28c7180b4199eec3c45d7aba9e2951c630ebfff0bba5dc1a56d77"
+     "sha256": "2c1ba26e9cdc5b91a39772bedd6f8cdea97cd4d71f0fb8b41e9788d80c7da79b"
     },
     {
      "file": "optimisarr-sidecar-macos-light-encoding.png",
      "rendererFile": "light-encoding.png",
-     "sha256": "06c546f3c988ef8d73727cadf8869a3044eb0ebc99b6cd10380fac00d32e18ae"
+     "sha256": "d11890a2810282775a0d8eb791895e70a02c1f30338feae36278dd45562ea5dd"
     },
     {
      "file": "optimisarr-sidecar-macos-details.png",
      "rendererFile": "details.png",
-     "sha256": "8b6885d5336394aebe964617245d6f5df0b54783ade9c00a2371d74cc180fd0c"
+     "sha256": "4433eb85ecec9f7aad352252fcef22f151f5d62b866690ae227c016f620489c5"
     },
     {
      "file": "optimisarr-sidecar-macos-light-details.png",
      "rendererFile": "light-details.png",
-     "sha256": "d23e0045ae9140b2c902dadba72470930f559b1d160191d5146502945d38c034"
+     "sha256": "a5cec028b03968a3879866d8011cd6659d45ef56fe85a544bdbd752d75ac0f46"
     },
     {
      "file": "optimisarr-sidecar-macos-preferences.png",
      "rendererFile": "preferences.png",
-     "sha256": "683d6a14aa4cf6d3ec4133a77c8f660ebcae1aa73208d8e7c66aee998f099d55"
+     "sha256": "fe6558ba4c71509ba223045d75d9de87877e16565cac20c07bd1e1761017c920"
     },
     {
      "file": "optimisarr-sidecar-macos-light-preferences.png",
      "rendererFile": "light-preferences.png",
-     "sha256": "cec601e5f684718362bf0c04d30de93ee61972cce3cdf81c67a2740f00f39b4e"
+     "sha256": "2700176125a0386702ddecd182d75870efd59c28b9059feffbaa3b3f15744bcf"
     },
     {
      "file": "optimisarr-sidecar-macos-shutdown.png",
      "rendererFile": "shutdown-countdown.png",
-     "sha256": "05385d965e999b34a8d326a7ff783f48771911392055269336c64ae03fdfeff4"
+     "sha256": "d3d9cfcc6f48a6e4dda8ea62597e58ac0397675a2b25533515c41fe8a3696e40"
     },
     {
      "file": "optimisarr-sidecar-macos-light-shutdown.png",
      "rendererFile": "light-shutdown-countdown.png",
-     "sha256": "107d9855fb46c22391b2bce3fe428c8d49c87653dfbbb0bbd1aae0d33c42abe6"
+     "sha256": "d9d2d8a6611196e048fd945d2e32377a37b9d80526e1502d41e4acad10167826"
     },
     {
      "file": "optimisarr-sidecar-macos-audio.png",
      "rendererFile": "audio.png",
-     "sha256": "c2dbf0cf163eb20d98142d95b3c8c6025cb6f62f28e044e3e1b41bf64a581fb4"
+     "sha256": "375aecfcdd2b99a848b5df7be5fa161c5dff8d69c811236659355752468098db"
     },
     {
      "file": "optimisarr-sidecar-macos-audio-light.png",
      "rendererFile": "light-audio.png",
-     "sha256": "d7e2901855534aeb84df824032264cf8bd3a3f8f90f9e0d0bf6f69b9f336877b"
+     "sha256": "151720ad8febf1fe9e0455e2a4f6a34805716c5cfa90703e3744ed41d21cd0a0"
     },
     {
      "file": "optimisarr-sidecar-macos-idle.png",
      "rendererFile": "connected-idle.png",
-     "sha256": "602315fda5dbc067f9b7ec1b0e8ca91db42b4012e9ccb621b43839097db47100"
+     "sha256": "69f1de3ce542660649b7c856d33f93ac9021c7d21645ac8de9be8530193cec98"
     },
     {
      "file": "optimisarr-sidecar-macos-light-idle.png",
      "rendererFile": "light-connected-idle.png",
-     "sha256": "d4c802d7d86efb2e18daec8a8883347df2a2642599379917fa238c569a497ffe"
+     "sha256": "400cff78353784f32c1a0819c8ae0d201903039786dc1311705bac8c780cb395"
     },
     {
      "file": "optimisarr-sidecar-macos-pairing.png",
      "rendererFile": "unpaired.png",
-     "sha256": "4f17e61d743e6b2fb19193da133c3efe6ae86f6844876cd5f4ade11865a8cb75"
+     "sha256": "35219c39fdc1dbb54ff912b2a409b96e12836a24e82dd7c401b679deaae2c067"
     },
     {
      "file": "optimisarr-sidecar-macos-light-pairing.png",
      "rendererFile": "light-unpaired.png",
-     "sha256": "b4ec4e624ecad823205c2fbf1ed33ff15d87c7ae4a9d798105c6a1b613a1a141"
+     "sha256": "d9e4c504e643a135dfc35a9ee23d07a177ad7c786fb10d9e45f462d1bd11bdc0"
     },
     {
      "file": "optimisarr-sidecar-macos-two-jobs.png",
      "rendererFile": "two-jobs.png",
-     "sha256": "8a652de4920c209f996397bc294e51506a82df9898ec14a6a166b20c2f939a43"
+     "sha256": "57e1bd01d97b7866221009476b8f0033d41e58a04ed7068d42fb0f3286b1f4a0"
     },
     {
      "file": "optimisarr-sidecar-macos-light-two-jobs.png",
      "rendererFile": "light-two-jobs.png",
-     "sha256": "9d46d2eca17f255bef3f00157289ef98576d7562c59abbc9d39a73173814f8dd"
+     "sha256": "eb8d1d87383f726878c1ceb4070eb82d4a44d4c8aade865210317d93dce61e73"
     }
    ],
-   "rendererRevision": "eec61badf1688dc425d7d97849bccde642e45f67",
+   "rendererRevision": "0f1ca0cc846c36d21ad1cdfddb3c4709e32ae6d5",
    "rendererFiles": {
-    "Directory.Build.props": "22aa578c220f594bdde6ab393a3e5b54938b6def5de3d647414ff1228a31a51c",
+    "Directory.Build.props": "2489b7c630c0e53f2f496d80c22418a39b4a107929a8b7ee3241e7f8a8a98286",
+    "sidecars/macos/Sources/OptimisarrSidecar/Instrument.swift": "f938caf21095d22e49a950901673f677f03a9aca747a6c52df1aa760f76b1f65",
+    "sidecars/macos/Sources/OptimisarrSidecar/MenuBarIcon.swift": "f42d732e8bcc3b773cedfb004161e9bd641d7bb5d53fc070f07470523d9ff566",
     "sidecars/macos/Sources/OptimisarrSidecar/MenuRenderer.swift": "2444c001383deef83bbe143181d511c6ea8f28a586a9a725a8c9a84f8683934f",
-    "sidecars/macos/Sources/SidecarCore/SidecarSession.swift": "a47cf95d9e71ff03769cb64a7fba40bf0fcd1d947a572d0cbc9e0a60c643c8df"
+    "sidecars/macos/Sources/OptimisarrSidecar/PulseMeters.swift": "a049eaa99e827f12f435d939082043d892f7c7bad18212b8979b89aad9ff0881",
+    "sidecars/macos/Sources/OptimisarrSidecar/Resources/BrandMark.png": "aed9648e2474f96fd9861819d14cf7c2a72fb80024b5563bf4b4bc88c929da66",
+    "sidecars/macos/Sources/OptimisarrSidecar/Resources/BrandMarkLight.png": "47125bca13e97cf3f9295751da83cd8f24e5563b24b7919a374261fa9034e75b",
+    "sidecars/macos/Sources/OptimisarrSidecar/Resources/BrandMotion.png": "cae25242f476fcb634f1637c233173339d399fb4fe06b62c711c09f5845452ed",
+    "sidecars/macos/Sources/OptimisarrSidecar/Resources/BrandMotionLight.png": "771e4ecefb0fa69f6d613423c0749b42c5954966a405d070a001731f576ff812",
+    "sidecars/macos/Sources/SidecarCore/SidecarSession.swift": "794f391f0e1e16f04dc8912eb599847a18fc8e69a1af74a8af7fc743e0bc1ed5"
    },
-   "uiWorkingTreeModified": false
+   "uiWorkingTreeModified": false,
+   "capturedOn": "2026-12-20"
   },
   "windows": {
-   "applicationVersion": "0.2.24",
-   "uiRevision": "eec61badf1688dc425d7d97849bccde642e45f67",
+   "applicationVersion": "0.2.30",
+   "uiRevision": "0f1ca0cc846c36d21ad1cdfddb3c4709e32ae6d5",
    "source": "sidecars/windows/src/Optimisarr.Sidecar.Tray",
-   "renderer": "Installed dev MSI matching eec61bad (Windows sidecar unchanged since #478 head 4b7b731), rendered with --render-monitor on the Windows worker host",
+   "renderer": "WPF --render-monitor from windows-sidecar-ui, https://github.com/Jellman86/optimisarr/actions/runs/50681063433",
    "spectrum": "Measured three-second generated chirp from web/scripts/fixtures/sidecar-spectrum.jpg",
    "images": [
     {
      "file": "optimisarr-sidecar-windows-encoding.png",
      "rendererFile": "encoding.png",
-     "sha256": "33670a0c3aa7bbb2eeeb237b2e1934dfdba90d3a48fb2b1c4ad448fe5c4ca0b5"
+     "sha256": "a6954744ad21ce9188e11ba9977e2cbeb83c549654f973704f0d04bdc39d5ef7"
     },
     {
      "file": "optimisarr-sidecar-windows-light-encoding.png",
      "rendererFile": "light-encoding.png",
-     "sha256": "83290ea49618ec9e0f4ece72bd399682d626cb9764acf59ba5b9a658460e413a"
+     "sha256": "cad42d1956e41a3ea471742aa05a0708193440d050e9d4121d7939dd1a274a57"
     },
     {
      "file": "optimisarr-sidecar-windows-details.png",
      "rendererFile": "details.png",
-     "sha256": "47e241c41f0236a22908fb25eecebca7b53b1c1cf7afc03087b622886f61eceb"
+     "sha256": "a608332fe40537b26d1f07086cfb8cd60b7800bde867687e8e51d16da7e0a602"
     },
     {
      "file": "optimisarr-sidecar-windows-light-details.png",
      "rendererFile": "light-details.png",
-     "sha256": "13cfe9832e19c4e41a766e1f568cbb9aca9ba6b53b75b08cb345692a9f9354db"
+     "sha256": "90461fffc7b7e530ccbda8a44e2516f35df28ac9e6abf4b67c1d6abd963c473b"
     },
     {
      "file": "optimisarr-sidecar-windows-preferences.png",
      "rendererFile": "preferences.png",
-     "sha256": "fc1a2a340384627bca4994c19a1105c570a1412acf805528ea3b24d917d736c0"
+     "sha256": "8d67fa61a07809d44c8a8b79e41ea6c65701aecb86f0639fda08f6c9d27eb919"
     },
     {
      "file": "optimisarr-sidecar-windows-light-preferences.png",
      "rendererFile": "light-preferences.png",
-     "sha256": "c9848e0dd25ba6b92ea766394fb2613fee9d41cafe11156052f2b822422d238d"
+     "sha256": "11d3ed7e3994633434c1eb449a70852df9def00c373099520a94e532a4577328"
     },
     {
      "file": "optimisarr-sidecar-windows-shutdown.png",
      "rendererFile": "shutdown-countdown.png",
-     "sha256": "8fadd687261fd6bb6fd13a42fa3cefdcd01ded1bc1101b9055fdfdb32e0ee13f"
+     "sha256": "3251867835f154db6939c643c9bf8845dedae2d33adcf82b877e3c16a03c6a59"
     },
     {
      "file": "optimisarr-sidecar-windows-light-shutdown.png",
      "rendererFile": "light-shutdown-countdown.png",
-     "sha256": "57a96bb0b8cdf2210df2459b0c0f49e1ff11aaee0801916edacd2d66822dd74d"
+     "sha256": "1a0e1a561fe87da17e8150d6db325f81d97ed5811e033fd70d7d229ed0af8a2c"
     },
     {
      "file": "optimisarr-sidecar-windows-audio.png",
      "rendererFile": "audio.png",
-     "sha256": "89e702687d3b11eb6533f39976a47a8c80d82a8b12c71f24914d81a38e2572c2"
+     "sha256": "15381524c296201d4e68453c0c345870de19cf429a16fb0ac4990780a07fd6eb"
     },
     {
      "file": "optimisarr-sidecar-windows-audio-light.png",
      "rendererFile": "light-audio.png",
-     "sha256": "95822c16c8b643ca0c12b17c7eb3fabd06187288bbe5992554cade06d9d3f801"
+     "sha256": "90e9cf2ee39b9e531fb26844cdafcc3f25b8e53519fdabfd054a23c7c73db547"
     },
     {
      "file": "optimisarr-sidecar-windows-idle.png",
      "rendererFile": "idle.png",
-     "sha256": "c14a4e5e43649897d2c30b6ab3df29ffa79b9b4e24dfc04f8185cfb156583c11"
+     "sha256": "8eb3389a75127d2cb1e49240c30274aee4dd3760c401cb1a8524168c7d6afd3e"
     },
     {
      "file": "optimisarr-sidecar-windows-two-jobs.png",
      "rendererFile": "two-jobs.png",
-     "sha256": "3660f9da7855cb26a86376ade6848a8119b97acf7a70a0b5eeab52c5dacf7896"
+     "sha256": "53b0e136398753852ada96bb737bcd403e8a284516b7b437e2ff0961e694f292"
     },
     {
      "file": "optimisarr-sidecar-windows-light-two-jobs.png",
      "rendererFile": "light-two-jobs.png",
-     "sha256": "2db2c12264f627e4bfe57d22f47a16cf270bb8626f34607b3e3bbb3781866367"
+     "sha256": "d18c1a164f9cdb5c37fca11efb87debe223dc88c1389e9f82bcdd0e124182725"
     },
     {
      "file": "optimisarr-sidecar-windows-preview-fallback.png",
      "rendererFile": "preview-fallback.png",
-     "sha256": "cc4c4d912b7499159fa979ef384e733cffe8e2e032996230e32ea178b86939d3"
+     "sha256": "e8023b544e57d5f2f0c07de9c5d44297be8ebf1bdcf25063013f856346295433"
     },
     {
      "file": "optimisarr-sidecar-windows-light-preview-fallback.png",
      "rendererFile": "light-preview-fallback.png",
-     "sha256": "1f943c3d01cba63ff190de703a86cd928374ee51df95ec03ab2a61190d34f38d"
+     "sha256": "700e55540f63353e6ef2d4c73e0b7512098a33dbac8c432910fc2837ec11a794"
     }
    ],
    "uiWorkingTreeModified": false,
-   "rendererRevision": "eec61badf1688dc425d7d97849bccde642e45f67",
+   "rendererRevision": "0f1ca0cc846c36d21ad1cdfddb3c4709e32ae6d5",
    "rendererFiles": {
-    "Directory.Build.props": "22aa578c220f594bdde6ab393a3e5b54938b6def5de3d647414ff1228a31a51c",
+    "Directory.Build.props": "2489b7c630c0e53f2f496d80c22418a39b4a107929a8b7ee3241e7f8a8a98286",
     "sidecars/windows/src/Optimisarr.Sidecar.Tray/ActivityIconFrame.cs": "a320c4d5612cf53a34bfcdcf3007e954612f5452d46b2f5352a3665e18f23441",
     "sidecars/windows/src/Optimisarr.Sidecar.Tray/MonitorClient.cs": "66215096e72747eae5c3dafb07584cebe1444943f03afacb7ba3c9aaada31fbc",
     "sidecars/windows/src/Optimisarr.Sidecar.Tray/MonitorRenderer.cs": "296547ff1e5f2a8964f9cf3574707a077a84fcd7c90c69abb80a202703d00bfb",
-    "sidecars/windows/src/Optimisarr.Sidecar.Tray/MonitorViewModel.cs": "f4730c87a1ae589a30ae35cd736152a8235b95fabd5e0e85a401c80e70f8950c",
-    "sidecars/windows/src/Optimisarr.Sidecar.Tray/MonitorWindow.xaml": "136fdab53f1ef4e810bc1dd0680e742e65513e12a0ff54398d27d35ff0b0fac5",
-    "sidecars/windows/src/Optimisarr.Sidecar.Tray/MonitorWindow.xaml.cs": "006e886b3e5f151ef235ed727a767e14fc3190ca276357ab3cf884481cb7d114",
-    "sidecars/windows/src/Optimisarr.Sidecar.Tray/PreviewImageConverter.cs": "f4d389b02585b470f25c0957c52c67660731bb31d978eb1b04b282ac5045414a",
-    "sidecars/windows/src/Optimisarr.Sidecar.Tray/SidecarTheme.cs": "c985094b1310a35c0e57c3ffaffdc42b7a4601089cb6a53ff03019d3501e6246",
-    "sidecars/windows/src/Optimisarr.Sidecar.Tray/TrayApp.cs": "7fcf11b7349efc78cd6971dc162065b54f83323b9c3e51964cd852a0820771f9",
-    "sidecars/windows/src/Optimisarr.Sidecar.Tray/TrayIconAnimator.cs": "70d171c2bf672603ae2f8ca46fddedabd6053f1bc454ce750857707efb2cc08d",
+    "sidecars/windows/src/Optimisarr.Sidecar.Tray/MonitorViewModel.cs": "75c5ef18ce5aacbb549fb7a2c05180649fbf37013abe96218c1b07ad41b19198",
+    "sidecars/windows/src/Optimisarr.Sidecar.Tray/MonitorWindow.xaml": "0841fbc44ca574506fc5de47b71856c3a9d685295d4eb0dcead04fdbbf669034",
+    "sidecars/windows/src/Optimisarr.Sidecar.Tray/MonitorWindow.xaml.cs": "488794942abfd64b879c3ef5197cee19b169c1c1b087945436456706c19c904a",
+    "sidecars/windows/src/Optimisarr.Sidecar.Tray/PreviewImageConverter.cs": "d617427f0812092039e04c408bc0452a8cfb1c57c08558e6a099ef976d1181bd",
+    "sidecars/windows/src/Optimisarr.Sidecar.Tray/Resources/BrandMark.png": "aed9648e2474f96fd9861819d14cf7c2a72fb80024b5563bf4b4bc88c929da66",
+    "sidecars/windows/src/Optimisarr.Sidecar.Tray/Resources/BrandMarkLight.png": "47125bca13e97cf3f9295751da83cd8f24e5563b24b7919a374261fa9034e75b",
+    "sidecars/windows/src/Optimisarr.Sidecar.Tray/Resources/BrandMotion.png": "cae25242f476fcb634f1637c233173339d399fb4fe06b62c711c09f5845452ed",
+    "sidecars/windows/src/Optimisarr.Sidecar.Tray/Resources/BrandMotionLight.png": "771e4ecefb0fa69f6d613423c0749b42c5954966a405d070a001731f576ff812",
+    "sidecars/windows/src/Optimisarr.Sidecar.Tray/SidecarTheme.cs": "38395b4bc315596393a1456284126db43c95d0848cbe702a201aa88afb73c638",
+    "sidecars/windows/src/Optimisarr.Sidecar.Tray/TrayApp.cs": "b49f458cf2e3b1e8f278c4ed03e79162755e48aec56b8d73a84df9abde61c11b",
+    "sidecars/windows/src/Optimisarr.Sidecar.Tray/TrayIconAnimator.cs": "05d3ede89d2fca9bbe63b6fc477ce7254014fc1072c338e951edc7e526c967bf",
     "sidecars/windows/src/Optimisarr.Sidecar.Tray/TrayPlacement.cs": "7720e76f8c53625075d1ff9e4c17340a7ea9d1286b78c4b2785ec384f226b54b"
-   }
+   },
+   "capturedOn": "2026-12-20"
   }
  },
  "fixtures": {

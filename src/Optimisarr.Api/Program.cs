@@ -22,6 +22,8 @@ using Optimisarr.Core.Queue;
 using Optimisarr.Core.Rules;
 using Optimisarr.Core.Settings;
 using Optimisarr.Core.SuperResolution;
+using Optimisarr.Api.Logging;
+using Optimisarr.Core.Logging;
 using Optimisarr.Core.Tools;
 using Optimisarr.Core.Verification;
 using Optimisarr.Core.Workers;
@@ -44,11 +46,20 @@ var transcodeFfmpeg = MediaToolCommands.ResolveFfmpeg(
     Environment.GetEnvironmentVariable("OPTIMISARR_FFMPEG"));
 var ffprobe = MediaToolCommands.ResolveFfprobe(
     Environment.GetEnvironmentVariable("OPTIMISARR_FFPROBE"), transcodeFfmpeg);
-builder.Services.AddSingleton(new TranscodeOptions(transcodeFfmpeg));
+// VMAF/loudness/image-SSIM measurement needs an ffmpeg built with libvmaf, which may be a
+// different binary from the transcoding ffmpeg (e.g. jellyfin-ffmpeg). Point it via
+// OPTIMISARR_FFMPEG_VMAF; falls back to "ffmpeg" on PATH. Still-image encoding also prefers it
+// when configured because newer static builds decode HEIF Tile Grids natively without relying on
+// hardware encoders.
+var vmafFfmpeg = Environment.GetEnvironmentVariable("OPTIMISARR_FFMPEG_VMAF");
+var vmafFfprobe = Environment.GetEnvironmentVariable("OPTIMISARR_FFPROBE_VMAF");
+var cudaVmafFfmpeg = Environment.GetEnvironmentVariable("OPTIMISARR_FFMPEG_VMAF_CUDA");
+var imageFfmpeg = string.IsNullOrWhiteSpace(vmafFfmpeg) ? transcodeFfmpeg : vmafFfmpeg;
+builder.Services.AddSingleton(new TranscodeOptions(transcodeFfmpeg, imageFfmpeg));
 builder.Services.AddSingleton(new HardwareCapabilityService(transcodeFfmpeg));
 builder.Services.AddSingleton<LibraryScanner>();
 builder.Services.AddSingleton<Optimisarr.Api.Workers.WorkerPairingService>();
-var mediaProbe = new MediaProbeService(ffprobe);
+var mediaProbe = new MediaProbeService(ffprobe, vmafFfprobe);
 builder.Services.AddSingleton(mediaProbe);
 builder.Services.AddSingleton<IMediaProbeService>(mediaProbe);
 builder.Services.AddSingleton(new SubtitleTimelineProbe(ffprobe));
@@ -61,18 +72,12 @@ builder.Services.AddSingleton(new CropDetectService(transcodeFfmpeg));
 builder.Services.AddSingleton(new SilenceDetectService(transcodeFfmpeg));
 builder.Services.AddSingleton(new KeptAudioComparisonService(transcodeFfmpeg));
 builder.Services.AddSingleton<MusicTagService>();
-var timestampIntegrity = new TimestampIntegrityCheck(ffprobe);
+var timestampIntegrity = new TimestampIntegrityCheck(ffprobe, transcodeFfmpeg);
 builder.Services.AddSingleton(timestampIntegrity);
 builder.Services.AddSingleton<ISourceTimelinePreflight>(
     new SourceTimelinePreflight(mediaProbe, timestampIntegrity, ffprobe));
 builder.Services.AddSingleton(new ReferenceFrameAlignmentProbe(ffprobe));
 builder.Services.AddSingleton<ISourceWindowBytesProbe>(new SourceWindowBytesProbe(ffprobe));
-// VMAF/loudness measurement needs an ffmpeg built with libvmaf, which may be a
-// different binary from the transcoding ffmpeg (e.g. jellyfin-ffmpeg). Point it via
-// OPTIMISARR_FFMPEG_VMAF; falls back to "ffmpeg" on PATH. A purpose-built CUDA variant may be
-// supplied separately; QualityScoreService checks its filter and falls back to this CPU binary.
-var vmafFfmpeg = Environment.GetEnvironmentVariable("OPTIMISARR_FFMPEG_VMAF");
-var cudaVmafFfmpeg = Environment.GetEnvironmentVariable("OPTIMISARR_FFMPEG_VMAF_CUDA");
 builder.Services.AddSingleton(new ToolDetectionService(transcodeFfmpeg, vmafFfmpeg, ffprobe, cudaVmafFfmpeg));
 builder.Services.AddSingleton<IRequiredToolsGate, RequiredToolsGate>();
 builder.Services.AddSingleton(new QualityScoreService(vmafFfmpeg, cudaVmafFfmpeg));
@@ -84,15 +89,18 @@ builder.Services.AddSingleton(services => new VmafShadowService(
         .MeasureAsync(source, candidate, context, token)));
 builder.Services.AddSingleton(new LoudnessService(vmafFfmpeg));
 builder.Services.AddSingleton(new ImageQualityService(vmafFfmpeg));
+var imageExiftool = Environment.GetEnvironmentVariable("OPTIMISARR_EXIFTOOL") ?? "exiftool";
 builder.Services.AddSingleton(_ =>
 {
     var metric = Environment.GetEnvironmentVariable("OPTIMISARR_IMAGE_QUALITY")
         ?? Path.Combine(AppContext.BaseDirectory, OperatingSystem.IsWindows()
             ? "optimisarr-image-quality.exe" : "optimisarr-image-quality");
-    var service = File.Exists(metric) ? new ImagePerceptualQualityService(metric) : null;
+    var service = File.Exists(metric)
+        ? new ImagePerceptualQualityService(metric, imageFfmpeg, mediaProbe, imageExiftool)
+        : null;
     return new ImagePerceptualObservationService(service is null ? null : service.MeasureAsync);
 });
-builder.Services.AddSingleton(new ImageComparisonReferenceService(transcodeFfmpeg));
+builder.Services.AddSingleton(new ImageComparisonReferenceService(imageFfmpeg));
 // The portable image marker is written/read with exiftool (ffmpeg's still encoders drop
 // -metadata). Point at a specific binary via OPTIMISARR_EXIFTOOL; falls back to "exiftool" on PATH.
 builder.Services.AddSingleton(new ImageMarkerService(Environment.GetEnvironmentVariable("OPTIMISARR_EXIFTOOL")));
@@ -114,10 +122,19 @@ builder.Services.AddSingleton(_ =>
         Path.Combine(Path.GetTempPath(), "optimisarr-soundtrack-quality"));
     return new SoundtrackQualityObservationService(null, service is null ? null : service.MeasureTracksAsync);
 });
+builder.Services.AddSingleton(LoggingEnvironment.Read(Environment.GetEnvironmentVariable));
+builder.Services.AddSingleton<LoggingSettings>();
+builder.Services.AddSingleton(services => new LogSecrets(services.GetRequiredService<IServiceScopeFactory>(), adminToken));
+builder.Services.AddSingleton<JobLogStore>();
+builder.Services.AddSingleton<LogHousekeeping>();
+builder.Services.AddSingleton<IJobActivitySink, JobLogFeed>();
+builder.Services.AddSingleton<LogFileLoggerProvider>();
+builder.Services.AddSingleton<ILoggerProvider>(services => services.GetRequiredService<LogFileLoggerProvider>());
+// The provider decides for itself whether the level is Verbose; the container log keeps its own filter.
+builder.Logging.AddFilter<LogFileLoggerProvider>("Optimisarr", LogLevel.Debug);
+builder.Services.AddHostedService<LogHousekeepingWorker>();
 builder.Services.AddSingleton(RemoteWorkersFeature.FromEnvironment());
 builder.Services.AddScoped<SettingsStore>();
-builder.Services.AddScoped<DiagnosticCaptureStore>();
-builder.Services.AddScoped<SidecarDiagnosticStore>();
 builder.Services.AddScoped<ConfigPortabilityService>();
 builder.Services.AddSingleton<LibraryInventoryLocks>();
 builder.Services.AddScoped<LibraryInventoryService>();
@@ -159,6 +176,7 @@ builder.Services.AddSingleton<ArrWebhookGate>();
 builder.Services.AddSingleton<ArrWebhookIntakeOptions>();
 builder.Services.AddScoped<ArrWebhookService>();
 builder.Services.AddScoped<PreviewService>();
+builder.Services.AddScoped<LibraryRemovalService>();
 builder.Services.AddSingleton<ICalibrationRandomizer, CryptographicCalibrationRandomizer>();
 builder.Services.AddSingleton<BlindCalibrationService>();
 builder.Services.AddScoped<ArrRescanService>();
@@ -208,6 +226,7 @@ builder.Services.AddHostedService<MediaProbeBatchWorker>();
 
 var configDirectory = ResolveConfigDirectory(builder.Environment);
 Directory.CreateDirectory(configDirectory);
+builder.Services.AddSingleton(LogPaths.Resolve(configDirectory, builder.Environment));
 
 var databasePath = Path.Combine(configDirectory, "optimisarr.db");
 var databaseExistedBeforeStartup = File.Exists(databasePath);
@@ -230,6 +249,7 @@ builder.Services.Configure<Microsoft.AspNetCore.ResponseCompression.GzipCompress
     options => options.Level = System.IO.Compression.CompressionLevel.Fastest);
 
 var app = builder.Build();
+app.Services.GetRequiredService<LogFileLoggerProvider>().WriteTo(app.Services.GetRequiredService<JobLogStore>());
 
 if (!AdminTokenAuth.Required(adminToken))
 {
@@ -244,7 +264,6 @@ using (var scope = app.Services.CreateScope())
     // is a no-op, so this is safe to run on every startup.
     var db = scope.ServiceProvider.GetRequiredService<OptimisarrDbContext>();
     await db.Database.MigrateAsync();
-    await scope.ServiceProvider.GetRequiredService<DiagnosticCaptureStore>().StopOnRestartAsync(DateTimeOffset.UtcNow, CancellationToken.None);
 
     var settings = scope.ServiceProvider.GetRequiredService<SettingsStore>();
     await settings.InitialiseSetupStateAsync(databaseExistedBeforeStartup, CancellationToken.None);
@@ -253,6 +272,8 @@ using (var scope = app.Services.CreateScope())
     // One-time: re-probe files left as Unknown by databases predating media-kind classification.
     await MediaKindBackfill.ResetUnknownProbedFilesAsync(db, CancellationToken.None);
     await JobSourceSizeBackfill.FillFromReportsAsync(db, CancellationToken.None);
+
+    await app.Services.GetRequiredService<LogHousekeeping>().StartAsync(CancellationToken.None);
 
     // Replacement and rollback intent is recorded before the first filesystem move. Reconcile any
     // interrupted operation before queue workers start so no job can race its own recovery.
@@ -322,7 +343,6 @@ app.Use(async (context, next) =>
         context.RequestAborted);
 });
 
-app.UseDiagnosticTransferCapture();
 app.Use(async (context, next) =>
 {
     try { await next(); }
@@ -339,8 +359,6 @@ app.MapHealthEndpoints(adminToken, configDirectory);
 
 app.MapSystemEndpoints();
 
-app.MapDiagnosticCaptureEndpoints();
-
 app.MapLibraryEndpoints();
 
 app.MapArrWebhookEndpoints();
@@ -348,6 +366,7 @@ app.MapArrWebhookEndpoints();
 app.MapCalibrationEndpoints();
 
 app.MapMediaAndQueueEndpoints();
+app.MapLoggingEndpoints();
 app.MapBatchEndpoints();
 app.MapExactDuplicateEndpoints();
 
@@ -358,6 +377,7 @@ app.MapReplacementEndpoints();
 app.MapWorkerEndpoints();
 
 app.MapWorkerLeaseEndpoints();
+app.MapWorkerLogEndpoints();
 
 app.MapWorkerPerceptualSearchEndpoints();
 

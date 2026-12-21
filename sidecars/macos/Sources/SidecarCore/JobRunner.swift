@@ -119,6 +119,12 @@ public struct ProcessTranscodeRunner: TranscodeRunner {
             gate.unlock()
         }
 
+        /// Everything kept, for the job's log.
+        func kept() -> String {
+            gate.lock(); defer { gate.unlock() }
+            return String(decoding: tail, as: UTF8.self)
+        }
+
         func pipeReachedEnd() {
             gate.lock(); openPipes -= 1; gate.unlock()
             answerIfReady()
@@ -185,6 +191,8 @@ public struct ProcessTranscodeRunner: TranscodeRunner {
         running.stdout.sealFromOtherChildren()
         running.stderr.sealFromOtherChildren()
 
+        let record = ToolRunRecord.begin(executable, arguments)
+
         // Read as it arrives rather than to end-of-file, so neither pipe can decide when the job
         // is over.
         running.stdout.fileHandleForReading.readabilityHandler = { handle in
@@ -204,6 +212,7 @@ public struct ProcessTranscodeRunner: TranscodeRunner {
                 return
             }
             running.keep(data)
+            record?.appendOutput(data)
         }
 
         // Set before the process starts: a command that fails immediately can be gone before
@@ -221,6 +230,7 @@ public struct ProcessTranscodeRunner: TranscodeRunner {
             try running.process.run()
         } catch {
             running.abandon()
+            record?.completed(-1, output: error.localizedDescription)
             throw error
         }
 
@@ -246,6 +256,7 @@ public struct ProcessTranscodeRunner: TranscodeRunner {
         } onCancel: {
             running.process.terminate()
         }
+        if Task.isCancelled { record?.stopped() } else { record?.completed(result.exitCode, output: running.kept()) }
         budgetWatch?.cancel()
         if let observed = await budgetWatch?.value, let sizeBudget {
             throw OutputSizeExceeded(observedBytes: observed, maxBytes: sizeBudget.maxBytes)
@@ -256,6 +267,18 @@ public struct ProcessTranscodeRunner: TranscodeRunner {
 
 /// How one assignment ended, in terms the menu can show and a log can keep.
 public enum JobOutcome: Sendable, Equatable {
+    /// What the job's log says about an ending other than a delivery.
+    var logLine: (JobLogLevel, String)? {
+        switch self {
+        case .delivered: return nil
+        case let .capacityBlocked(_, reason): return (.info, "Handed back for lack of room on this Mac: \(reason)")
+        case let .failed(_, reason): return (.error, reason)
+        case let .released(_, reason): return (.warning, "Handed back to the server: \(reason)")
+        case let .unconfirmed(_, reason): return (.warning, "Handing the job back could not be confirmed: \(reason)")
+        case let .leaseLost(_, reason): return (.warning, "This Mac no longer holds the job: \(reason)")
+        }
+    }
+
     /// The candidate reached the server intact. Verification there decides what it is worth.
     case delivered(jobId: Int, bytes: Int64?)
 
@@ -494,7 +517,41 @@ public struct JobRunner: WorkExecutor {
             .compactMap { $0 }.filter { $0 >= 0 }.max()
     }
 
+    /// How often new log lines go to the server, so a job can be followed as it runs.
+    static let logInterval: TimeInterval = 3
+
     public func execute(
+        _ assignment: Assignment,
+        pairing: StoredPairing,
+        progress: @escaping @Sendable (JobProgress) -> Void,
+        preview: @escaping @Sendable (Data) -> Void = { _ in },
+        storage: @escaping @Sendable (WorkStorage) -> Void = { _ in }
+    ) async -> JobOutcome {
+        let log = client.log.open(leaseId: assignment.leaseId, credential: pairing.credential)
+        let client = self.client
+        let sending = Task {
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: UInt64(Self.logInterval * 1_000_000_000))
+                if Task.isCancelled { break }
+                await client.sendLog(serverAddress: pairing.serverAddress, credential: pairing.credential,
+                                     limit: 10, leaseId: assignment.leaseId)
+            }
+        }
+        let outcome = await JobLog.recording(to: log) {
+            let outcome = await executeJob(assignment, pairing: pairing, progress: progress, preview: preview, storage: storage)
+            if let (level, text) = outcome.logLine { JobLog.say("stopped", text, level: level) }
+            return outcome
+        }
+        log.close()
+        sending.cancel()
+        _ = await sending.value
+        // What is left goes now if the server is there, and at a later check-in if it is not.
+        await client.sendLog(serverAddress: pairing.serverAddress, credential: pairing.credential,
+                             limit: Self.logInterval, leaseId: assignment.leaseId)
+        return outcome
+    }
+
+    private func executeJob(
         _ assignment: Assignment,
         pairing: StoredPairing,
         progress: @escaping @Sendable (JobProgress) -> Void,
@@ -524,10 +581,8 @@ public struct JobRunner: WorkExecutor {
         case .applicationSupport: break
         case let .folder(folder): root = folder
         case .memory:
-            if assignment.search != nil {
-                fallback = "The quality search has no scratch-size limit, so this job uses disk."
-            } else if let plan = MemoryWorkPlan.make(sourceBytes: assignment.sourceBytes,
-                                                     maximumCandidateBytes: assignment.maxCandidateBytes) {
+            if let plan = MemoryWorkPlan.make(sourceBytes: assignment.sourceBytes,
+                                              maximumCandidateBytes: assignment.maxCandidateBytes) {
                 if let token = memoryBudget.reserve(nativeBytes: 0, ramBytes: plan.allocatedBytes,
                     ramLimit: snapshot.memoryBudgetBytes, availableMemory: availableMemory()) {
                     reservation = token
@@ -549,6 +604,7 @@ public struct JobRunner: WorkExecutor {
         let location = WorkStorage(inMemory: ramDisk != nil, path: root.path, fallbackReason: fallback)
         storage(location)
         SidecarLog.storage.info("Job \(assignment.jobId): \(location.summary, privacy: .public). \(fallback ?? root.path, privacy: .public)")
+        JobLog.say("start", "Started on this Mac with \(assignment.encoder). \(location.summary)." + (fallback.map { " \($0)" } ?? ""))
         SidecarLog.job.info("""
             Job \(assignment.jobId) starting: encoder \(assignment.encoder, privacy: .public), \
             source \(assignment.sourceBytes) bytes, working in \(root.path, privacy: .public)
@@ -805,6 +861,7 @@ public struct JobRunner: WorkExecutor {
             progress(.measuring)
             SidecarLog.job.info(
                 "Job \(assignment.jobId): measuring quality \(step.quality, privacy: .public)")
+            JobLog.say("search", "Measuring quality \(step.quality)")
 
             // Renewed throughout, like every other stage. It was not, and a search is the longest
             // thing this machine does before it has anything to show: several sample encodes and a
@@ -832,6 +889,7 @@ public struct JobRunner: WorkExecutor {
                 guard case let .failed(reason) = candidate else { return .failed(reason: "unreachable") }
                 SidecarLog.job.error(
                     "Job \(assignment.jobId): \(reason, privacy: .public)")
+                JobLog.say("search", "The quality search stopped: \(reason)", level: .warning)
                 return .failed(reason: "The quality search stopped: \(reason).")
             }
 
@@ -866,6 +924,7 @@ public struct JobRunner: WorkExecutor {
                 Job \(assignment.jobId): search chose quality \
                 \(direction.selectedQuality.map(String.init) ?? "?", privacy: .public)
                 """)
+            JobLog.say("search", "The server chose quality \(direction.selectedQuality.map(String.init) ?? "?")")
             return .settled(rebuilt)
         }
     }
@@ -956,6 +1015,14 @@ public struct JobRunner: WorkExecutor {
             let encoded = scratch
                 .appendingPathComponent("sample-q\(step.quality)-\(index)", isDirectory: false)
                 .appendingPathExtension(assignment.outputExtension)
+            let log = scratch.appendingPathComponent("sample-vmaf-q\(step.quality)-\(index).json", isDirectory: false)
+            // Removed on every exit path: four candidates across three windows is a dozen sample
+            // encodes, and keeping only one sample at a time keeps RAM-disk usage inside the
+            // job's MemoryWorkPlan allocation alongside the source file.
+            defer {
+                try? FileManager.default.removeItem(at: encoded)
+                try? FileManager.default.removeItem(at: log)
+            }
 
             // A picture from each window as it is sampled. The search is now most of what a job
             // spends its time on — four candidates across three windows — and the film strip sat
@@ -964,18 +1031,23 @@ public struct JobRunner: WorkExecutor {
             // seconds cut from the middle of a title, so its own clock says nothing about where in
             // the film it came from.
             let windowStart = step.measurement.sampling
-            guard let run = try? await runner.run(
-                ffmpeg, sample.materialise(input: source, output: encoded),
-                progress: { [previewSampler, wantsPreviews] _ in
-                    guard let previewSampler, wantsPreviews() else { return }
-                    Task {
-                        if let frame = await previewSampler.frame(
-                            from: source, atSeconds: Self.seconds(intoWindow: index, of: windowStart)) {
-                            preview(frame)
-                        }
-                    }
-                })
-            else {
+            let windowPosition = Self.seconds(intoWindow: index, of: windowStart)
+            let previewLoop = startPreviewLoop(
+                source: source,
+                isAudio: assignment.isAudio,
+                baseSeconds: windowPosition,
+                preview: preview)
+            defer { previewLoop?.cancel() }
+
+            let run: (exitCode: Int32, stderr: String)
+            do {
+                run = try await runner.run(
+                    ffmpeg, sample.materialise(input: source, output: encoded),
+                    sizeBudget: assignment.maxCandidateBytes.map { OutputSizeBudget(output: encoded, maxBytes: $0) },
+                    progress: { _ in })
+            } catch let exceeded as OutputSizeExceeded {
+                return .failed("sample \(index + 1) at quality \(step.quality) exceeded the \(exceeded.maxBytes)-byte budget")
+            } catch {
                 return .failed("sample \(index + 1) at quality \(step.quality) could not be started")
             }
 
@@ -996,7 +1068,6 @@ public struct JobRunner: WorkExecutor {
 
             // A sample begins at its own first picture, so there is no lead to remove — unlike a
             // finished candidate, where the window is a slice of a whole file.
-            let log = scratch.appendingPathComponent("sample-vmaf-q\(step.quality)-\(index).json", isDirectory: false)
             guard let prepared = await prepareCandidateFormat(measurements[index].arguments, candidate: encoded),
                   let measurement = try? MeasurementCommand.validate(prepared) else {
                 return .failed("the sample's actual format could not be established for VMAF v1")
@@ -1024,11 +1095,6 @@ public struct JobRunner: WorkExecutor {
             }
 
             logs.append(text)
-
-            // Removed as it goes: four candidates across three windows is a dozen sample encodes,
-            // and keeping them all would need as much scratch again as the job itself.
-            try? FileManager.default.removeItem(at: encoded)
-            try? FileManager.default.removeItem(at: log)
         }
 
         return .measured(windowBytes: windowBytes, logs: logs)
@@ -1132,6 +1198,37 @@ public struct JobRunner: WorkExecutor {
         Double(120 + (index * 600))
     }
 
+    /// Keeps the menu's filmstrip alive during stages whose FFmpeg commands do not emit
+    /// `-progress` lines (libvmaf scoring during quality search and post-encode verification).
+    /// Frames are still only grabbed while the menu is open (`wantsPreviews()`).
+    private func startPreviewLoop(
+        source: URL,
+        isAudio: Bool,
+        baseSeconds: Double,
+        preview: @escaping @Sendable (Data) -> Void
+    ) -> Task<Void, Never>? {
+        guard let previewSampler else { return nil }
+        let wantsPreviews = self.wantsPreviews
+        let sleep = self.sleep
+        return Task {
+            var step = 0
+            while !Task.isCancelled {
+                if wantsPreviews() {
+                    let position = baseSeconds + Double(step * 15)
+                    if let frame = await previewSampler.frame(from: source, atSeconds: position, audio: isAudio) {
+                        preview(frame)
+                        step += 1
+                    }
+                }
+                do {
+                    try await sleep(1.5)
+                } catch {
+                    break
+                }
+            }
+        }
+    }
+
     /// Says once, per reason, why no picture is appearing.
     ///
     /// Previews were entirely silent: the film strip stayed empty and there was no way to tell a
@@ -1187,6 +1284,8 @@ public struct JobRunner: WorkExecutor {
         let latest = LatestProgress(.fetchingSource(received: 0, total: assignment.sourceBytes))
 
         progress(.fetchingSource(received: 0, total: assignment.sourceBytes))
+        JobLog.say("transfer", "Fetching \(assignment.title.isEmpty ? "the original" : assignment.title)")
+        let fetchStarted = Date()
         let declaredSourceHash = try await whileRenewingLease(
             assignment, pairing: pairing, progress: latest.get
         ) {
@@ -1201,6 +1300,7 @@ public struct JobRunner: WorkExecutor {
             return await release(assignment, pairing: pairing,
                 reason: "The source did not arrive intact (hash mismatch), so it was not encoded.")
         }
+        JobLog.say("transfer", "Received the original, \(Self.size(Self.bytes(source))) in \(Self.duration(since: fetchStarted))")
 
         // The per-title quality search, when the server sent one. It runs here, on the encoder that
         // will do the real encode, because a quality proven by measuring one encoder means nothing
@@ -1220,6 +1320,8 @@ public struct JobRunner: WorkExecutor {
         }
 
         let arguments = encodeCommand.materialise(input: source, output: candidate)
+        JobLog.say("encode", "Encoding with \(assignment.encoder)")
+        let encodeStarted = Date()
         latest.set(.encoding(encodedSeconds: 0))
         let encode: (exitCode: Int32, stderr: String)
         do {
@@ -1262,6 +1364,7 @@ public struct JobRunner: WorkExecutor {
                 reason: "ffmpeg exited with code \(encode.0)." + (detail.isEmpty ? "" : " \(detail)"),
                 failure: "FFmpeg exited with code \(encode.0).\n\(detail)")
         }
+        JobLog.say("encode", "Encoded \(Self.size(Self.bytes(candidate))) in \(Self.duration(since: encodeStarted))")
 
         // The final mux can add bytes between the size monitor's last poll and FFmpeg's exit.
         // Report that as the same terminal lease result before hashing or measuring quality.
@@ -1291,8 +1394,12 @@ public struct JobRunner: WorkExecutor {
         // part of verification this machine may contribute, and it is only an offer: if it
         // cannot be made, the candidate is still delivered and the server measures for itself.
         if assignment.quality.measure, !assignment.quality.commands.isEmpty {
+            JobLog.say("measure", "Measuring quality on this Mac")
             progress(.measuring)
             latest.set(.measuring)
+            let previewLoop = startPreviewLoop(
+                source: source, isAudio: assignment.isAudio, baseSeconds: 120, preview: preview)
+            defer { previewLoop?.cancel() }
             let logs = try await whileRenewingLease(
                 assignment, pairing: pairing, progress: latest.get
             ) {
@@ -1307,8 +1414,12 @@ public struct JobRunner: WorkExecutor {
         }
 
         if let verification = assignment.fullVerification {
+            JobLog.say("measure", "Checking the result on this Mac")
             progress(.measuring)
             latest.set(.measuring)
+            let previewLoop = startPreviewLoop(
+                source: source, isAudio: assignment.isAudio, baseSeconds: 120, preview: preview)
+            defer { previewLoop?.cancel() }
             let evidence = try await whileRenewingLease(assignment, pairing: pairing, progress: latest.get) {
                 try await FullVerification(runner: runner).measure(contract: verification, ffmpeg: ffmpeg,
                     ffprobe: ffprobe, source: source, candidate: candidate, scratch: scratch,
@@ -1321,6 +1432,8 @@ public struct JobRunner: WorkExecutor {
         let candidateBytes = (try? FileManager.default
             .attributesOfItem(atPath: candidate.path)[.size] as? NSNumber)?.int64Value ?? 0
         progress(.delivering(sent: 0, total: candidateBytes))
+        JobLog.say("transfer", "Sending the result, \(Self.size(candidateBytes))")
+        let sendStarted = Date()
         latest.set(.delivering(sent: 0, total: candidateBytes))
         let receipt = try await whileRenewingLease(
             assignment, pairing: pairing, progress: latest.get
@@ -1334,7 +1447,21 @@ public struct JobRunner: WorkExecutor {
                 progress(stage)
             }
         }
+        JobLog.say("transfer", "The server has the result, after \(Self.duration(since: sendStarted))")
         return .delivered(jobId: receipt.jobId, bytes: receipt.bytes)
+    }
+
+    static func bytes(_ file: URL) -> Int64 {
+        (try? FileManager.default.attributesOfItem(atPath: file.path)[.size] as? NSNumber)?.int64Value ?? 0
+    }
+
+    static func size(_ bytes: Int64) -> String { ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file) }
+
+    static func duration(since start: Date) -> String {
+        let seconds = Int(Date().timeIntervalSince(start).rounded())
+        if seconds < 60 { return "\(seconds) s" }
+        if seconds < 3600 { return "\(seconds / 60) min \(seconds % 60) s" }
+        return "\(seconds / 3600) h \(seconds % 3600 / 60) min"
     }
 
     /// Hands the job back. Best effort: if the release itself fails the lease lapses on its own

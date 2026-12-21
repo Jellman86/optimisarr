@@ -4,7 +4,8 @@
   // state, it sits behind the content so text is always on the solid surface above it, and a
   // title with no artwork simply leaves the surface plain. It belongs only behind the header of
   // one title's detail view (a job, a quarantine review), where the page is about that title;
-  // in a list, panel or card it would be decoration, and the poster alone identifies the title.
+  // in a list or panel it would be decoration, and the poster alone identifies the title. The card
+  // of a job at work shows the film instead (FilmBackdrop).
   let { mediaFileId }: { mediaFileId: number } = $props()
   let failed = $state(false)
   let loaded = $state(false)

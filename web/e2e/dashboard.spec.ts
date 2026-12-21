@@ -126,13 +126,13 @@ test('the status bar names the state, and the job list says what is being worked
   await expect(page.locator('.status-strip-label')).toHaveText('Encoding')
   await expect(main.getByText('Harborlight S02E07', { exact: true })).toBeVisible()
   await expect(main.getByText('hevc_qsv')).toBeVisible()
-  await expect(main.getByText('68%')).toBeVisible()
+  await expect(main.getByText('68%', { exact: true })).toBeVisible()
   // The enum name is read out in words rather than printed as PascalCase.
   await expect(main.getByText('Adaptive VMAF')).toBeVisible()
 })
 
 test('the sidebar shows what is encoding on pages without a live job list', async ({ page }) => {
-  // The mark already turns while work runs; the card beneath the navigation says what the work
+  // The mark already moves while work runs; the card beneath the navigation says what the work
   // is, so a reader on Settings or Libraries does not have to go to the Queue to find out.
   await mockDashboard(page, { queue: { runningJobs: 1 }, jobs: [liveJob()] })
 
@@ -336,11 +336,12 @@ test('the fleet lists this server alone when remote workers are switched off', a
 
   await page.goto('/#/')
 
-  await expect(page.getByText('This server').first()).toBeVisible()
+  await expect(page.locator('[data-fleet-machine]').getByText('This server', { exact: true })).toBeVisible()
   await expect(page.getByText('No workers paired.')).toBeHidden()
+  await expect(page.getByRole('region', { name: 'Fleet' }).locator('.load-meter')).toHaveCount(0)
 })
 
-test('a paired worker appears beside this server, and its last objection is shown', async ({ page }) => {
+test('a paired worker appears beside this server, with what it is doing, and its last problem behind the Issues button', async ({ page }) => {
   await mockDashboard(page, {
     workersAvailable: true,
     workers: [
@@ -366,7 +367,7 @@ test('a paired worker appears beside this server, and its last objection is show
         online: true,
         drainRequestedAt: null,
         heldLeases: 1,
-        activeJobs: [],
+        activeJobs: [{ jobId: 4, relativePath: 'Film (2009)/Film (2009).mkv', stage: 'Encoding', progress: 0.424 }],
         lastProblem: 'worker does not advertise libopus',
         lastProblemAt: '2026-09-15T10:00:00Z',
       },
@@ -376,13 +377,27 @@ test('a paired worker appears beside this server, and its last objection is show
   await page.goto('/#/')
 
   await expect(page.getByText("Scott's MacBook Air")).toBeVisible()
-  await expect(page.getByText('worker does not advertise libopus')).toBeVisible()
-  // One held lease is "1 job", not "1 jobs".
-  await expect(page.getByText('1 job · 0.1.4')).toBeVisible()
-  // A machine that reports no accelerator is drawn as reporting nothing, never as idle.
-  await expect(page.getByText('GPU not reported').first()).toBeVisible()
+  const fleet = page.getByRole('region', { name: 'Fleet' })
+  // The row says what the machine is doing; what went wrong waits behind one button.
+  await expect(fleet).not.toContainText('worker does not advertise libopus')
+  const load = page.getByRole('listitem').filter({ hasText: "Scott's MacBook Air" })
+  await expect(load.getByRole('img', { name: 'macOS' })).toBeVisible()
+  await expect(load.locator('[data-fleet-doing]')).toHaveText('Now encoding 42% · Film (2009)')
   // This server counts itself in the tally above the list.
-  await expect(page.getByText('2 of 2 reporting')).toBeVisible()
+  await expect(fleet.getByText('2 of 2 online')).toBeVisible()
+  // A machine that reports no accelerator is drawn as reporting nothing, never as idle.
+  await expect(load.locator('.load-meter > span')).toHaveCount(1)
+  await expect(load.locator('.load-meter > span')).toHaveAttribute('style', /41%/)
+
+  await fleet.getByRole('button', { name: '1 issue' }).click()
+  const issues = page.getByRole('dialog', { name: 'Fleet issues' })
+  await expect(issues.getByRole('listitem')).toHaveCount(1)
+  await expect(issues).toContainText("Scott's MacBook Air")
+  await expect(issues).toContainText('worker does not advertise libopus')
+  await expect(issues.getByRole('link', { name: 'Open worker settings' })).toHaveAttribute('href', '#/settings/workers')
+  await page.keyboard.press('Escape')
+  await expect(issues).toHaveCount(0)
+  await expect(fleet.getByRole('button', { name: '1 issue' })).toBeFocused()
 })
 
 test('resetting the lifetime total asks first, and the bindable confirm reaches the rail', async ({ page }) => {
@@ -440,7 +455,7 @@ test('a long in-flight list is capped and says what it is hiding', async ({ page
 })
 
 test('the application mark keeps transparency and reports the server state', async ({ page }) => {
-  // A transparent sliced cube turns while work runs, without an opaque square in the rail.
+  // Pulse moves while work runs, without an opaque square in the rail.
   await mockDashboard(page, { queue: { runningJobs: 2 }, jobs: [liveJob()] })
 
   await page.goto('/#/')
@@ -479,34 +494,39 @@ test('the collapsed rail keeps a name on the brand button', async ({ page }) => 
   await expect(page.locator('aside').getByRole('button', { name: 'Dashboard', exact: true }).first()).toBeVisible()
 })
 
-test('the favicon reports precession activity with an excited still', async ({ page }) => {
+test('the favicon reports Pulse activity with an excited still', async ({ page }) => {
   await mockDashboard(page, { queue: { runningJobs: 1 }, jobs: [liveJob()] })
 
   await page.goto('/#/')
 
   const href = page.locator('link[rel~="icon"]').first()
-  await expect(href).toHaveAttribute('href', /\/brand\/favicon-(dark|light)-excited\.png$/, { timeout: 10_000 })
+  await expect(href).toHaveAttribute('href', /\/brand\/pulse\/favicon-(dark|light)-excited\.png$/, { timeout: 10_000 })
 })
 
-test('the cube has smooth edges and moving illumination when idle', async ({ page }) => {
-  await mockDashboard(page)
+test('encoding uses the track spectrum or static stripes, and keeps its percentage in forced colours', async ({ page }) => {
+  await mockDashboard(page, { queue: { runningJobs: 1 }, jobs: [liveJob()] })
   await page.goto('/#/')
-  const mark = page.locator('aside canvas').first()
-  await expect(mark).toHaveAttribute('data-light-state', 'steady')
-  await expect.poll(() => mark.evaluate((el: HTMLCanvasElement) => {
-    const pixels = el.getContext('2d')!.getImageData(0, 0, el.width, el.height).data
-    let partial = 0
-    for (let i = 3; i < pixels.length; i += 4) if (pixels[i] > 0 && pixels[i] < 255) partial++
-    return partial
-  })).toBeGreaterThan(100)
-  expect(await mark.evaluate((el: HTMLCanvasElement) => el.width / el.getBoundingClientRect().width)).toBeGreaterThanOrEqual(2)
-  expect(await mark.evaluate(el => getComputedStyle(el).imageRendering)).toBe('auto')
-  await expect(mark).toHaveAttribute('data-light-motion', 'playing')
-  const still = await mark.evaluate((el: HTMLCanvasElement) => el.toDataURL())
-  await expect.poll(() => mark.evaluate((el: HTMLCanvasElement) => el.toDataURL())).not.toBe(still)
+  const fill = page.locator('main .progress-fill-encoding').first()
+  await expect(fill).toBeVisible()
+  await expect(fill).toHaveCSS('background-image', /^linear-gradient/)
+  await expect(fill.locator('..')).toHaveAttribute('aria-valuenow', '68')
+  await page.evaluate(() => localStorage.setItem('optimisarr.contrast', 'on'))
+  await page.reload()
+  await expect(fill).toHaveCSS('background-image', /^repeating-linear-gradient/)
+  const live = page.locator('.live-marker').first()
+  await expect(live).toHaveCSS('border-radius', '2px')
+  await expect(live).toHaveCSS('rotate', '45deg')
+  await expect(live).toHaveCSS('animation-name', 'none')
+  await page.emulateMedia({ forcedColors: 'active' })
+  await expect(fill).toHaveCSS('background-image', 'none')
+  await expect(fill.locator('..')).toHaveAttribute('aria-valuenow', '68')
+  // The sidebar card only appears on pages without an in-flight list.
+  await page.emulateMedia({ forcedColors: 'none' })
+  await page.goto('/#/settings')
+  await expect(page.locator('aside .progress-fill-encoding')).toHaveCSS('background-image', /^repeating-linear-gradient/)
 })
 
-test('remote work animates the slices; reduced motion holds a twisted still', async ({ page }) => {
+test('remote work animates Pulse and reduced motion holds an active still', async ({ page }) => {
   await mockDashboard(page, { jobs: [liveJob({ status: 'Leased', workerName: 'Mac mini' })] })
   await page.goto('/#/')
   const mark = page.locator('aside canvas').first()
@@ -515,6 +535,8 @@ test('remote work animates the slices; reduced motion holds a twisted still', as
   const before = await mark.evaluate((el: HTMLCanvasElement) => el.toDataURL())
   await expect.poll(() => mark.evaluate((el: HTMLCanvasElement) => el.toDataURL())).not.toBe(before)
   await page.emulateMedia({ reducedMotion: 'reduce' })
+  // The animation stops at once, but the still replaces its last frame only once it has loaded.
+  await expect(mark).toHaveAttribute('data-brand-mode', 'rest')
   await expect(mark).toHaveAttribute('data-light-motion', 'still')
   const held = await mark.evaluate((el: HTMLCanvasElement) => el.toDataURL())
   await page.waitForTimeout(400)
@@ -523,6 +545,7 @@ test('remote work animates the slices; reduced motion holds a twisted still', as
 
 async function mockJobsHub(page: Page) {
   let notify = () => {}
+  let push: (message: string) => void = () => {}
   let handshake = () => {}
   const ready = new Promise<void>(resolve => { handshake = resolve })
   await page.route('**/hubs/jobs/negotiate?*', route => json(route, {
@@ -535,10 +558,13 @@ async function mockJobsHub(page: Page) {
       socket.send('{}\u001e')
       handshake()
     })
+    push = message => socket.send(message)
     notify = () => socket.send(JSON.stringify({ type: 1, target: 'jobsChanged', arguments: [] }) + '\u001e')
   })
   // Events sent before the handshake completes are dropped, so a test can wait for `ready`.
-  return Object.assign(() => notify(), { ready })
+  const progress = (update: Record<string, unknown>) =>
+    push(JSON.stringify({ type: 1, target: 'jobProgress', arguments: [update] }) + '\u001e')
+  return Object.assign(() => notify(), { ready, progress })
 }
 
 test('a job event refreshes the dashboard list before its next poll', async ({ page }) => {
@@ -577,7 +603,7 @@ test('a burst of job events folds into one follow-up dashboard refresh', async (
   expect(held.length).toBe(2)
 })
 
-test('job events change the cube state while suspended work keeps moving illumination', async ({ page }) => {
+test('job events change Pulse activity and suspended work settles', async ({ page }) => {
   const fixture: Fixture = { queue: { runningJobs: 1 }, jobs: [liveJob()] }
   await mockDashboard(page, fixture)
   const notify = await mockJobsHub(page)
@@ -588,11 +614,10 @@ test('job events change the cube state while suspended work keeps moving illumin
   await notify.ready
   notify()
   await expect(mark).toHaveAttribute('data-light-state', 'steady')
-  await expect(mark).toHaveAttribute('data-light-motion', 'playing')
-  await page.waitForTimeout(550)
+  await expect(mark).toHaveAttribute('data-light-motion', 'still', { timeout: 15_000 })
   const paused = await mark.evaluate((el: HTMLCanvasElement) => el.toDataURL())
   await page.waitForTimeout(200)
-  expect(await mark.evaluate((el: HTMLCanvasElement) => el.toDataURL())).not.toBe(paused)
+  expect(await mark.evaluate((el: HTMLCanvasElement) => el.toDataURL())).toBe(paused)
   fixture.queue = { runningJobs: 1 }
   notify()
   await expect(mark).toHaveAttribute('data-light-motion', 'playing')
@@ -600,19 +625,12 @@ test('job events change the cube state while suspended work keeps moving illumin
   fixture.jobs = []
   notify()
   await expect(mark).toHaveAttribute('data-light-state', 'steady')
-  await expect(page.locator('link[rel~="icon"]').first()).toHaveAttribute('href', /\/brand\/favicon-(dark|light)-steady\.png$/)
+  await expect(page.locator('link[rel~="icon"]').first()).toHaveAttribute('href', /\/brand\/pulse\/favicon-(dark|light)-steady\.png$/)
 })
 
-test('unavailable precession graphics leaves a complete still and the app usable', async ({ page }) => {
-  await page.addInitScript(() => localStorage.setItem('optimisarr.brand', 'precession'))
+test('missing animation code leaves a complete still and the app usable', async ({ page }) => {
   await mockDashboard(page, { queue: { runningJobs: 1 }, jobs: [liveJob()] })
-  await page.addInitScript(() => {
-    const getContext = HTMLCanvasElement.prototype.getContext
-    HTMLCanvasElement.prototype.getContext = function (...args: Parameters<typeof getContext>) {
-      if (String(args[0]).startsWith('webgl')) return null
-      return getContext.apply(this, args)
-    } as typeof getContext
-  })
+  await page.route('**/media-icons.ts*', route => route.abort())
   await page.goto('/#/')
   const mark = page.locator('aside canvas').first()
   await expect(mark).toHaveAttribute('data-light-state', 'excited')
@@ -623,7 +641,7 @@ test('unavailable precession graphics leaves a complete still and the app usable
 
 test('reduced-motion sessions never load graphics code', async ({ page }) => {
   const graphics: string[] = []
-  page.on('request', request => { if (/(brand-(renderer|geometry|shaders)|stellar-(renderer|sky))/.test(request.url())) graphics.push(request.url()) })
+  page.on('request', request => { if (/media-icons/.test(request.url())) graphics.push(request.url()) })
   const fixture: Fixture = {}
   await page.emulateMedia({ reducedMotion: 'reduce' })
   await mockDashboard(page, fixture)
@@ -639,7 +657,7 @@ test('reduced-motion sessions never load graphics code', async ({ page }) => {
   expect(graphics).toEqual([])
 })
 
-test('the icon stops scheduling paints offscreen and resumes a slow drift when idle', async ({ page }) => {
+test('the icon stops scheduling paints offscreen and rests when idle', async ({ page }) => {
   await page.addInitScript(() => {
     const target = window as Window & { brandPaints: number }
     target.brandPaints = 0
@@ -670,10 +688,10 @@ test('the icon stops scheduling paints offscreen and resumes a slow drift when i
   await notify.ready
   notify()
   await expect(mark).toHaveAttribute('data-light-state', 'steady')
-  await page.waitForTimeout(550)
+  await expect(mark).toHaveAttribute('data-light-motion', 'still', { timeout: 15_000 })
   const idle = await paints()
   await page.waitForTimeout(250)
-  expect(await paints()).toBeGreaterThan(idle)
+  expect(await paints()).toBe(idle)
 })
 
 test('the desktop sidebar has breathing room above and below in both widths', async ({ page }) => {
@@ -694,62 +712,6 @@ test('the desktop sidebar has breathing room above and below in both widths', as
   expect(drawer!.height).toBe(812)
 })
 
-test('idle geometry stays fixed and work/theme changes reuse the same meshes', async ({ page }) => {
-  await page.addInitScript(() => localStorage.setItem('optimisarr.brand', 'precession'))
-  await page.addInitScript(() => {
-    const target = window as Window & { brandGraphics: { buffers: number; angle: number; light: number[] } }
-    target.brandGraphics = { buffers: 0, angle: 0, light: [] }
-    const prototype = WebGLRenderingContext.prototype
-    const createBuffer = prototype.createBuffer
-    prototype.createBuffer = function () {
-      target.brandGraphics.buffers++
-      return createBuffer.call(this)
-    }
-    const names = new Map<WebGLUniformLocation, string>()
-    const location = prototype.getUniformLocation
-    prototype.getUniformLocation = function (program, name) {
-      const result = location.call(this, program, name)
-      if (result) names.set(result, name)
-      return result
-    }
-    const scalar = prototype.uniform1f
-    prototype.uniform1f = function (location, value) {
-      if (location && names.get(location) === 'angle') target.brandGraphics.angle = value
-      return scalar.call(this, location, value)
-    }
-    const vector = prototype.uniform3fv
-    prototype.uniform3fv = function (location, value) {
-      if (location && names.get(location) === 'keyLight') target.brandGraphics.light = Array.from(value)
-      return vector.call(this, location, value)
-    }
-  })
-  const fixture: Fixture = {}
-  await mockDashboard(page, fixture)
-  const notify = await mockJobsHub(page)
-  await page.goto('/#/')
-  const mark = page.locator('aside canvas').first()
-  await expect(mark).toHaveAttribute('data-light-motion', 'playing')
-  const graphics = () => page.evaluate(() => (window as Window & { brandGraphics: { buffers: number; angle: number; light: number[] } }).brandGraphics)
-  const resting = await graphics()
-  await page.waitForTimeout(500)
-  expect((await graphics()).angle).toBe(0)
-  expect((await graphics()).light).not.toEqual(resting.light)
-  fixture.queue = { runningJobs: 1 }
-  fixture.jobs = [liveJob()]
-  await notify.ready
-  notify()
-  await expect(mark).toHaveAttribute('data-light-state', 'excited')
-  await expect.poll(async () => (await graphics()).angle, { timeout: 15_000 }).toBeGreaterThan(.05)
-  await page.getByRole('button', { name: 'Toggle theme', exact: true }).click()
-  await expect(mark).toHaveAttribute('data-light-motion', 'playing')
-  fixture.queue = { runningJobs: 0 }
-  fixture.jobs = []
-  notify()
-  await expect(mark).toHaveAttribute('data-light-state', 'steady')
-  await page.waitForTimeout(500)
-  expect((await graphics()).buffers).toBe(resting.buffers)
-})
-
 test('theme changes update reduced-motion stills and the favicon', async ({ page }) => {
   await page.emulateMedia({ reducedMotion: 'reduce', colorScheme: 'dark' })
   await mockDashboard(page)
@@ -757,10 +719,10 @@ test('theme changes update reduced-motion stills and the favicon', async ({ page
   const mark = page.locator('aside canvas').first()
   const favicon = page.locator('link[rel~="icon"]').first()
   await expect(mark).toHaveAttribute('data-light-motion', 'still')
-  await expect(favicon).toHaveAttribute('href', '/brand/favicon-dark-steady.png')
+  await expect(favicon).toHaveAttribute('href', '/brand/pulse/favicon-dark-steady.png')
   const before = await mark.evaluate((el: HTMLCanvasElement) => el.toDataURL())
   await page.getByRole('button', { name: 'Toggle theme', exact: true }).click()
-  await expect(favicon).toHaveAttribute('href', '/brand/favicon-light-steady.png')
+  await expect(favicon).toHaveAttribute('href', '/brand/pulse/favicon-light-steady.png')
   await expect.poll(() => mark.evaluate((el: HTMLCanvasElement) => el.toDataURL())).not.toBe(before)
   await expect(mark).toHaveAttribute('data-light-motion', 'still')
 })
@@ -794,113 +756,6 @@ test('the sidebar recovers artwork when the next job follows one without a poste
   await expect(page.locator('aside [data-thumbnail] img')).toHaveCSS('opacity', '1')
 })
 
-test('a lost graphics context falls back once and still follows theme and activity', async ({ page }) => {
-  await page.addInitScript(() => localStorage.setItem('optimisarr.brand', 'precession'))
-  await page.addInitScript(() => {
-    const getContext = HTMLCanvasElement.prototype.getContext
-    const target = window as Window & { brandContexts: WebGLRenderingContext[] }
-    target.brandContexts = []
-    HTMLCanvasElement.prototype.getContext = function (...args: Parameters<typeof getContext>) {
-      const context = getContext.apply(this, args)
-      if (context instanceof WebGLRenderingContext) target.brandContexts.push(context)
-      return context
-    } as typeof getContext
-    // A renderer retired during initial theme/brand setup stays in the capture list.
-    const retired = document.createElement('canvas')
-    retired.getContext('webgl')?.getExtension('WEBGL_lose_context')?.loseContext()
-    retired.width = retired.height = 1
-  })
-  await page.emulateMedia({ colorScheme: 'dark' })
-  const fixture: Fixture = {}
-  await mockDashboard(page, fixture)
-  const notify = await mockJobsHub(page)
-  await page.goto('/#/')
-  const mark = page.locator('aside canvas').first()
-  await expect(mark).toHaveAttribute('data-light-motion', 'playing')
-  const contexts = await page.evaluate(() => {
-    const contexts = (window as Window & { brandContexts: WebGLRenderingContext[] }).brandContexts
-    const active = contexts.filter(context => context.canvas.width > 1 && !context.isContextLost())
-    for (const context of active) {
-      const loss = context.getExtension('WEBGL_lose_context')
-      if (!loss) throw new Error('A live brand context must support deliberate context loss')
-      loss.loseContext()
-    }
-    return { created: contexts.length, deliberatelyLost: active.length }
-  })
-  expect(contexts.deliberatelyLost).toBeGreaterThan(0)
-  await expect(mark).toHaveAttribute('data-light-motion', 'still')
-  fixture.queue = { runningJobs: 1 }
-  fixture.jobs = [liveJob()]
-  await notify.ready
-  notify()
-  await expect(mark).toHaveAttribute('data-light-state', 'excited')
-  const before = await mark.evaluate((el: HTMLCanvasElement) => el.toDataURL())
-  await page.getByRole('button', { name: 'Toggle theme', exact: true }).click()
-  await expect.poll(() => mark.evaluate((el: HTMLCanvasElement) => el.toDataURL())).not.toBe(before)
-  await expect(mark).toHaveAttribute('data-light-motion', 'still')
-  expect(await page.evaluate(() => (window as Window & { brandContexts: WebGLRenderingContext[] }).brandContexts.length)).toBe(contexts.created)
-})
-
-
-test('precession is first and default, while the stellar icon choice persists with its favicon', async ({ page }) => {
-  await page.emulateMedia({ colorScheme: 'dark', reducedMotion: 'reduce' })
-  await mockDashboard(page)
-  await page.goto('/#/settings/system')
-  const choice = page.getByLabel('Application icon', { exact: true })
-  const mark = page.locator('aside canvas').first()
-  const favicon = page.locator('link[rel~="icon"]').first()
-  await expect(choice).toHaveValue('precession')
-  await expect(choice.locator('option').first()).toHaveAttribute('value', 'precession')
-  await expect(mark).toHaveAttribute('data-brand-style', 'precession')
-  await expect(favicon).toHaveAttribute('href', '/brand/favicon-dark-steady.png')
-  await choice.selectOption('stellar')
-  await expect(mark).toHaveAttribute('data-brand-style', 'stellar')
-  await expect(favicon).toHaveAttribute('href', '/brand/stellar/favicon-dark-steady.png')
-  await page.reload()
-  await expect(choice).toHaveValue('stellar')
-  await expect(mark).toHaveAttribute('data-brand-style', 'stellar')
-  await expect(favicon).toHaveAttribute('href', '/brand/stellar/favicon-dark-steady.png')
-  await choice.selectOption('precession')
-  await expect(mark).toHaveAttribute('data-brand-style', 'precession')
-  await expect(favicon).toHaveAttribute('href', '/brand/favicon-dark-steady.png')
-})
-
-test('stellar activity settles back to idle and retains its renderer through theme changes', async ({ page }) => {
-  await page.addInitScript(() => localStorage.setItem('optimisarr.brand', 'stellar'))
-  const fixture: Fixture = { queue: { runningJobs: 1 }, jobs: [liveJob()] }
-  await mockDashboard(page, fixture)
-  const notify = await mockJobsHub(page)
-  await page.goto('/#/')
-  const mark = page.locator('aside canvas').first()
-  await expect(mark).toHaveAttribute('data-brand-style', 'stellar')
-  await expect(mark).toHaveAttribute('data-light-motion', 'playing')
-  await expect(mark).toHaveAttribute('data-brand-mode', 'cycle')
-  await page.getByRole('button', { name: 'Toggle theme', exact: true }).click()
-  await expect(mark).toHaveAttribute('data-brand-mode', 'cycle')
-  fixture.queue = { runningJobs: 0 }
-  fixture.jobs = []
-  await notify.ready
-  notify()
-  await expect(mark).toHaveAttribute('data-brand-mode', 'settle')
-  await expect(mark).toHaveAttribute('data-brand-mode', 'rest', { timeout: 15_000 })
-  await expect(mark).toHaveAttribute('data-light-motion', 'playing')
-})
-
-test('an unavailable stellar renderer leaves a themed still and a working favicon', async ({ page }) => {
-  await page.addInitScript(() => localStorage.setItem('optimisarr.brand', 'stellar'))
-  await page.route(/stellar-renderer/, route => route.abort())
-  await mockDashboard(page, { queue: { runningJobs: 1 }, jobs: [liveJob()] })
-  await page.goto('/#/')
-  const mark = page.locator('aside canvas').first()
-  await expect(mark).toHaveAttribute('data-light-state', 'excited')
-  await expect(mark).toHaveAttribute('data-light-motion', 'still')
-  await expect(page.locator('link[rel~="icon"]').first()).toHaveAttribute('href', /stellar\/favicon-(dark|light)-excited\.png$/)
-  expect(await mark.evaluate((el: HTMLCanvasElement) => {
-    const pixels = el.getContext('2d')!.getImageData(0, 0, el.width, el.height).data
-    return pixels.some((v, i) => i % 4 === 3 && v > 0)
-  })).toBe(true)
-})
-
 test('the status strip reports the queue on every page and pauses it from there', async ({ page }) => {
   await mockDashboard(page, { stats: { queued: 0 } })
   await page.goto('/#/libraries')
@@ -908,7 +763,7 @@ test('the status strip reports the queue on every page and pauses it from there'
   const strip = page.getByRole('region', { name: 'State' })
   await expect(strip.getByText('Idle', { exact: true })).toBeVisible()
   await strip.getByRole('button', { name: 'Pause queue' }).click()
-  await expect(strip.getByText('Paused', { exact: true })).toBeVisible()
+  await expect(strip.getByText('Paused', { exact: true })).toHaveClass(/text-warn/)
   await expect(strip.getByRole('button', { name: 'Resume queue' })).toBeVisible()
 })
 
@@ -994,6 +849,17 @@ test('an idle in-flight panel shows the last finished title instead of an empty 
   await expect(last.locator('.poster-glow')).toHaveCount(0)
 })
 
+async function systemHighlight(page: Page) {
+  return page.evaluate(() => {
+    const sample = document.createElement('span')
+    sample.style.cssText = 'forced-color-adjust: none; background: Highlight'
+    document.body.append(sample)
+    const colour = getComputedStyle(sample).backgroundColor
+    sample.remove()
+    return colour
+  })
+}
+
 test('the idle in-flight panel reads a grown file the same way the results table does', async ({ page }) => {
   await mockDashboard(page, {
     results: [{
@@ -1007,6 +873,11 @@ test('the idle in-flight panel reads a grown file the same way the results table
 
   const last = page.getByRole('region', { name: 'Last finished' })
   await expect(last).toContainText('954 MB → 1.1 GB +20%')
+  await expect(last.locator('.size-meter-saved')).toHaveCount(0)
+  const growth = last.locator('.size-meter .bg-warn')
+  await expect(growth).toBeVisible()
+  await page.emulateMedia({ forcedColors: 'active' })
+  await expect(growth).toHaveCSS('background-color', await systemHighlight(page))
   await expect(page.getByRole('region', { name: 'Recent results' }).getByText('+20%')).toBeVisible()
 })
 
@@ -1034,7 +905,8 @@ test('all playback holds are reachable by keyboard on a phone', async ({ page })
 
 test('an overlapping later poll does not starve a completed status response', async ({ page }) => {
   await mockDashboard(page)
-  await page.goto('/#/')
+  // Libraries hosts the same strip without the dashboard's independent queue request.
+  await page.goto('/#/libraries')
   await expect(page.locator('.status-strip')).toBeVisible()
   // Finish startup polling before intercepting the two requests this test controls.
   await page.evaluate(async () => {
@@ -1232,7 +1104,8 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 1280, height: 800 
     expect(needsBox!.y + needsBox!.height).toBeLessThanOrEqual(savingsBox!.y + 1)
     // The figure beside each decision is a title, never a second display figure competing with the saving.
     await expect(needs.getByText('3', { exact: true })).toHaveClass(/text-title/)
-    await expect(page.locator('main .text-display')).toHaveCount(1)
+    await expect(page.locator('main .text-hero')).toHaveCount(1)
+    await expect(page.locator('main .text-display')).toHaveCount(0)
   })
 
   test(`with nothing waiting at ${viewport.width}px, the saving and the work in flight lead instead`, async ({ page }) => {
@@ -1303,6 +1176,11 @@ test('suspended local encodes pause cleanly in In flight while finalizing work l
   await expect(pausedStage.locator('.animate-pulse')).toHaveCount(0)
   const finalizingStage = inFlight.locator('[data-stage-tone="live"]')
   await expect(finalizingStage).toContainText('Finalising replacement')
+  await page.goto('/#/settings')
+  const card = page.locator('aside').getByRole('link', { name: /Paused/ })
+  await expect(card.locator('.progress-fill-paused')).toBeVisible()
+  await expect(card.locator('.animate-pulse')).toHaveCount(0)
+  await expect(card).not.toContainText(/×|left/)
 })
 
 test('in-flight values carry their names and the encoder’s own quality control', async ({ page }) => {
@@ -1323,10 +1201,12 @@ test('in-flight values carry their names and the encoder’s own quality control
     await expect(main.getByText('icq', { exact: true })).toHaveCount(0)
     await expect(main.getByText('CRF 24', { exact: true })).toBeVisible()
     await expect(main.getByText('Adaptive VMAF', { exact: true })).toBeVisible()
-    // Every quality value sits under its name, on a phone as well as on a wide screen.
+    // A mode the chip does not name sits under its name, on a phone as well as on a wide screen.
+    // "ICQ 20" already names its mode, so it is not repeated in a capsule of its own.
     const labels = main.getByText('Quality mode', { exact: true })
-    await expect(labels).toHaveCount(2)
+    await expect(labels).toHaveCount(1)
     await expect(labels.first()).toBeVisible()
+    await expect(main.getByText('ICQ', { exact: true })).toHaveCount(0)
   }
 })
 
@@ -1367,6 +1247,8 @@ test('an in-flight title stays readable when the panel takes half of a laptop sc
   await expect(title).toBeVisible()
   // The full title fits: it is not cut to its first letter by a three-column row.
   expect(await title.evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true)
+  const words = title.locator('span').first()
+  expect(await words.evaluate(element => element.scrollWidth <= element.clientWidth && element.scrollHeight <= element.clientHeight + 1)).toBe(true)
 })
 
 test('the fleet names its columns and shows this server’s free work space', async ({ page }) => {
@@ -1376,13 +1258,16 @@ test('the fleet names its columns and shows this server’s free work space', as
   const fleet = page.locator('.area-fleet')
   const columns = fleet.locator('[data-fleet-columns]')
   await expect(columns).toBeVisible()
-  await expect(columns).toHaveText(/Machine\s*Load\s*Free space/)
+  await expect(columns).toHaveText(/Machine\s*CPU\s*GPU\s*Free space/)
   // QUEUE_CLEAR reports 3,171,405,266,944 bytes free on the work disk.
   const local = fleet.getByRole('listitem').first()
   await expect(local).toContainText('This server')
   await expect(local.getByText('2.9 TB', { exact: true })).toBeVisible()
 
-  await fleet.getByRole('button', { name: 'Pair one →' }).click()
+  await expect(local.locator('[data-fleet-doing]')).toHaveText('Idle')
+  // Nothing has gone wrong, so there is no Issues button to press.
+  await expect(fleet.locator('[data-fleet-issues]')).toHaveCount(0)
+  await fleet.getByRole('link', { name: 'Pair one →' }).click()
   await expect(page).toHaveURL(/#\/settings\/workers$/)
 })
 
@@ -1473,4 +1358,545 @@ test('the sidebar toggle names what pressing it will do', async ({ page }) => {
   await expect(expand).toHaveAttribute('aria-expanded', 'false')
   await expand.click()
   await expect(collapse).toBeVisible()
+})
+
+test(`pulse animates while working and honours reduced motion and theme changes`, async ({ page }) => {
+  await page.emulateMedia({ colorScheme: 'dark', reducedMotion: 'reduce' })
+  await page.addInitScript(value => localStorage.setItem('optimisarr.brand', value), 'precession')
+  const fixture: Fixture = { queue: { runningJobs: 1 }, jobs: [liveJob()] }
+  await mockDashboard(page, fixture)
+  const notify = await mockJobsHub(page)
+  await page.goto('/#/')
+  const mark = page.locator('aside canvas').first()
+  const favicon = page.locator('link[rel~="icon"]').first()
+  await expect(mark).toHaveAttribute('data-brand-style', 'pulse')
+  await expect(mark).toHaveAttribute('data-light-state', 'excited')
+  await expect(mark).toHaveAttribute('data-light-motion', 'still')
+  await expect(favicon).toHaveAttribute('href', `/brand/pulse/favicon-dark-excited.png`)
+  await page.emulateMedia({ reducedMotion: 'no-preference' })
+  await expect(mark).toHaveAttribute('data-light-motion', 'playing')
+  const frame = () => mark.evaluate((el: HTMLCanvasElement) => el.toDataURL())
+  const initial = await frame()
+  await expect.poll(frame).not.toBe(initial)
+  await page.getByRole('button', { name: 'Toggle theme', exact: true }).click()
+  await expect(favicon).toHaveAttribute('href', `/brand/pulse/favicon-light-excited.png`)
+  fixture.queue = { runningJobs: 0 }
+  fixture.jobs = []
+  await notify.ready
+  notify()
+  await expect(favicon).toHaveAttribute('href', `/brand/pulse/favicon-light-steady.png`)
+  await expect(mark).toHaveAttribute('data-brand-mode', 'rest', { timeout: 15_000 })
+  await expect(mark).toHaveAttribute('data-light-motion', 'still')
+})
+
+test('Pulse highlights the reclaimed share consistently and keeps the phone chart readable without colour', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.emulateMedia({ colorScheme: 'dark' })
+  const MB = 1024 ** 2
+  await mockDashboard(page, {
+    stats: { queued: 0, running: 0, inQuarantine: 3, failed: 61, quarantineReclaimableBytes: 5_600_000_000 },
+    results: [{
+      jobId: 41, mediaFileId: 7, libraryId: 1, libraryName: 'TV',
+      relativePath: 'Harborlight/Season 2/Harborlight - S02E07 - The Long Tide WEBDL-1080p.mkv',
+      sourceSizeBytes: 512 * MB, outputSizeBytes: 160 * MB, vmafHarmonicMean: 91.31,
+      videoEncoder: 'hevc_qsv', workerName: 'Quark Linux dev', finishedAt: new Date(Date.now() - 31 * 60_000).toISOString(),
+    }],
+    daily: Array.from({ length: 30 }, (_, index) => ({
+      date: new Date(Date.UTC(2026, 10, 21 + index)).toISOString().slice(0, 10),
+      bytesSaved: (index % 3 ? 0 : (index + 1) * 300 + 100) * MB, files: index % 3 ? 0 : 2,
+    })),
+  })
+  await page.goto('/#/')
+  const total = page.getByRole('region', { name: 'Total space saved' })
+  await expect(total.locator('[data-ok-mark]')).toHaveCSS('color',
+    await total.locator('.text-hero').evaluate(node => getComputedStyle(node).color))
+  const savings = page.locator('.size-meter-saved')
+  await expect(savings).toHaveCount(3)
+  for (const fill of await savings.all()) await expect(fill).toHaveCSS('background-image', /linear-gradient/)
+  for (const region of ['Last finished', 'Recent results']) {
+    const fill = page.getByRole('region', { name: region }).locator('.size-meter-saved')
+    const share = await fill.evaluate(node => node.getBoundingClientRect().width / node.parentElement!.getBoundingClientRect().width)
+    expect(share).toBeCloseTo(352 / 512, 2)
+  }
+  const bars = page.locator('.saved-day-bar')
+  await expect(bars.first()).toHaveCSS('background-image', /linear-gradient/)
+  expect(await bars.first().evaluate(node => getComputedStyle(node).backgroundPosition))
+    .not.toEqual(await bars.last().evaluate(node => getComputedStyle(node).backgroundPosition))
+  await expect(page.getByRole('slider')).not.toContainText('a day on average')
+  await expect(page.locator('[data-saved-summary]')).toContainText('a day on average')
+  for (const width of [390, 320]) {
+    await page.setViewportSize({ width, height: 844 })
+    expect(await page.locator('main').evaluate(node => node.scrollWidth - node.clientWidth)).toBe(0)
+  }
+
+  await page.evaluate(() => localStorage.setItem('optimisarr.contrast', 'on'))
+  await page.reload()
+  await expect(bars.first()).toHaveCSS('background-image', 'none')
+  await expect(savings.first()).toHaveCSS('background-image', /repeating-linear-gradient/)
+  await expect(page.getByRole('region', { name: 'Last finished' })).toContainText('−69%')
+})
+
+test.describe('phone dashboard interactions', () => {
+  test.use({ hasTouch: true, viewport: { width: 390, height: 844 } })
+
+  test('tap to inspect daily savings, including empty days, and tap again to reset', async ({ page }) => {
+    await mockDashboard(page, {
+      daily: Array.from({ length: 30 }, (_, index) => ({
+        date: new Date(Date.UTC(2026, 8, 1 + index)).toISOString().slice(0, 10),
+        bytesSaved: index === 0 ? 512 * 1024 ** 2 : 0, files: index === 0 ? 1 : 0,
+      })),
+    })
+    await page.goto('/#/')
+    const plot = page.getByRole('slider')
+    const day = plot.locator('.saved-day')
+    const detail = page.locator('[data-saved-readout]')
+    await day.first().tap()
+    await expect(detail).toContainText('512 MB saved from 1 file')
+    await expect(plot).toHaveAttribute('aria-valuenow', '1')
+    await day.last().tap()
+    await expect(detail).toContainText('nothing finished')
+    await expect(plot).toHaveAttribute('aria-valuenow', '30')
+    await day.last().tap()
+    await expect(detail).toHaveText('Last 30 days: 512 MB saved')
+  })
+
+  test('online machines have filled violet dots and offline machines do not show stale load', async ({ page }) => {
+    await mockDashboard(page, {
+      workersAvailable: true,
+      workers: [
+        { id: 1, name: 'Studio', online: true, heldLeases: 0, cpuBusyFraction: 0.42, gpuBusyFraction: 0.25 },
+        { id: 2, name: 'Office', online: false, heldLeases: 0, cpuBusyFraction: 0.88, gpuBusyFraction: 0.61 },
+      ],
+    })
+    await page.goto('/#/')
+    const fleet = page.getByRole('region', { name: 'Fleet' })
+    await expect(fleet.getByText('2 of 3 online')).toBeVisible()
+    await expect(fleet.locator('.fleet-online')).toHaveCount(2)
+    const offline = fleet.getByRole('listitem').filter({ hasText: 'Office' })
+    await expect(offline).toContainText('Offline')
+    await expect(offline.locator('.fleet-online, .load-meter')).toHaveCount(0)
+    await expect(fleet.locator('.fleet-online').first()).toHaveCSS('background-color',
+      await page.locator('.load-meter .bg-accent').first().evaluate(node => getComputedStyle(node).backgroundColor))
+    await page.emulateMedia({ forcedColors: 'active' })
+    const highlight = await systemHighlight(page)
+    await expect(fleet.locator('.load-meter .bg-accent').first()).toHaveCSS('background-color', highlight)
+    await expect(fleet.locator('.load-gpu').first()).toHaveCSS('background-color', highlight)
+  })
+})
+
+test('an answer that never comes holds up neither the other panels nor later refreshes', async ({ page }) => {
+  const fixture: Fixture = {
+    workersAvailable: true,
+    results: [{ jobId: 1, mediaFileId: 1, relativePath: 'Film (2009)/Film (2009).mkv', libraryId: 1, libraryName: 'Films', sourceSizeBytes: 2_000_000_000, outputSizeBytes: 1_000_000_000, vmafHarmonicMean: 95, videoEncoder: 'libx265', workerName: null, finishedAt: '2026-09-25T04:02:48Z' }],
+  }
+  await mockDashboard(page, fixture)
+  const notify = await mockJobsHub(page)
+  await page.route('**/api/workers', () => {})
+  let statsRequests = 0
+  await page.route('**/api/system/tools', route => { statsRequests++; return route.fallback() })
+  await page.goto('/#/')
+  await expect(page.getByRole('region', { name: 'Recent results' }).getByRole('table')).toBeVisible()
+  await expect(page.getByRole('region', { name: 'Saved per day' }).locator('.animate-pulse')).toHaveCount(0)
+
+  await notify.ready
+  const before = statsRequests
+  notify()
+  await expect.poll(() => statsRequests).toBeGreaterThan(before)
+})
+
+test('a first load that fails offers a retry instead of reporting a health fault', async ({ page }) => {
+  await mockDashboard(page)
+  let fail = true
+  await page.route('**/api/system/tools', route => fail ? route.fulfill({ status: 500, json: {} }) : route.fallback())
+  await page.goto('/#/')
+  const alert = page.locator('main').getByRole('alert')
+  await expect(alert).toBeVisible()
+  await expect(page.locator('.dashboard-grid')).toHaveCount(0)
+  await expect(page.locator('main .page-pending')).toHaveCount(0)
+  fail = false
+  await alert.getByRole('button', { name: 'Try again' }).click()
+  await expect(page.locator('.dashboard-grid')).toBeVisible()
+  await expect(alert).toHaveCount(0)
+})
+
+test('history that cannot be read says so instead of loading for ever', async ({ page }) => {
+  await mockDashboard(page)
+  await page.route('**/api/results**', route => route.fulfill({ status: 500, json: {} }))
+  await page.goto('/#/')
+  for (const name of ['Recent results', 'Saved per day']) {
+    const panel = page.getByRole('region', { name })
+    await expect(panel).toContainText('Couldn’t load this yet. It will be tried again shortly.')
+    await expect(panel.locator('.animate-pulse, .data-table-skeleton')).toHaveCount(0)
+  }
+})
+
+test('a closed drawer is out of the keyboard order, and an open one holds it', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await mockDashboard(page)
+  await page.goto('/#/')
+  const rail = page.locator('aside')
+  const menu = page.getByRole('button', { name: 'Open menu', exact: true })
+  await expect(menu).toBeVisible()
+  await expect(rail).toHaveAttribute('inert', '')
+  await menu.click()
+  await expect(rail).not.toHaveAttribute('inert')
+  await expect(rail.locator('button').first()).toBeFocused()
+  await page.keyboard.press('Escape')
+  await expect(rail).toHaveAttribute('inert', '')
+  await expect(menu).toBeFocused()
+  await page.setViewportSize({ width: 1280, height: 800 })
+  await expect(rail).not.toHaveAttribute('inert')
+})
+
+test('the controls a thumb uses on the phone dashboard are 44px tall', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await mockDashboard(page, { queue: { runningJobs: 8 }, jobs: Array.from({ length: 8 }, (_, index) => liveJob({ id: index + 1 })) })
+  await page.goto('/#/')
+  const inFlight = page.getByRole('region', { name: 'In flight' })
+  await expect(inFlight).toBeVisible()
+  for (const control of [page.locator('header').getByRole('button', { name: 'Optimisarr' }), inFlight.locator('li button').first(), inFlight.locator('> button')]) {
+    expect((await control.boundingBox())!.height).toBeGreaterThanOrEqual(44)
+  }
+})
+
+test('quick jump keeps its active option visible in forced colours', async ({ page }) => {
+  await mockDashboard(page)
+  await page.goto('/#/')
+  await expect(page.locator('.dashboard-grid')).toBeVisible()
+  await page.keyboard.press('Control+k')
+  const option = page.getByRole('option', { selected: true })
+  await expect(option).toBeVisible()
+  await page.emulateMedia({ forcedColors: 'active' })
+  await expect(option).toHaveCSS('outline-style', 'solid')
+})
+
+for (const scheme of ['pulse', 'green', 'blue']) {
+  test(`${scheme} keeps its activity colours when enhanced mode adds stripes`, async ({ page }) => {
+    await mockDashboard(page, { queue: { runningJobs: 1 }, jobs: [liveJob()] })
+    await page.addInitScript(value => localStorage.setItem('optimisarr.colourScheme', value), scheme)
+    const fill = page.locator('main .progress-fill-encoding').first()
+    const colours = () => fill.evaluate(element => {
+      const style = getComputedStyle(element)
+      return ['--accent', '--ok', '--warn', '--bad', '--panel', '--pulse-spectrum'].map(name => style.getPropertyValue(name))
+    })
+    for (const colorScheme of ['light', 'dark'] as const) {
+      await page.emulateMedia({ colorScheme, reducedMotion: 'reduce', contrast: 'no-preference' })
+      await page.goto('/#/')
+      await expect(fill).toHaveCSS('background-image', /^linear-gradient/)
+      const normal = await colours()
+      expect(normal[1]).toBe(normal[0])
+      const folder = scheme === 'pulse' ? '/brand/pulse' : `/brand/pulse/${scheme}`
+      await expect(page.locator('link[rel~="icon"]').first()).toHaveAttribute('href', `${folder}/favicon-${colorScheme}-excited.png`)
+      await page.emulateMedia({ colorScheme, reducedMotion: 'reduce', contrast: 'more' })
+      await expect(fill).toHaveCSS('background-image', /^repeating-linear-gradient/)
+      expect(await colours()).toEqual(normal)
+    }
+  })
+}
+
+test('total space saved shows recent velocity, reclaimable shortcut, and per-library breakdown', async ({ page }) => {
+  const GB = 1024 ** 3
+  await mockDashboard(page, {
+    stats: {
+      bytesSaved: 200 * GB,
+      originalBytes: 300 * GB,
+      optimisedBytes: 100 * GB,
+      filesOptimised: 100,
+      averageSavingPercent: 66.7,
+      inQuarantine: 4,
+      quarantineReclaimableBytes: 12 * GB,
+      byLibrary: [
+        { libraryId: 1, libraryName: 'TV Shows', mediaType: 'Tv', bytesSaved: 110 * GB, originalBytes: 160 * GB, optimisedBytes: 50 * GB, filesOptimised: 60 },
+        { libraryId: 2, libraryName: 'Films', mediaType: 'Film', bytesSaved: 60 * GB, originalBytes: 90 * GB, optimisedBytes: 30 * GB, filesOptimised: 20 },
+        { libraryId: 3, libraryName: 'Photos', mediaType: 'Photo', bytesSaved: 15 * GB, originalBytes: 22 * GB, optimisedBytes: 7 * GB, filesOptimised: 10 },
+        { libraryId: 4, libraryName: 'Music', mediaType: 'Music', bytesSaved: 10 * GB, originalBytes: 18 * GB, optimisedBytes: 8 * GB, filesOptimised: 6 },
+        { libraryId: 5, libraryName: 'Clips', mediaType: 'Other', bytesSaved: 5 * GB, originalBytes: 10 * GB, optimisedBytes: 5 * GB, filesOptimised: 4 },
+      ],
+    },
+    daily: Array.from({ length: 30 }, (_, index) => ({
+      date: new Date(Date.UTC(2026, 10, 21 + index)).toISOString().slice(0, 10),
+      bytesSaved: index >= 23 ? 2 * GB : GB,
+      files: 1,
+    })),
+  })
+  await page.setViewportSize({ width: 1280, height: 800 })
+  await page.goto('/#/')
+
+  const savings = page.getByRole('region', { name: 'Total space saved' })
+  await expect(savings.locator('[data-savings-velocity]')).toContainText('14 GB')
+  await expect(savings.locator('[data-savings-velocity]')).toContainText('37 GB')
+  await expect(savings).toContainText('Avg saved per file')
+  await expect(savings).toContainText('2.0 GB')
+
+  const libraries = savings.locator('[data-savings-libraries]')
+  await expect(libraries).toContainText('TV Shows')
+  await expect(libraries).toContainText('Films')
+  await expect(libraries).toContainText('Photos')
+  await expect(libraries).toContainText('Music')
+  await expect(libraries).toContainText('Other libraries')
+  await expect(libraries).not.toContainText('Clips')
+
+  await savings.getByRole('button', { name: /Reclaimable/ }).click()
+  await expect(page).toHaveURL(/#\/quarantine$/)
+})
+
+const FLEET = [
+  { id: 1, name: 'Studio', operatingSystem: 'macOS', online: true, cpuBusyFraction: 0.42, gpuBusyFraction: 0.25, freeScratchBytes: 96_000_000_000,
+    activeJobs: [{ jobId: 2, relativePath: 'TV/Harborlight/Harborlight - S02E08 - The Quiet Hour WEBDL-1080p.mkv', stage: 'Encoding', progress: 0.4 }] },
+  { id: 2, name: 'Office with a rather long machine name', operatingSystem: 'Windows', online: true, cpuBusyFraction: 0.02, gpuBusyFraction: 0, freeScratchBytes: 412_000_000_000 },
+]
+const THREE_JOBS = [
+  liveJob({ id: 1, mediaFileId: 1, mediaKind: 'Video', relativePath: 'TV/Harborlight/Harborlight - S02E07 - The Long Tide WEBDL-1080p.mkv' }),
+  liveJob({ id: 2, mediaFileId: 2, mediaKind: 'Video', status: 'Leased', remoteStage: 'Encoding', workerName: 'Studio', progress: 0.4, relativePath: 'TV/Harborlight/Harborlight - S02E08 - The Quiet Hour WEBDL-1080p.mkv' }),
+  liveJob({ id: 3, mediaFileId: 3, mediaKind: 'Video', status: 'Leased', remoteStage: 'Measuring', workerName: 'Office with a rather long machine name', progress: 0, relativePath: 'TV/Harborlight/Harborlight - S02E09 - Low Tide WEBDL-1080p.mkv' }),
+]
+const MONTH = Array.from({ length: 30 }, (_, index) => ({
+  date: new Date(Date.UTC(2026, 10, 21 + index)).toISOString().slice(0, 10), bytesSaved: (index + 1) * 1024 ** 3, files: 1,
+}))
+
+test('a laptop pairs the rail of figures with the work in flight, in the order a keyboard meets them', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 })
+  await mockDashboard(page, { workersAvailable: true, workers: FLEET, jobs: THREE_JOBS, daily: MONTH })
+  await page.goto('/#/')
+  const box = async (name: string) => (await page.getByRole('region', { name, exact: true }).boundingBox())!
+  const [saved, fleet, flight, daily, recent] = await Promise.all(
+    ['Total space saved', 'Fleet', 'In flight', 'Saved per day', 'Recent results'].map(box))
+  expect(await panelHeadings(page)).toEqual(['Needs you', 'Total space saved', 'Fleet', 'In flight', 'Saved per day', 'Recent results'])
+
+  // The rail is one column, and the work beside it is the wider one.
+  expect(Math.abs(saved.x - fleet.x)).toBeLessThan(2)
+  expect(fleet.y).toBeGreaterThan(saved.y + saved.height)
+  expect(Math.abs(saved.y - flight.y)).toBeLessThan(2)
+  expect(flight.x).toBeGreaterThan(saved.x + saved.width)
+  expect(flight.width).toBeGreaterThan(saved.width)
+  expect(Math.abs(daily.y - recent.y)).toBeLessThan(2)
+  expect(daily.y).toBeGreaterThan(flight.y + flight.height)
+  expect(recent.x).toBeGreaterThan(daily.x + daily.width)
+
+  // The first job leads across its card, with the others side by side beneath it.
+  const jobs = page.getByRole('region', { name: 'In flight' }).getByRole('listitem')
+  const [lead, second, third] = await Promise.all([0, 1, 2].map(async index => (await jobs.nth(index).boundingBox())!))
+  expect(lead.width).toBeGreaterThan(second.width * 1.9)
+  expect(Math.abs(second.y - third.y)).toBeLessThan(2)
+  expect(second.y).toBeGreaterThan(lead.y + lead.height)
+})
+
+test('a full dashboard never scrolls sideways, down to the smallest phone and in the longest words', async ({ page }) => {
+  await mockDashboard(page, {
+    workersAvailable: true, workers: FLEET, jobs: THREE_JOBS, daily: MONTH,
+    stats: { readyToReplace: 3, byLibrary: [{ libraryId: 1, libraryName: 'A library with a remarkably long name', bytesSaved: 10 ** 12 }] },
+    failures: [{ category: 'SizeSaving', description: '', count: 120, samples: [] }, { category: 'Verification', description: '', count: 24, samples: [] }],
+  })
+  for (const locale of ['en', 'de', 'pl', 'ru']) {
+    await page.addInitScript(code => localStorage.setItem('optimisarr:locale', code), locale)
+    for (const width of [320, 390, 768, 1024, 1280]) {
+      await page.setViewportSize({ width, height: 800 })
+      await page.goto('/#/')
+      await page.reload()
+      await expect(page.locator('.dashboard-grid')).toBeVisible()
+      await expect(page.locator('html')).toHaveAttribute('lang', locale)
+      expect(await page.locator('main').evaluate(node => node.scrollWidth - node.clientWidth), `${locale} at ${width}px`).toBe(0)
+    }
+  }
+})
+
+test('speed and time left appear only once the encoder has reported them, and leave with the encode', async ({ page }) => {
+  const fixture: Fixture = { queue: { runningJobs: 1 }, jobs: THREE_JOBS }
+  await mockDashboard(page, fixture)
+  const hub = await mockJobsHub(page)
+  await page.goto('/#/')
+  const flight = page.getByRole('region', { name: 'In flight' })
+  await expect(flight.getByText('68%', { exact: true })).toBeVisible()
+  // A job that has reported nothing shows no estimate of its own making.
+  await expect(flight.locator('[data-flight-pace]')).toHaveCount(0)
+
+  await hub.ready
+  hub.progress({ jobId: 1, progress: 0.71, fps: 88, speed: 3.2, etaSeconds: 480 })
+  await expect(flight.getByText('71%', { exact: true })).toBeVisible()
+  await expect(flight.locator('[data-flight-pace]')).toHaveText('3.20× · ~8m left')
+
+  fixture.jobs = [liveJob({ id: 1, mediaFileId: 1, mediaKind: 'Video', status: 'Verifying', progress: 0 })]
+  hub()
+  await expect(flight.getByRole('listitem')).toHaveCount(1)
+  await expect(flight.locator('[data-stage-tone]')).toHaveText('Verifying media in container')
+  await expect(flight.locator('[data-flight-pace]')).toHaveCount(0)
+})
+
+test('the words on a working card keep clear of the picture behind it', async ({ page }) => {
+  await mockDashboard(page, { workersAvailable: true, workers: FLEET, jobs: THREE_JOBS })
+  // The harshest picture a dark card can be given.
+  await page.route('**/api/media/*/frames/*', route => route.fulfill({
+    contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 9"><path fill="#fff" d="M0 0h16v9H0z"/></svg>' }))
+  for (const width of [1280, 320]) {
+    await page.setViewportSize({ width, height: 800 })
+    await page.goto('/#/')
+    const cards = page.getByRole('region', { name: 'In flight' }).getByRole('listitem')
+    await expect(cards.locator('[data-film-backdrop] img')).toHaveCount(3)
+    for (const card of await cards.all()) {
+      const measured = await card.evaluate(element => {
+        const own = element.getBoundingClientRect()
+        const title = element.querySelector('h3')!.getBoundingClientRect()
+        const foot = element.querySelector('.flight-foot')!
+        const words = foot.firstElementChild!.getBoundingClientRect()
+        const { left, right, bottom, top } = foot.getBoundingClientRect()
+        return {
+          // The tint is at full strength across the first 66% of the card.
+          title: (title.right - own.left) / own.width,
+          foot: [left - own.left, own.right - right, own.bottom - bottom],
+          // The foot's fill is solid below its first 2rem, where its words begin.
+          words: words.top - top,
+          pills: [...element.querySelectorAll('.flight-pill')].map(pill => getComputedStyle(pill).backgroundColor),
+        }
+      })
+      expect(measured.title).toBeLessThanOrEqual(0.67)
+      for (const gap of measured.foot) expect(Math.abs(gap)).toBeLessThan(1)
+      expect(measured.words).toBeGreaterThanOrEqual(32)
+      for (const fill of measured.pills) expect(fill, 'a capsule is opaque').toMatch(/^rgb\(/)
+    }
+  }
+})
+
+test('originals and now share one scale, so the freed part is the saving', async ({ page }) => {
+  await mockDashboard(page)
+  await page.goto('/#/')
+  const compare = page.locator('[data-savings-compare]')
+  await expect(compare).toHaveText(/Originals\s*2\.3 TB\s*Now\s*1\.6 TB freed\s*639 GB/)
+  const widths = await compare.evaluate(element => {
+    const [originals, now] = [...element.querySelectorAll('.size-meter')]
+    const width = (node: Element) => node.getBoundingClientRect().width
+    return { originals: width(originals.firstElementChild!), kept: width(now.firstElementChild!), track: width(now), freed: width(now.querySelector('.size-meter-saved')!) }
+  })
+  expect(widths.originals).toBeCloseTo(widths.track, 0)
+  expect(widths.kept / widths.track).toBeCloseTo(685_900_104_487 / 2_489_056_686_785, 1)
+  expect(widths.kept + widths.freed).toBeGreaterThan(widths.track - 4)
+  // Stripes and system colours are no ground for words; the figure is at the head of the card too.
+  const freed = compare.locator('.size-meter-freed')
+  await expect(freed).toBeVisible()
+  await page.emulateMedia({ forcedColors: 'active' })
+  await expect(freed).toBeHidden()
+})
+
+test('a recent result shows its sizes and age in full in the narrowest card a laptop gives it', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 })
+  await mockDashboard(page, {
+    results: [{ jobId: 1, mediaFileId: 1, relativePath: 'TV/Harborlight/Harborlight - S02E07 - The Long Tide WEBDL-1080p.mkv', libraryId: 1, libraryName: 'TV', sourceSizeBytes: 1_932_735_283, outputSizeBytes: 566_231_040, vmafHarmonicMean: 95, videoEncoder: 'libx265', workerName: null, finishedAt: new Date(Date.now() - 12 * 60_000).toISOString() }],
+  })
+  await page.goto('/#/')
+  const recent = page.getByRole('region', { name: 'Recent results', exact: true })
+  const row = recent.getByRole('row').filter({ has: page.locator('time') }).first()
+  for (const text of [row.getByText('→'), row.locator('time')]) {
+    await expect(text).toBeVisible()
+    expect(await text.evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true)
+  }
+  // The column names are there for a screen reader and take no room.
+  await expect(recent.getByRole('columnheader', { name: 'Title' })).toBeAttached()
+  expect((await recent.locator('thead').boundingBox())!.height).toBeLessThan(2)
+})
+
+const PANELS = ['Total space saved', 'In flight', 'Fleet', 'Saved per day', 'Recent results']
+
+for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 844 }]) {
+  test(`every panel explains itself a tap away, inside the window, at ${viewport.width}px`, async ({ page }) => {
+    await page.setViewportSize(viewport)
+    await mockDashboard(page, { workersAvailable: true, queue: { runningJobs: 1 }, jobs: [liveJob()] })
+    await page.goto('/#/')
+    await expect(page.getByRole('region', { name: 'Total space saved' })).toBeVisible()
+
+    for (const name of PANELS) {
+      const panel = page.getByRole('region', { name, exact: true })
+      const help = panel.getByRole('button', { name: `About: ${name}`, exact: true })
+      await help.scrollIntoViewIfNeeded()
+      await help.click()
+      const tip = page.locator(`[id="${await help.getAttribute('aria-describedby')}"]`)
+      await expect(tip).toBeVisible()
+      await expect(help).toHaveAccessibleDescription(/\w{4,}/)
+      // Drawn over the card, never cut by it, and wholly inside the window.
+      const box = (await tip.boundingBox())!
+      expect(box.x).toBeGreaterThanOrEqual(0)
+      expect(box.y).toBeGreaterThanOrEqual(0)
+      expect(box.x + box.width).toBeLessThanOrEqual(viewport.width)
+      expect(box.y + box.height).toBeLessThanOrEqual(viewport.height)
+      const covering = await tip.evaluate((element) => {
+        const rect = element.getBoundingClientRect()
+        const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + Math.min(rect.height / 2, 20))
+        return element.contains(hit)
+      })
+      expect(covering, `${name} help is on top`).toBe(true)
+
+      await page.keyboard.press('Escape')
+      await page.mouse.move(0, 0)
+      await expect(tip).toBeHidden()
+    }
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0)
+  })
+}
+
+test('panel help says what the grey and coloured parts of each bar mean', async ({ page }) => {
+  await mockDashboard(page, { workersAvailable: true })
+  await page.goto('/#/')
+  const described = async (name: string) => {
+    const help = page.getByRole('region', { name, exact: true }).getByRole('button', { name: `About: ${name}`, exact: true })
+    const id = await help.getAttribute('aria-describedby')
+    return page.locator(`[id="${id}"]`).textContent()
+  }
+  expect(await described('Total space saved')).toMatch(/grey is space still used on disk and colour is space freed/)
+  expect(await described('In flight')).toMatch(/colour is done, grey is still to do/)
+  expect(await described('Fleet')).toMatch(/grey segments are spare/)
+  expect(await described('Recent results')).toMatch(/grey is the new file's size and colour is the space saved/)
+  // The bars' key is on screen too, not only behind a button.
+  await expect(page.locator('[data-savings-legend]')).toHaveText(/On disk\s*Freed/)
+})
+
+test('a second tap on a touch screen closes the help it opened', async ({ browser }) => {
+  const context = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true })
+  const page = await context.newPage()
+  await mockDashboard(page)
+  await page.goto('/#/')
+  const panel = page.getByRole('region', { name: 'Total space saved' })
+  const help = panel.getByRole('button', { name: 'About: Total space saved', exact: true })
+  const tip = page.locator(`[id="${await help.getAttribute('aria-describedby')}"]`)
+  await help.tap()
+  await expect(tip).toBeVisible()
+  await help.tap()
+  await expect(tip).toBeHidden()
+  await context.close()
+})
+
+test('pointing at a bar says what its parts are, with its own figures', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 })
+  const workers = [{
+    id: 1, name: 'Studio Mac', operatingSystem: 'macOS', online: true, revokedAt: null, drainRequestedAt: null,
+    cpuBusyFraction: 0.62, gpuBusyFraction: null, freeScratchBytes: 400e9, activeJobs: [], lastProblem: null, lastProblemAt: null, lastSeenAt: null,
+  }]
+  await mockDashboard(page, {
+    workersAvailable: true,
+    workers,
+    queue: { runningJobs: 1 },
+    jobs: [liveJob()],
+    results: [{ jobId: 1, mediaFileId: 1, relativePath: 'Films/Lumen Coast (2024)/Lumen Coast.mkv', libraryId: 1, libraryName: 'Films', sourceSizeBytes: 20 * 2 ** 30, outputSizeBytes: 8 * 2 ** 30, vmafHarmonicMean: 95, videoEncoder: 'libx265', workerName: null, finishedAt: new Date().toISOString() }],
+  })
+  await page.goto('/#/')
+  const hint = page.locator('.bar-hint')
+
+  await page.locator('[data-savings-compare] [data-size-meter]').hover()
+  await expect(hint).toBeVisible()
+  await expect(hint).toHaveText('639 GB kept (grey) · 1.6 TB saved (colour), from 2.3 TB')
+
+  await page.locator('.flight-foot').hover()
+  await expect(hint).toHaveText(/^68% done \(colour\) · 32% to go \(grey\)/)
+
+  const mac = page.locator('[data-fleet-machine]').filter({ hasText: 'Studio Mac' })
+  await mac.getByText('62%', { exact: true }).hover()
+  await expect(hint).toHaveText('CPU 62% busy (lit) · 38% spare (grey)')
+  await mac.getByText('Unknown', { exact: true }).locator('..').hover()
+  await expect(hint).toHaveText('GPU: this machine does not report it')
+
+  const recent = page.getByRole('region', { name: 'Recent results', exact: true })
+  await recent.locator('[data-size-meter]').first().hover()
+  await expect(hint).toHaveText('8.0 GB kept (grey) · 12 GB saved (colour), from 20 GB')
+  // Kept inside the window, and gone once the pointer leaves the bar.
+  const box = (await hint.boundingBox())!
+  expect(box.x + box.width).toBeLessThanOrEqual(1280)
+  await page.mouse.move(0, 0)
+  await expect(hint).toBeHidden()
 })

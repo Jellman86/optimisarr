@@ -19,6 +19,7 @@ internal sealed class OwnedScratchWorkspace : IAsyncDisposable
     private readonly string _marker;
     private readonly string _nonce;
     private readonly FileGeneration _markerGeneration;
+    private readonly Func<string, bool>? _isDirectoryReserved;
     private readonly Dictionary<string, FileGeneration?> _files = new(OperatingSystem.IsLinux()
         ? StringComparer.Ordinal : StringComparer.OrdinalIgnoreCase);
 
@@ -28,21 +29,24 @@ internal sealed class OwnedScratchWorkspace : IAsyncDisposable
     public string Root { get; }
 
     private OwnedScratchWorkspace(IServiceScopeFactory scopes, FileOperationClaims claims, string workRoot,
-        int jobId, int attempt, Job owner, string root, string marker, string nonce, FileGeneration markerGeneration, ILogger logger)
+        int jobId, int attempt, Job owner, string root, string marker, string nonce, FileGeneration markerGeneration,
+        ILogger logger, Func<string, bool>? isDirectoryReserved)
     {
         _scopes = scopes; _claims = claims; _workRoot = workRoot; _jobId = jobId; _attempt = attempt;
         _owner = new(owner.MediaFileId, owner.LibraryId, owner.Type, owner.CalibrationSessionId);
         Root = root; _marker = marker; _nonce = nonce; _markerGeneration = markerGeneration; _logger = logger;
+        _isDirectoryReserved = isDirectoryReserved;
     }
 
     public static async Task<OwnedScratchWorkspace> CreateAsync(
         IServiceScopeFactory scopes, FileOperationClaims claims, string workRoot, int jobId, int attempt,
-        string parent, string purpose, ILogger logger, CancellationToken token)
+        string parent, string purpose, ILogger logger, CancellationToken token,
+        Func<string, bool>? isDirectoryReserved = null)
     {
         if (!OwnedScratchNames.Purposes.Contains(purpose)) throw new ArgumentException("Unknown scratch purpose.", nameof(purpose));
         await using var scope = scopes.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<OptimisarrDbContext>();
-        await using var write = await db.BeginDiagnosticWriteAsync(token);
+        await using var write = await db.BeginWriteAsync(token);
         var job = await db.Jobs.AsNoTracking().SingleOrDefaultAsync(j => j.Id == jobId, token);
         if (job is null || job.ExecutionAttempt != attempt
             || job.Status is not (JobStatus.Probing or JobStatus.Transcoding or JobStatus.Verifying))
@@ -56,7 +60,10 @@ internal sealed class OwnedScratchWorkspace : IAsyncDisposable
         };
         parent = Path.GetFullPath(parent);
         if (!SamePath(parent, ownerRoot) && !WorkPaths.IsUnderRoot(ownerRoot, parent)) throw new FileCleanupDeferredException();
-        using var held = await FileMutationGuard.TryAcquireRecursiveCleanupAsync(db, claims, token, parent);
+        var sourcePath = await db.MediaFiles.AsNoTracking().Where(f => f.Id == job.MediaFileId)
+            .Select(f => f.Path).SingleOrDefaultAsync(token);
+        using var held = await FileMutationGuard.TryAcquireScopedAsync(db, claims, job.MediaFileId,
+            [parent], sourcePath is null ? null : [sourcePath], token);
         if (held is null) throw new FileCleanupDeferredException();
         var libraries = await db.Libraries.AsNoTracking().Select(l => l.Path).ToListAsync(token);
         if (libraries.Any(p => SamePath(p, parent) || WorkPaths.IsUnderRoot(p, parent))) throw new FileCleanupDeferredException();
@@ -75,7 +82,7 @@ internal sealed class OwnedScratchWorkspace : IAsyncDisposable
         using (var writer = new StreamWriter(stream)) writer.Write(nonce);
         var generation = FileGeneration.Read(marker) ?? throw new FileCleanupDeferredException();
         await write.CommitAsync(token);
-        return new(scopes, claims, workRoot, jobId, attempt, job, root, marker, nonce, generation, logger);
+        return new(scopes, claims, workRoot, jobId, attempt, job, root, marker, nonce, generation, logger, isDirectoryReserved);
     }
 
     /// <summary>Called after process exit/reaping, before any measurement that could observe a changed file.</summary>
@@ -96,7 +103,7 @@ internal sealed class OwnedScratchWorkspace : IAsyncDisposable
         {
             await using var scope = _scopes.CreateAsyncScope();
             var db = scope.ServiceProvider.GetRequiredService<OptimisarrDbContext>();
-            await using var write = await db.BeginDiagnosticWriteAsync();
+            await using var write = await db.BeginWriteAsync();
             var job = await db.Jobs.AsNoTracking().SingleOrDefaultAsync(j => j.Id == _jobId, CancellationToken.None);
             if (!OwnerMatches(job)) return false;
             var deleted = await QueueOutputCleanup.TryDiscardScratchAsync(db, _claims, job!, path, _workRoot,
@@ -122,16 +129,35 @@ internal sealed class OwnedScratchWorkspace : IAsyncDisposable
                 if (!await TryDeleteAsync(path)) return;
             await using var scope = _scopes.CreateAsyncScope();
             var db = scope.ServiceProvider.GetRequiredService<OptimisarrDbContext>();
-            await using var write = await db.BeginDiagnosticWriteAsync();
+            await using var write = await db.BeginWriteAsync();
             var job = await db.Jobs.AsNoTracking().SingleOrDefaultAsync(j => j.Id == _jobId, CancellationToken.None);
             if (!OwnerMatches(job) || _files.Count != 0 || !MarkerMatches()) return;
+            // Acquire one scoped claim covering both marker deletion and non-recursive directory
+            // removal so another thread cannot slip in between deleting the marker and Root.
+            var sourcePath = await db.MediaFiles.AsNoTracking().Where(f => f.Id == _owner.MediaFileId)
+                .Select(f => f.Path).SingleOrDefaultAsync(CancellationToken.None);
+            using var held = await FileMutationGuard.TryAcquireScopedAsync(db, _claims, _owner.MediaFileId,
+                [Root, _marker], sourcePath is null ? null : [sourcePath], default);
+            if (held is null) return;
             // Only the marker may remain. Foreign files, nested folders and changed generations
             // retain the workspace rather than broadening the scope of this disposal.
             if (Directory.EnumerateFileSystemEntries(Root).Any(p => !SamePath(p, _marker))) return;
-            if (!await QueueOutputCleanup.TryDiscardScratchAsync(db, _claims, job!, _marker, _workRoot, MarkerMatches, default)) return;
-            using var held = await FileMutationGuard.TryAcquireRecursiveCleanupAsync(db, _claims, default, Root);
-            if (held is null) return;
+            if (!await QueueOutputCleanup.TryDiscardScratchWithHeldGuardAsync(db, _claims, job!, _marker, _workRoot, MarkerMatches, default)) return;
+            var protectedPaths = (await db.Jobs.AsNoTracking().Where(j => j.WorkOutputPath != null)
+                    .Select(j => j.WorkOutputPath!).ToListAsync(CancellationToken.None))
+                .Concat(await db.Libraries.AsNoTracking().Select(l => l.Path).ToListAsync(CancellationToken.None))
+                .Concat(await db.JobLeases.AsNoTracking().Where(l => l.State == Core.Workers.LeaseState.Held && l.ResultUploadPath != null)
+                    .Select(l => l.ResultUploadPath!).ToListAsync(CancellationToken.None))
+                .Concat((await db.Replacements.AsNoTracking()
+                    .Where(r => r.Status != ReplacementStatus.Purged && r.Status != ReplacementStatus.RolledBack)
+                    .Select(r => new { r.OriginalPath, r.QuarantinePath, r.FinalPath }).ToListAsync(CancellationToken.None))
+                    .SelectMany(r => new[] { r.OriginalPath, r.QuarantinePath, r.FinalPath }))
+                .Where(p => !string.IsNullOrWhiteSpace(p))
+                .ToArray();
             Directory.Delete(Root, recursive: false);
+            WorkPaths.PruneEmptyAncestors(_workRoot, Root, directory =>
+                _isDirectoryReserved?.Invoke(directory) == true
+                || protectedPaths.Any(p => ContainsPathFailClosed(directory, p)));
             await write.CommitAsync();
         }
         catch (Exception ex) when (ex is System.Data.Common.DbException or IOException or UnauthorizedAccessException or InvalidOperationException)
@@ -160,6 +186,15 @@ internal sealed class OwnedScratchWorkspace : IAsyncDisposable
 
     private static bool SamePath(string a, string b) => string.Equals(Path.GetFullPath(a), Path.GetFullPath(b),
         OperatingSystem.IsLinux() ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase);
+
+    private static bool ContainsPathFailClosed(string directory, string candidate)
+    {
+        try { return SamePath(directory, candidate) || WorkPaths.IsUnderRoot(directory, candidate); }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return true;
+        }
+    }
 
     private sealed record FileGeneration(string Identity, long Length, long ModifiedTicks)
     {

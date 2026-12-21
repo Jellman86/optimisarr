@@ -18,9 +18,11 @@ internal sealed class StartupWorkRecovery(
         string? Output, long? OutputSize, Guid? Session, string? Source, string? Error, double Progress);
     private Dictionary<int, Snapshot>? _pending;
     private Dictionary<string, DateTime>? _orphans;
-    // Interrupted jobs' own sample workspaces still to reclaim, retried until removed or ineligible.
-    private readonly Dictionary<string, int> _workspaces = new(OperatingSystem.IsLinux()
+    private sealed record TrackedWorkspace(int JobId, bool Terminal, int ExecutionAttempt);
+    // Interrupted or terminal jobs' own sample workspaces still to reclaim, retried until removed or ineligible.
+    private readonly Dictionary<string, TrackedWorkspace> _workspaces = new(OperatingSystem.IsLinux()
         ? StringComparer.Ordinal : StringComparer.OrdinalIgnoreCase);
+    private bool _terminalWorkspacesCaptured;
     private static readonly StringComparison PathComparison = OperatingSystem.IsLinux()
         ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
 
@@ -31,7 +33,7 @@ internal sealed class StartupWorkRecovery(
         if (_pending is { Count: 0 } && _orphans is { Count: 0 } && _workspaces.Count == 0) return new(true, false);
         await using var scope = scopeFactory.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<OptimisarrDbContext>();
-        await using var write = await db.BeginDiagnosticWriteAsync(token);
+        await using var write = await db.BeginWriteAsync(token);
         var jobs = await db.Jobs.AsNoTracking().ToListAsync(token);
         var sources = await db.MediaFiles.AsNoTracking().ToDictionaryAsync(f => f.Id, f => f.Path, token);
         var leased = (await db.JobLeases.AsNoTracking().Where(l => l.State != LeaseState.Released
@@ -43,6 +45,13 @@ internal sealed class StartupWorkRecovery(
         var ownedAtCapture = jobs.Where(j => OwnsScratch(j, leased)).Select(j => j.MediaFileId).ToHashSet();
         _orphans ??= WorkPaths.FindStaleOrphanDirectories(workRoot, ownedAtCapture, DateTime.UtcNow.AddDays(-7))
             .ToDictionary(p => p, Directory.GetLastWriteTimeUtc);
+        if (!_terminalWorkspacesCaptured)
+        {
+            var found = TerminalWorkspaces(jobs, leased).ToList();
+            foreach (var (workspace, entry) in found)
+                _workspaces.TryAdd(workspace, entry);
+            _terminalWorkspacesCaptured = true;
+        }
         using var held = await FileMutationGuard.TryAcquireRecursiveCleanupAsync(db, claims, token, workRoot);
         if (held is null) return new(false, false);
 
@@ -121,7 +130,7 @@ internal sealed class StartupWorkRecovery(
             changed = true;
             if (job.Type == JobType.Normal)
                 foreach (var workspace in InterruptedWorkspaces(job.Id, WorkOutputRoot.ForMediaFile(workRoot, job.MediaFileId)))
-                    _workspaces.TryAdd(workspace, job.Id);
+                    _workspaces.TryAdd(workspace, new(job.Id, Terminal: false, job.ExecutionAttempt));
         }
 
         if (_workspaces.Count > 0)
@@ -132,14 +141,29 @@ internal sealed class StartupWorkRecovery(
                 .Select(l => l.ResultUploadPath!).ToListAsync(token);
             var referenced = libraries.Concat(retainedPaths).Concat(uploads)
                 .Concat(jobs.Select(j => j.WorkOutputPath).OfType<string>()).ToArray();
-            foreach (var (workspace, jobId) in _workspaces.ToArray())
+            foreach (var (workspace, entry) in _workspaces.ToArray())
             {
                 token.ThrowIfCancellationRequested();
-                // Ineligible or referenced folders are kept for good; only a failed removal retries.
-                if (!IsReclaimable(workspace, jobId) || referenced.Any(p => Overlaps(workspace, p)) || RemoveTree(workspace))
+                var owner = jobs.Find(j => j.Id == entry.JobId);
+                var ownerEligible = owner is { Type: JobType.Normal }
+                    && !leased.Contains(owner.Id)
+                    && (entry.Terminal
+                        ? owner.Status is JobStatus.Completed or JobStatus.Failed or JobStatus.Cancelled
+                        : owner.ExecutionAttempt == entry.ExecutionAttempt
+                            && owner.Status is JobStatus.Queued or JobStatus.AwaitingVerification
+                                or JobStatus.Failed or JobStatus.Cancelled or JobStatus.Completed);
+                // Ineligible, active, or referenced folders are retired without touching disk or
+                // pruning parents; only an actual failed removal retries on a later pass.
+                if (!ownerEligible || !IsReclaimable(workspace, entry.JobId) || referenced.Any(p => Overlaps(workspace, p)))
                 {
-                    if (!Directory.Exists(workspace))
-                        logger.LogInformation("Startup reclaimed interrupted scratch for job {JobId} at {Path}", jobId, workspace);
+                    _workspaces.Remove(workspace);
+                    continue;
+                }
+                if (RemoveTree(workspace))
+                {
+                    WorkPaths.PruneEmptyAncestors(workRoot, workspace, directory =>
+                        directoryInUse(directory) || referenced.Any(p => Contains(directory, p)));
+                    logger.LogInformation("Startup reclaimed scratch workspace for job {JobId} at {Path}", entry.JobId, workspace);
                     _workspaces.Remove(workspace);
                 }
             }
@@ -245,6 +269,60 @@ internal sealed class StartupWorkRecovery(
         }
     }
 
+    /// <summary>
+    /// Reclaims nonce-verified sample workspaces left behind by terminal Normal jobs whose
+    /// live disposal was deferred (for example during a brief reservation or prior version).
+    /// Only workspaces whose folder job ID matches an actual terminal, unleased Normal job for
+    /// that media folder qualify; unknown job IDs and active jobs are never touched.
+    /// </summary>
+    private IEnumerable<(string Workspace, TrackedWorkspace Entry)> TerminalWorkspaces(List<Job> jobs, HashSet<int> leased)
+    {
+        var terminalByMedia = jobs
+            .Where(j => j.Type == JobType.Normal
+                && j.Status is JobStatus.Completed or JobStatus.Failed or JobStatus.Cancelled
+                && !leased.Contains(j.Id))
+            .GroupBy(j => j.MediaFileId);
+        var found = new List<(string, TrackedWorkspace)>();
+        foreach (var group in terminalByMedia)
+        {
+            var ownerRoot = WorkOutputRoot.ForMediaFile(workRoot, group.Key);
+            if (!Directory.Exists(ownerRoot) || !AncestorsAreLinkFree(Path.Combine(ownerRoot, "workspace")))
+                continue;
+            var attemptsByJob = group.ToDictionary(j => j.Id, j => j.ExecutionAttempt);
+            foreach (var (directory, jobId) in OwnedWorkspaceCandidatesForJobs(ownerRoot, attemptsByJob.Keys.ToHashSet(), depth: 0))
+            {
+                if (IsReclaimable(directory, jobId))
+                    found.Add((directory, new(jobId, Terminal: true, attemptsByJob[jobId])));
+            }
+        }
+        return found;
+    }
+
+    private static IEnumerable<(string Directory, int JobId)> OwnedWorkspaceCandidatesForJobs(
+        string directory, HashSet<int> jobIds, int depth)
+    {
+        if (depth > 16) yield break;
+        string[] children;
+        try { children = Directory.GetDirectories(directory); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { yield break; }
+        foreach (var child in children)
+        {
+            FileAttributes attributes;
+            try { attributes = File.GetAttributes(child); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { continue; }
+            if ((attributes & FileAttributes.ReparsePoint) != 0) continue;
+            if (OwnedScratchNames.TryParse(Path.GetFileName(child), out var parsedJobId, out _))
+            {
+                if (jobIds.Contains(parsedJobId)) yield return (child, parsedJobId);
+            }
+            else
+            {
+                foreach (var nested in OwnedWorkspaceCandidatesForJobs(child, jobIds, depth + 1))
+                    yield return nested;
+            }
+        }
+    }
+
     private static IEnumerable<string> OwnedWorkspaceCandidates(string directory, int jobId, int depth)
     {
         // Work trees mirror library folders, so a bounded walk is enough; links are never followed.
@@ -262,12 +340,19 @@ internal sealed class StartupWorkRecovery(
 
     private bool AncestorsAreLinkFree(string path)
     {
-        for (var parent = Path.GetDirectoryName(Path.GetFullPath(path)); parent is not null
-            && Contains(workRoot, parent); parent = Path.GetDirectoryName(parent))
+        try
         {
-            if (Directory.Exists(parent) && (File.GetAttributes(parent) & FileAttributes.ReparsePoint) != 0) return false;
+            for (var parent = Path.GetDirectoryName(Path.GetFullPath(path)); parent is not null
+                && Contains(workRoot, parent); parent = Path.GetDirectoryName(parent))
+            {
+                if (Directory.Exists(parent) && (File.GetAttributes(parent) & FileAttributes.ReparsePoint) != 0) return false;
+            }
+            return true;
         }
-        return true;
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
     }
 
     private bool AncestorsAreSafe(string path)

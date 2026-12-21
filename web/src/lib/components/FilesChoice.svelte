@@ -132,7 +132,7 @@
           <input
             type="radio"
             name={`${id}-files-choice`}
-            class="mt-1 h-4 w-4 flex-shrink-0 accent-accent-fill"
+            class="radio mt-1"
             value={option.value}
             checked={selected}
             aria-labelledby={`${id}-${option.value}-label`}

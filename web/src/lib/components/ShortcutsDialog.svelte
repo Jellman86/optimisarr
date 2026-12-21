@@ -47,9 +47,7 @@
   }
 </script>
 
-<DetailDialog id="shortcuts-dialog" title={i18n.m.shortcuts.title} titleId="shortcuts-title" closeLabel={i18n.m.shortcuts.close} {onclose}>
-  {#snippet meta()}<span>{i18n.m.shortcuts.subtitle}</span>{/snippet}
-
+<DetailDialog id="shortcuts-dialog" title={i18n.m.shortcuts.title} titleId="shortcuts-title" subtitle={i18n.m.shortcuts.subtitle} closeLabel={i18n.m.shortcuts.close} {onclose}>
   <div class="gap-10 sm:columns-2">
     {#each groups as group (group.id)}
       <section class="mb-6 break-inside-avoid last:mb-0" aria-labelledby={group.id}>

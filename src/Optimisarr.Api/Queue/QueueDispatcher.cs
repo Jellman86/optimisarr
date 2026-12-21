@@ -4,10 +4,10 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using Microsoft.AspNetCore.SignalR;
 using Microsoft.EntityFrameworkCore;
+using Optimisarr.Api.Logging;
 using Optimisarr.Api.Library;
 using Optimisarr.Api.Deduplication;
 using Optimisarr.Api.Diagnostics;
-using Optimisarr.Core.Diagnostics;
 using Optimisarr.Api.Realtime;
 using Optimisarr.Api.Replacement;
 using Optimisarr.Api.Workers;
@@ -47,11 +47,11 @@ public sealed partial class QueueDispatcher(
     ActiveEncodeRegistry encodes,
     FileOperationClaims claims,
     PerceptualResourceAdmission perceptualResources,
+    JobLogStore jobLogs,
     ILogger<QueueDispatcher> logger) : BackgroundService
 {
     private readonly LocalCapacityBackoff _nativeCapacityHolds = new(TimeProvider.System);
     internal bool IsLocallyHeldForCapacity(int jobId, int attempt) => _nativeCapacityHolds.IsHeld(jobId, attempt);
-    private readonly DiagnosticSchedulingCapture _diagnosticScheduling = new();
     private static readonly TimeSpan PollInterval = TimeSpan.FromSeconds(3);
     private const int MaxAttempts = 3;
 
@@ -73,6 +73,7 @@ public sealed partial class QueueDispatcher(
         new(scopeFactory, _workRoot, claims, logger, IsWorkDirectoryReserved);
     private sealed record ActiveWork(CancellationTokenSource Cancellation, WorkloadLane Lane);
     private readonly ConcurrentDictionary<int, ActiveWork> _running = new();
+    private readonly ConcurrentDictionary<int, byte> _autoReplacing = new();
     private int? _lastStartedLibraryId;
     private WorkloadLane? _lastStartedVideoClass;
     private WorkloadSlots RunningSlots() => new(
@@ -100,6 +101,9 @@ public sealed partial class QueueDispatcher(
         try { _wake.Release(); }
         catch (SemaphoreFullException) { /* already signalled */ }
     }
+
+    /// <summary>Whether this process is still working on the job, including while it is stopping.</summary>
+    public bool IsRunning(int jobId) => _running.ContainsKey(jobId);
 
     /// <summary>Stops the ffmpeg process backing a running job, if any.</summary>
     public void RequestCancel(int jobId)
@@ -254,7 +258,8 @@ public sealed partial class QueueDispatcher(
                     AutoReplacePolicy.ReplacesAutomatically(candidate.AutoReplace, candidate.MoveOnComplete),
                     queueSettings.DryRunMode,
                     pauseManager.IsPaused,
-                    candidate.SuperResolutionApplied))
+                    candidate.SuperResolutionApplied,
+                    alreadyReplacing: _autoReplacing.ContainsKey(candidate.Id)))
                 .OrderBy(candidate => candidate.Id)
                 .Take(AutoReplaceReconcileBatch)
                 .Select(candidate => candidate.Id)
@@ -288,9 +293,7 @@ public sealed partial class QueueDispatcher(
             }
             else if (result.Kind == ReplacementResultKind.AlreadyCompleted)
             {
-                logger.LogDebug(
-                    "Job {JobId}: auto-replace reconciliation observed a replacement already completed by another caller.",
-                    jobId);
+                // Already replaced concurrently; nothing left to do or record in the job log.
             }
             else if (result.Permanent)
             {
@@ -436,8 +439,6 @@ public sealed partial class QueueDispatcher(
         var policy = EvaluateDispatchPolicy(settings, activity, hasActivityBypass);
         if (!policy.CanStart)
         {
-            await CaptureSchedulingAsync(DiagnosticSchedulingSnapshot.Create(false, pauseManager.IsPaused,
-                activity.Active && !hasActivityBypass, queued.Count, null, null, null, remoteWorkersOn, aWorkerCouldTakeWork), stoppingToken);
             logger.LogDebug("Queue dispatch paused: {Reason}", policy.BlockedReason);
             return;
         }
@@ -498,9 +499,6 @@ public sealed partial class QueueDispatcher(
         var toStart = JobScheduler.SelectJobsByWorkload(runnable, running, limits,
             mediaServicesActive: activity.Active, lastStartedLibraryId: _lastStartedLibraryId,
             lastStartedVideoClass: _lastStartedVideoClass);
-
-        await CaptureSchedulingAsync(DiagnosticSchedulingSnapshot.Create(true, false, false, queued.Count,
-            withinWindow.Count, runnable.Count, toStart.Count, remoteWorkersOn, aWorkerCouldTakeWork), stoppingToken);
 
         // Say why nothing started, when something plainly could have.
         //
@@ -586,7 +584,7 @@ public sealed partial class QueueDispatcher(
         {
             await using var scope = scopeFactory.CreateAsyncScope();
             var db = scope.ServiceProvider.GetRequiredService<OptimisarrDbContext>();
-            await using var write = await db.BeginDiagnosticWriteAsync(cancellationToken);
+            await using var write = await db.BeginWriteAsync(cancellationToken);
             var job = await db.Jobs.FirstOrDefaultAsync(j => j.Id == jobId, cancellationToken);
             if (job is null || job.Status != JobStatus.Queued)
             {
@@ -660,7 +658,7 @@ public sealed partial class QueueDispatcher(
         {
             await using var scope = scopeFactory.CreateAsyncScope();
             var db = scope.ServiceProvider.GetRequiredService<OptimisarrDbContext>();
-            await using var write = await db.BeginDiagnosticWriteAsync(cancellationToken);
+            await using var write = await db.BeginWriteAsync(cancellationToken);
             var job = await db.Jobs.FirstOrDefaultAsync(j => j.Id == jobId, cancellationToken);
             if (job is null || job.Status != JobStatus.AwaitingVerification)
             {
@@ -693,8 +691,9 @@ public sealed partial class QueueDispatcher(
     /// bound evidence without repeating media checks; older leases run the full server verification
     /// path. Neither route can replace a source until every required gate passes.
     /// </summary>
-    private async Task VerifyDeliveredAsync(int jobId, int executionAttempt, CancellationToken cancellationToken)
+    internal async Task VerifyDeliveredAsync(int jobId, int executionAttempt, CancellationToken cancellationToken)
     {
+        using var jobLog = jobLogs.EnterJob(jobId);
         try
         {
             string? candidatePath;
@@ -820,7 +819,8 @@ public sealed partial class QueueDispatcher(
                 // cannot happen on the worker, so it is a requeue with software decode required.
                 softwareDecodeRetryAvailable: deliveredLease!.HardwareDecoder is not null,
                 remoteQuality: delivered.Accepted,
-                remoteEvidence: fullEvidence);
+                remoteEvidence: fullEvidence,
+                encodedRemotely: true);
             if (disposition == VerificationDisposition.RetryWithSoftwareDecode)
             {
                 if (!await RetryAfterCleanupAsync(jobId, executionAttempt, candidatePath, job =>
@@ -1035,6 +1035,7 @@ public sealed partial class QueueDispatcher(
 
     internal async Task RunJobAsync(int jobId, int executionAttempt, CancellationToken cancellationToken)
     {
+        using var jobLog = jobLogs.EnterJob(jobId);
         var nativeReservations = new List<IDisposable>();
         try
         {
@@ -1209,7 +1210,8 @@ public sealed partial class QueueDispatcher(
                     hardwareEncoder,
                     cancellationToken,
                     maxCandidateBytes: maxCandidateBytes,
-                    minCandidateBytes: minCandidateBytes);
+                    minCandidateBytes: minCandidateBytes,
+                    ffmpegOverride: spec.Kind == MediaKind.Image ? transcodeOptions.EffectiveImageFfmpeg : null);
             }
 
             // Hardware decode and hardware tone-map support vary by source, driver, and FFmpeg
@@ -1226,7 +1228,7 @@ public sealed partial class QueueDispatcher(
                     "Job {JobId}: hardware decode or tone mapping failed; retrying with the software path. ffmpeg: {Error}",
                     jobId, run.Error);
                 if (!await RetryAfterCleanupAsync(jobId, executionAttempt, spec.OutputPath, _ => { }, cancellationToken,
-                    rejectedProcessLog: run.Log, rejectedError: FfmpegErrorInterpreter.Explain(run.Error) ?? run.Error)) return;
+                    rejectedError: FfmpegErrorInterpreter.Explain(run.Error) ?? run.Error)) return;
                 arguments = softwareArguments;
                 preparedWork = preparedWork with
                 {
@@ -1251,7 +1253,8 @@ public sealed partial class QueueDispatcher(
                     hardwareEncoder,
                     cancellationToken,
                     maxCandidateBytes: maxCandidateBytes,
-                    minCandidateBytes: minCandidateBytes);
+                    minCandidateBytes: minCandidateBytes,
+                    ffmpegOverride: spec.Kind == MediaKind.Image ? transcodeOptions.EffectiveImageFfmpeg : null);
             }
 
             // QSV stops at the same frame every time on a source whose picture times jump, so the
@@ -1534,7 +1537,8 @@ public sealed partial class QueueDispatcher(
                 var reference = await imageReference.CreateAsync(
                     work.Original.Path,
                     referencePath,
-                    cancellationToken);
+                    cancellationToken,
+                    work.Spec.ImageTileGridGroupIndex);
                 if (!reference.Created)
                 {
                     throw new InvalidOperationException(
@@ -1645,6 +1649,7 @@ public sealed partial class QueueDispatcher(
         bool forceStrictVerification = false,
         string? vmafModel = null)
     {
+        using var jobLog = jobLogs.EnterJob(jobId);
         JobWork? prepared;
         try
         {
@@ -1860,7 +1865,7 @@ public sealed partial class QueueDispatcher(
     {
         await using var scope = scopeFactory.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<OptimisarrDbContext>();
-        await using (var write = await db.BeginDiagnosticWriteAsync(cancellationToken))
+        await using (var write = await db.BeginWriteAsync(cancellationToken))
         {
             var job = await db.Jobs.FirstOrDefaultAsync(job => job.Id == jobId && job.Status == JobStatus.Queued, cancellationToken);
             if (job is null) return;
@@ -2373,6 +2378,18 @@ public sealed partial class QueueDispatcher(
             };
         }
 
+        // Tiled still containers (such as Apple HEIC) require routing their primary Tile Grid
+        // stream group through -filter_complex rather than -map 0:v:0 (which only reads one tile).
+        if (spec.Kind == MediaKind.Image)
+        {
+            freshSourceProbe ??= await scope.ServiceProvider.GetRequiredService<IMediaProbeService>()
+                .ProbeAsync(media.Path, cancellationToken);
+            if (freshSourceProbe.Success && freshSourceProbe.TileGridStreamGroupIndex is { } tileGridIndex)
+            {
+                spec = spec with { ImageTileGridGroupIndex = tileGridIndex };
+            }
+        }
+
         // Inventory has no frame-rate field. Model selection needs a fresh rate even for MKV
         // without subtitles, otherwise high-frame-rate sources silently enter the SDR v1 path.
         var modelSourceProbe = freshSourceProbe;
@@ -2790,7 +2807,7 @@ public sealed partial class QueueDispatcher(
                     jobId, work, windows, sourceProbe, samplingDuration.Value, cancellationToken);
 
             scratch = await OwnedScratchWorkspace.CreateAsync(scopeFactory, claims, _workRoot, jobId, executionAttempt,
-                Path.GetDirectoryName(work.Spec.OutputPath)!, "adaptive-quality", logger, cancellationToken);
+                Path.GetDirectoryName(work.Spec.OutputPath)!, "adaptive-quality", logger, cancellationToken, IsWorkDirectoryReserved);
             var measured = new List<AdaptiveQualityProbe>();
             while (true)
             {
@@ -3381,7 +3398,8 @@ public sealed partial class QueueDispatcher(
         bool reportProgress = true,
         Func<double, double>? progressMap = null,
         long? maxCandidateBytes = null,
-        long? minCandidateBytes = null)
+        long? minCandidateBytes = null,
+        string? ffmpegOverride = null)
     {
         // Every attempt must recreate the directory: rejecting a candidate prunes its empty
         // parent. Reserve it before creation so another job's cleanup cannot remove it while
@@ -3390,7 +3408,7 @@ public sealed partial class QueueDispatcher(
         using var process = new Process();
         process.StartInfo = new ProcessStartInfo
         {
-            FileName = transcodeOptions.Ffmpeg,
+            FileName = string.IsNullOrWhiteSpace(ffmpegOverride) ? transcodeOptions.Ffmpeg : ffmpegOverride,
             RedirectStandardOutput = true,
             RedirectStandardError = true,
             UseShellExecute = false,
@@ -3401,6 +3419,7 @@ public sealed partial class QueueDispatcher(
             process.StartInfo.ArgumentList.Add(argument);
         }
 
+        using var trace = ToolTrace.Start(process.StartInfo);
         process.Start();
 
         // Make this ffmpeg visible to the metrics broadcaster so it can read the process's GPU
@@ -3421,7 +3440,7 @@ public sealed partial class QueueDispatcher(
             progressMap,
             stallMonitor,
             cancellationToken);
-        var stderrTask = ReadStderrAsync(process, cancellationToken);
+        var stderrTask = ReadStderrAsync(process, trace, cancellationToken);
 
         EncodeWaitResult? stopped = null;
         try
@@ -3447,6 +3466,8 @@ public sealed partial class QueueDispatcher(
 
         await progressTask;
         var stderr = await stderrTask;
+        // Stopped on purpose: the reason is recorded as the job's, not as FFmpeg failing.
+        if (stopped is null) trace.Completed(process.ExitCode);
         if (stopped?.BudgetExceededAtBytes is { } observed)
         {
             return new FfmpegRun(-1,
@@ -3664,6 +3685,7 @@ public sealed partial class QueueDispatcher(
     // identical copies of something harmless. The full log keeps every copy.
     private static async Task<FfmpegStderr> ReadStderrAsync(
         Process process,
+        ToolRun trace,
         CancellationToken cancellationToken)
     {
         var tail = new Queue<string>();
@@ -3674,6 +3696,7 @@ public sealed partial class QueueDispatcher(
         while ((line = await process.StandardError.ReadLineAsync(cancellationToken)) is not null)
         {
             log.Append(line);
+            trace.Line(line);
             if (!seen.Add(line))
             {
                 continue;
@@ -3698,13 +3721,13 @@ public sealed partial class QueueDispatcher(
         var error = FfmpegErrorInterpreter.Explain(run.Error)
             ?? run.Error
             ?? $"ffmpeg exited with code {run.ExitCode}";
-        if (await FailStoppedOutputAsync(jobId, executionAttempt, outputPath, error, run.Log, run.SizeGateFailed))
+        if (await FailStoppedOutputAsync(jobId, executionAttempt, outputPath, error, run.SizeGateFailed))
             await NotifyJobFailedAsync(jobId, error);
     }
 
     internal Task<bool> FailStoppedOutputAsync(int jobId, int executionAttempt, string outputPath,
-        string error, string? processLog, bool sizeGateFailed) =>
-        CompleteAsync(jobId, JobStatus.Failed, error: error, processLog: processLog,
+        string error, bool sizeGateFailed) =>
+        CompleteAsync(jobId, JobStatus.Failed, error: error,
             immediateAutoExclusion: sizeGateFailed ? ImmediateAutoExclusionReason.SizeSaving : ImmediateAutoExclusionReason.None,
             executionAttempt: executionAttempt, discardStoppedOutput: true, expectedOutputPath: outputPath);
 
@@ -3757,7 +3780,6 @@ public sealed partial class QueueDispatcher(
         JobStatus status,
         double? progress = null,
         string? error = null,
-        string? processLog = null,
         ImmediateAutoExclusionReason immediateAutoExclusion = ImmediateAutoExclusionReason.None,
         int? executionAttempt = null,
         bool discardStoppedOutput = false,
@@ -3769,7 +3791,7 @@ public sealed partial class QueueDispatcher(
         {
             await using var scope = scopeFactory.CreateAsyncScope();
             var db = scope.ServiceProvider.GetRequiredService<OptimisarrDbContext>();
-            await using var write = await db.BeginDiagnosticWriteAsync();
+            await using var write = await db.BeginWriteAsync();
             var job = await db.Jobs.FirstOrDefaultAsync(j => j.Id == jobId, CancellationToken.None);
             if (job is null || executionAttempt is { } expected && (job.ExecutionAttempt != expected
                     || job.Status is not (JobStatus.Probing or JobStatus.Transcoding or JobStatus.Verifying or JobStatus.Cancelled))
@@ -3781,7 +3803,7 @@ public sealed partial class QueueDispatcher(
 
             if (discardStoppedOutput && executionAttempt is { } owner)
                 await RuntimeOutputCleanup.TryDiscardAsync(db, claims, job, owner, _workRoot,
-                    IsWorkDirectoryReserved, CancellationToken.None);
+                    IsWorkDirectoryReserved, CancellationToken.None, _running.ContainsKey);
             job.Status = status;
             if (progress is { } value)
             {
@@ -3790,10 +3812,6 @@ public sealed partial class QueueDispatcher(
             if (error is not null)
             {
                 job.ErrorMessage = error;
-            }
-            if (processLog is not null)
-            {
-                job.ProcessLog = processLog;
             }
             // Classify and store the reason once, the moment it fails, so the diagnostics summary can
             // group in the database and the class is stable even if the message is later edited.
@@ -3946,6 +3964,14 @@ public sealed partial class QueueDispatcher(
         RetryWithSoftwareDecode
     }
 
+    internal static VmafAcceleration SelectServerVerificationAcceleration(
+        string? videoEncoder,
+        bool usedHardwareDecode,
+        bool encodedRemotely) =>
+        encodedRemotely
+            ? VmafAcceleration.None
+            : VmafAccelerationSelector.Select(videoEncoder, usedHardwareDecode);
+
     private async Task<VerificationDisposition> VerifyAndFinishAsync(
         int jobId,
         int executionAttempt,
@@ -3954,7 +3980,8 @@ public sealed partial class QueueDispatcher(
         CancellationToken cancellationToken,
         bool softwareDecodeRetryAvailable = false,
         RemoteQuality? remoteQuality = null,
-        RemoteVerificationEvidence? remoteEvidence = null)
+        RemoteVerificationEvidence? remoteEvidence = null,
+        bool encodedRemotely = false)
     {
         await WithJobAsync(jobId, job =>
         {
@@ -3994,7 +4021,7 @@ public sealed partial class QueueDispatcher(
             outputPath);
         await using var referenceScratch = clip is not null && VerificationClipLifecycle.DeleteReferenceAfterVerification(clip)
             ? await OwnedScratchWorkspace.CreateAsync(scopeFactory, claims, _workRoot, jobId, executionAttempt,
-                Path.GetDirectoryName(outputPath)!, "verification-reference", logger, cancellationToken)
+                Path.GetDirectoryName(outputPath)!, "verification-reference", logger, cancellationToken, IsWorkDirectoryReserved)
             : null;
         if (referenceScratch is not null) clip = clip! with
             { ReferencePath = Path.Combine(referenceScratch.Root, Path.GetFileName(clip!.ReferencePath)) };
@@ -4011,9 +4038,10 @@ public sealed partial class QueueDispatcher(
         VerificationOutcome outcome;
         using (remoteEvidence is null ? encodes.TrackVerification() : null)
         {
-            var vmafAcceleration = VmafAccelerationSelector.Select(
+            var vmafAcceleration = SelectServerVerificationAcceleration(
                 work.VideoEncoder,
-                work.UsedHardwareDecode);
+                work.UsedHardwareDecode,
+                encodedRemotely);
             outcome = await verification.VerifyAsync(
                 work.Original,
                 outputPath,
@@ -4231,7 +4259,7 @@ public sealed partial class QueueDispatcher(
         if (!await RetryAfterCleanupAsync(jobId, executionAttempt, outputPath, job =>
             JobAttemptHistory.RequeueWithoutIntelQsv(job, workerName: null, processLog, DateTimeOffset.UtcNow),
             CancellationToken.None,
-            rejectedProcessLog: processLog, rejectedError: FfmpegErrorInterpreter.Explain(error) ?? error)) return;
+            rejectedError: FfmpegErrorInterpreter.Explain(error) ?? error)) return;
         await NotifyAsync();
         Wake();
     }
@@ -4309,53 +4337,67 @@ public sealed partial class QueueDispatcher(
             return;
         }
 
-        await CompleteAsync(jobId, JobStatus.ReadyToReplace, progress: 1.0);
-
-        // Hands-off replacement, when the library opts in and dry-run mode is off. The output
-        // already passed every verification gate; ReplaceAsync still quarantines the original
-        // first and records a rollback, so the safety model holds. A failure (e.g. an unwritable
-        // folder) leaves the job ReadyToReplace for a manual retry rather than touching the original.
-        if (!requiresReview && work.AutoReplace && !dryRunMode)
+        var willAutoReplace = !requiresReview && work.AutoReplace && !dryRunMode;
+        if (willAutoReplace)
         {
-            var guarded = await pauseManager.TryRunSerialAutomaticActionAsync(async () =>
-            {
-                await using var scope = scopeFactory.CreateAsyncScope();
-                var replacement = scope.ServiceProvider.GetRequiredService<ReplacementService>();
-                return await replacement.ReplaceAutomaticallyAsync(jobId, CancellationToken.None);
-            }, CancellationToken.None);
-            if (!guarded.Started)
-            {
-                return;
-            }
+            _autoReplacing[jobId] = 0;
+        }
 
-            var result = guarded.Value!;
-            if (result.Kind == ReplacementResultKind.Success)
+        try
+        {
+            await CompleteAsync(jobId, JobStatus.ReadyToReplace, progress: 1.0);
+
+            // Hands-off replacement, when the library opts in and dry-run mode is off. The output
+            // already passed every verification gate; ReplaceAsync still quarantines the original
+            // first and records a rollback, so the safety model holds. A failure (e.g. an unwritable
+            // folder) leaves the job ReadyToReplace for a manual retry rather than touching the original.
+            if (willAutoReplace)
             {
-                logger.LogInformation("Job {JobId}: auto-replaced the original (library auto-replace).", jobId);
+                var guarded = await pauseManager.TryRunSerialAutomaticActionAsync(async () =>
+                {
+                    await using var scope = scopeFactory.CreateAsyncScope();
+                    var replacement = scope.ServiceProvider.GetRequiredService<ReplacementService>();
+                    return await replacement.ReplaceAutomaticallyAsync(jobId, CancellationToken.None);
+                }, CancellationToken.None);
+                if (!guarded.Started)
+                {
+                    return;
+                }
+
+                var result = guarded.Value!;
+                if (result.Kind == ReplacementResultKind.Success)
+                {
+                    logger.LogInformation("Job {JobId}: auto-replaced the original (library auto-replace).", jobId);
+                }
+                else if (result.Kind == ReplacementResultKind.AlreadyCompleted)
+                {
+                    // Already replaced concurrently; nothing left to do or record in the job log.
+                }
+                else if (result.Permanent)
+                {
+                    // This replacement can never succeed (see ReplacementActionResult.Permanent), so fail
+                    // the job now rather than leaving it ReadyToReplace for the reconcile sweep to retry.
+                    if (!result.FailureAlreadyRecorded)
+                        await CompleteAsync(jobId, JobStatus.Failed, error: result.Message);
+                    logger.LogWarning(
+                        "Job {JobId}: auto-replace cannot complete ({Kind}): {Message}. Marked Failed (will not retry).",
+                        jobId, result.Kind, result.Message);
+                }
+                else
+                {
+                    logger.LogWarning(
+                        "Job {JobId}: auto-replace did not complete ({Kind}): {Message}. Left ReadyToReplace for manual replace.",
+                        jobId, result.Kind, result.Message);
+                }
+                await NotifyAsync();
             }
-            else if (result.Kind == ReplacementResultKind.AlreadyCompleted)
+        }
+        finally
+        {
+            if (willAutoReplace)
             {
-                logger.LogDebug(
-                    "Job {JobId}: auto-replace observed a replacement already completed by another caller.",
-                    jobId);
+                _autoReplacing.TryRemove(jobId, out _);
             }
-            else if (result.Permanent)
-            {
-                // This replacement can never succeed (see ReplacementActionResult.Permanent), so fail
-                // the job now rather than leaving it ReadyToReplace for the reconcile sweep to retry.
-                if (!result.FailureAlreadyRecorded)
-                    await CompleteAsync(jobId, JobStatus.Failed, error: result.Message);
-                logger.LogWarning(
-                    "Job {JobId}: auto-replace cannot complete ({Kind}): {Message}. Marked Failed (will not retry).",
-                    jobId, result.Kind, result.Message);
-            }
-            else
-            {
-                logger.LogWarning(
-                    "Job {JobId}: auto-replace did not complete ({Kind}): {Message}. Left ReadyToReplace for manual replace.",
-                    jobId, result.Kind, result.Message);
-            }
-            await NotifyAsync();
         }
     }
 
@@ -4367,7 +4409,7 @@ public sealed partial class QueueDispatcher(
 
     private async Task<bool> RetryAfterCleanupAsync(int jobId, int executionAttempt, string outputPath,
         Action<Job> prepareRetry, CancellationToken token,
-        string? rejectedProcessLog = null, string? rejectedError = null)
+        string? rejectedError = null)
     {
         await _dbLock.WaitAsync(token);
         RuntimeCleanupResult result;
@@ -4375,9 +4417,10 @@ public sealed partial class QueueDispatcher(
         {
             await using var scope = scopeFactory.CreateAsyncScope();
             var db = scope.ServiceProvider.GetRequiredService<OptimisarrDbContext>();
-            await using var write = await db.BeginDiagnosticWriteAsync(token);
+            await using var write = await db.BeginWriteAsync(token);
             result = await RuntimeOutputCleanup.TryRetryAsync(db, claims, jobId, executionAttempt,
-                outputPath, _workRoot, IsWorkDirectoryReserved, prepareRetry, token, rejectedProcessLog, rejectedError);
+                outputPath, _workRoot, IsWorkDirectoryReserved, prepareRetry, token, rejectedError,
+                _running.ContainsKey);
             await write.CommitAsync(token);
         }
         finally { _dbLock.Release(); }
@@ -4673,12 +4716,6 @@ public sealed partial class QueueDispatcher(
         return await settings.GetQueueSettingsAsync(cancellationToken);
     }
 
-    private async Task CaptureSchedulingAsync(DiagnosticSchedulingSnapshot snapshot, CancellationToken token)
-    {
-        await using var scope = scopeFactory.CreateAsyncScope();
-        await _diagnosticScheduling.RecordAsync(scope.ServiceProvider.GetRequiredService<OptimisarrDbContext>(), snapshot, DateTimeOffset.UtcNow, token);
-    }
-
     private DispatchDecision EvaluateDispatchPolicy(
         QueueSettings settings,
         ActivityDecision activity,
@@ -4768,7 +4805,8 @@ public sealed partial class QueueDispatcher(
     /// </summary>
     public Task<bool> TryDiscardWorkOutputAsync(OptimisarrDbContext db, Job job, CancellationToken token) =>
         _running.ContainsKey(job.Id) ? Task.FromResult(false)
-            : QueueOutputCleanup.TryDiscardAsync(db, claims, job, _workRoot, IsWorkDirectoryReserved, token);
+            : QueueOutputCleanup.TryDiscardAsync(db, claims, job, _workRoot, IsWorkDirectoryReserved, token,
+                isJobRunning: _running.ContainsKey);
 
     // Held for as long as FFmpeg is writing into the directory. Reference counted, because two
     // concurrent jobs on the same media file legitimately share one.
@@ -4899,7 +4937,10 @@ public sealed partial class QueueDispatcher(
 }
 
 /// <summary>The ffmpeg binary used for transcoding (see OPTIMISARR_FFMPEG).</summary>
-public sealed record TranscodeOptions(string Ffmpeg);
+public sealed record TranscodeOptions(string Ffmpeg, string? ImageFfmpeg = null)
+{
+    public string EffectiveImageFfmpeg => string.IsNullOrWhiteSpace(ImageFfmpeg) ? Ffmpeg : ImageFfmpeg;
+}
 
 public sealed record QueueDispatchStatus(
     bool CanStart,

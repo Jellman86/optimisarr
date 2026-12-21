@@ -151,7 +151,17 @@ export const queue = { ...settings, canStart: true, blockedReason: null, manuall
     { lane: 'Evidence', active: 0, capacity: 2, waiting: 0, reason: null },
     { lane: 'Workers', active: 0, capacity: 2, waiting: 0, reason: null },
   ] }
-export const stats = { bytesSaved: 184e9, originalBytes: 320e9, optimisedBytes: 136e9, filesOptimised: 84, averageSavingPercent: 57.5, inQuarantine: 3, quarantineReclaimableBytes: 28e9, queued: 2, running: 1, readyToReplace: 1, failed: 1, libraries: 4, enabledLibraries: 4, discoveredFiles: 478 }
+export const stats = {
+  bytesSaved: 184e9, originalBytes: 320e9, optimisedBytes: 136e9, filesOptimised: 84, averageSavingPercent: 57.5,
+  inQuarantine: 3, quarantineReclaimableBytes: 28e9, queued: 2, running: 1, readyToReplace: 1, failed: 1,
+  libraries: 4, enabledLibraries: 4, discoveredFiles: 478,
+  byLibrary: [
+    { libraryId: 1, libraryName: 'Documentary films', mediaType: 'Film', bytesSaved: 112e9, originalBytes: 192e9, optimisedBytes: 80e9, filesOptimised: 32 },
+    { libraryId: 2, libraryName: 'Nature series', mediaType: 'Tv', bytesSaved: 54e9, originalBytes: 96e9, optimisedBytes: 42e9, filesOptimised: 38 },
+    { libraryId: 4, libraryName: 'Landscape studies', mediaType: 'Photo', bytesSaved: 12e9, originalBytes: 22e9, optimisedBytes: 10e9, filesOptimised: 9 },
+    { libraryId: 3, libraryName: 'Field recordings', mediaType: 'Music', bytesSaved: 6e9, originalBytes: 10e9, optimisedBytes: 4e9, filesOptimised: 5 },
+  ],
+}
 export const watcher = { id: 1, name: 'Living room media', type: 'Jellyfin', baseUrl: 'https://media.example.com', hasToken: true, enabled: true, refreshOnReplace: true, showViewerNames: true, createdAt: when, updatedAt: when }
 export const playbackQueue = { ...queue, canStart: false, runningJobs: 0, workloadLanes: queue.workloadLanes.map(lane=>({...lane,active:0,waiting:lane.lane==='Video'?3:0,reason:null})), blockedReason: 'Paused while Living room media is active (3 streams).', playbackHolds: [
   { watcher: watcher.name, kind: 'Movie', title: 'Lumen Coast', year: 2026, artworkUrl: '/api/playback/1/artwork', user: 'Taylor', device: 'Living room TV', paused: false },
@@ -234,3 +244,36 @@ export const imageQualityJob = { ...jobs[1], id: 42, mediaFileId: 42, status: 'V
  verificationReportJson: JSON.stringify({ checks: [{name:'Decode health',outcome:'Passed',detail:'Decoded cleanly.'}],
  imagePerceptualQuality: {measurement:{width:1920,height:1080,alpha:true,maximumAlphaError:0,score:86.412,backgroundScores:[86.412,87.008]},
  error:null,gateEnabled:true,minimumScore:80,gatePassed:true,measurementLocation:'Server'} }) }
+
+const logSetting = (value, variable) => ({ value, source: 'Default', variable, variableInvalid: false })
+export const loggingSettings = {
+  level: logSetting('Normal', 'OPTIMISARR_LOG_LEVEL'), folder: logSetting('/config/logs', 'OPTIMISARR_LOG_DIR'),
+  keepDays: logSetting(90, 'OPTIMISARR_LOG_KEEP_DAYS'), maxMegabytes: logSetting(500, 'OPTIMISARR_LOG_MAX_MB'),
+  defaultFolder: '/config/logs', storage: { folder: '/config/logs', usingFallback: false, unavailable: false, usedBytes: 39_845_888 },
+}
+
+const logLine = (time, attempt, code, text, extra = {}) =>
+  ({ time: `2026-09-17T${time}Z`, attempt, source: 'Server', level: 'Info', kind: 'Step', code, text, values: null, ...extra })
+const run = (tool, id) => ({ values: { tool, run: id } })
+export const jobLog = {
+  state: 'Available', start: 'job-2.jsonl@0', end: 'job-2.jsonl@4096', hasEarlier: false, restarted: false, problems: 2, attempts: 2, earlierText: null,
+  entries: [
+    logLine('10:02:11', 0, 'job.queued', 'Queued: Eligible for optimisation'),
+    logLine('10:02:14', 1, 'lease.claimed', 'Studio Mac took the job', { values: { machine: 'Studio Mac' } }),
+    logLine('10:02:15', 1, 'stage.FetchingSource', 'Studio Mac: receiving the original'),
+    logLine('10:04:40', 1, 'quality.chosen', 'Quality 29 chosen: VMAF 94.1, target 93', { source: 'Studio Mac' }),
+    logLine('10:04:40', 1, 'encode.started', 'Encoding with hevc_videotoolbox at quality 29', { values: { encoder: 'hevc_videotoolbox' } }),
+    logLine('10:21:07', 1, 'lease.expired', 'Studio Mac stopped responding, so its claim ended. The original is untouched', { level: 'Warning', values: { outcome: 'interrupted' } }),
+    logLine('10:21:10', 2, 'attempt.started', 'Started on this server', { values: { machine: 'Server' } }),
+    logLine('10:21:12', 2, 'encode.started', 'Encoding with libx265 at crf 22', { values: { encoder: 'libx265' } }),
+    logLine('10:21:12', 2, 'tool.started', "ffmpeg -i '/data/films/Northern Lights (2024).mkv' -c:v libx265 -crf 22 -c:a copy output.mkv", { kind: 'Command', ...run('ffmpeg', '7') }),
+    logLine('10:21:13', 2, 'tool.output', 'Stream #0:0 -> #0:0 (h264 (native) -> hevc (libx265))\nStream #0:1 -> #0:1 (copy)', { kind: 'Output', ...run('ffmpeg', '7') }),
+    logLine('11:08:30', 2, 'tool.finished', 'ffmpeg finished in 2837.4 s', { kind: 'Command', ...run('ffmpeg', '7') }),
+    logLine('11:08:31', 2, 'verify.started', 'Checking the new file against the original'),
+    logLine('11:12:02', 2, 'verify.size', 'Original 8.4 GB, new file 3.1 GB (63.1% smaller)', { kind: 'Result' }),
+    logLine('11:12:02', 2, 'verify.passed', 'Decode health passed: Every frame decoded', { kind: 'Result' }),
+    logLine('11:12:02', 2, 'verify.failed', 'Video quality failed: VMAF 91.2 is below 93', { kind: 'Result', level: 'Error' }),
+    logLine('11:12:03', 2, 'job.failed', 'Failed: Video quality was below the target. The original is untouched', { level: 'Error', values: { outcome: 'failed' } }),
+  ],
+}
+jobLog.problems = jobLog.entries.filter(entry => entry.level !== 'Info').length

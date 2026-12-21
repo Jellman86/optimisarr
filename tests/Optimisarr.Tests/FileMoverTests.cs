@@ -196,6 +196,13 @@ public sealed class FileMoverTests : IDisposable
         Assert.Contains("content", ex.Message);
     }
 
+    [Fact]
+    public void CanMoveAtomically_returns_true_for_the_same_directory_and_leaves_no_probe_files()
+    {
+        Assert.True(FileMover.CanMoveAtomically(_dir, _dir));
+        Assert.Empty(Directory.EnumerateFileSystemEntries(_dir));
+    }
+
     public void Dispose()
     {
         if (Directory.Exists(_dir))

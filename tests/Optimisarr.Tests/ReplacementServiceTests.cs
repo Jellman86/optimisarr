@@ -375,6 +375,219 @@ public sealed class ReplacementServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task Cancellation_after_output_move_restores_original_and_preserves_verified_output()
+    {
+        // Regression for #657: if a non-staged replacement is cancelled after Step 2 moves the
+        // verified output into the library, rollback must return that output to /work instead of
+        // deleting it so the operator can retry replacement without re-encoding.
+        var (original, output) = WriteFiles("CancelledAfterMove.mkv", "CancelledAfterMove.mkv", "ORIGINAL", "NEW");
+        var jobId = await SeedReadyJobAsync(original, output, true);
+        using var cancellation = new CancellationTokenSource();
+        await using (var db = new OptimisarrDbContext(_options))
+        {
+            var service = NewService(db, canMoveAtomically: (_, _) => false, moveFile: (source, destination) =>
+            {
+                var move = FileMover.Move(source, destination);
+                if (source == output) cancellation.Cancel();
+                return move;
+            });
+            var result = await service.ReplaceAsync(jobId, cancellation.Token);
+            Assert.Equal(ReplacementResultKind.Failed, result.Kind);
+            Assert.Equal("ORIGINAL", await File.ReadAllTextAsync(original));
+            Assert.Equal("NEW", await File.ReadAllTextAsync(output));
+            Assert.Empty(await db.Replacements.ToListAsync());
+            var job = await db.Jobs.SingleAsync(j => j.Id == jobId);
+            Assert.Equal(JobStatus.ReadyToReplace, job.Status);
+            Assert.Equal(output, job.WorkOutputPath);
+        }
+
+        // With the verified output returned to /work, a subsequent replacement succeeds directly.
+        var retry = await ReplaceAsync(jobId);
+        Assert.Equal(ReplacementResultKind.Success, retry.Kind);
+        Assert.Equal("NEW", await File.ReadAllTextAsync(original));
+    }
+
+    [Fact]
+    public async Task Cancellation_after_different_extension_output_move_restores_original_and_preserves_verified_output()
+    {
+        var (original, output) = WriteFiles("CancelledContainer.avi", "CancelledContainer.mkv", "ORIGINAL", "NEW");
+        var finalPath = Path.Combine(_dataDir, "CancelledContainer.mkv");
+        var jobId = await SeedReadyJobAsync(original, output, true);
+        using var cancellation = new CancellationTokenSource();
+        await using (var db = new OptimisarrDbContext(_options))
+        {
+            var service = NewService(db, canMoveAtomically: (_, _) => false, moveFile: (source, destination) =>
+            {
+                var move = FileMover.Move(source, destination);
+                if (source == output) cancellation.Cancel();
+                return move;
+            });
+            var result = await service.ReplaceAsync(jobId, cancellation.Token);
+            Assert.Equal(ReplacementResultKind.Failed, result.Kind);
+            Assert.Equal("ORIGINAL", await File.ReadAllTextAsync(original));
+            Assert.False(File.Exists(finalPath));
+            Assert.Equal("NEW", await File.ReadAllTextAsync(output));
+            Assert.Empty(await db.Replacements.ToListAsync());
+            var job = await db.Jobs.SingleAsync(j => j.Id == jobId);
+            Assert.Equal(JobStatus.ReadyToReplace, job.Status);
+            Assert.Equal(output, job.WorkOutputPath);
+        }
+
+        var retry = await ReplaceAsync(jobId);
+        Assert.Equal(ReplacementResultKind.Success, retry.Kind);
+        Assert.False(File.Exists(original));
+        Assert.Equal("NEW", await File.ReadAllTextAsync(finalPath));
+    }
+
+    [Fact]
+    public async Task Rollback_marks_job_failed_when_verified_output_cannot_be_returned_to_work()
+    {
+        // If /work becomes unavailable while rolling back Step 2, restoring the original still takes
+        // priority, and the job must move out of ReadyToReplace into Failed instead of stranding.
+        var (original, output) = WriteFiles("LostOutput.mkv", "LostOutput.mkv", "ORIGINAL", "NEW");
+        var jobId = await SeedReadyJobAsync(original, output, true);
+        using var cancellation = new CancellationTokenSource();
+        await using var db = new OptimisarrDbContext(_options);
+        var service = NewService(db, canMoveAtomically: (_, _) => false, moveFile: (source, destination) =>
+        {
+            var move = FileMover.Move(source, destination);
+            if (source == output)
+            {
+                // Replace the empty parent folder with a file so moving the output back to /work fails.
+                Directory.Delete(Path.GetDirectoryName(output)!, recursive: false);
+                File.WriteAllText(Path.GetDirectoryName(output)!, "blocker");
+                cancellation.Cancel();
+            }
+            return move;
+        });
+
+        var result = await service.ReplaceAsync(jobId, cancellation.Token);
+
+        Assert.Equal(ReplacementResultKind.Failed, result.Kind);
+        Assert.True(result.Permanent);
+        Assert.True(result.FailureAlreadyRecorded);
+        Assert.Equal("ORIGINAL", await File.ReadAllTextAsync(original));
+        Assert.Empty(await db.Replacements.ToListAsync());
+        var job = await db.Jobs.SingleAsync(j => j.Id == jobId);
+        Assert.Equal(JobStatus.Failed, job.Status);
+        Assert.Null(job.WorkOutputPath);
+        Assert.True(job.VerificationPassed);
+        Assert.Equal(FailureCategory.SourceMissing, job.FailureCategory);
+    }
+
+    [Fact]
+    public async Task Recovery_replaces_truncated_work_output_with_intact_placed_output_after_interrupted_rollback()
+    {
+        // Simulates SIGKILL mid-copy while returning a verified output to /work: QuarantinePath holds
+        // the original, FinalPath holds the full verified output, and workOutputPath holds a truncated copy.
+        var (originalPath, outputPath) = WriteFiles("InterruptedCopy.avi", "InterruptedCopy.mkv", "ORIGINAL", "NEW");
+        var jobId = await SeedReadyJobAsync(originalPath, outputPath, verificationPassed: true);
+        var finalPath = Path.Combine(_dataDir, "InterruptedCopy.mkv");
+        var quarantinePath = Path.Combine(_trashDir, "pending-copy", "InterruptedCopy.avi");
+        Directory.CreateDirectory(Path.GetDirectoryName(quarantinePath)!);
+        File.Move(originalPath, quarantinePath);
+        File.Copy(outputPath, finalPath);
+        File.WriteAllText(outputPath, "N"); // truncated partial copy in /work
+        await SeedPendingReplacementAsync(jobId, originalPath, finalPath, quarantinePath);
+
+        await using var db = new OptimisarrDbContext(_options);
+        Assert.Equal(1, await NewService(db).RecoverPendingAsync(CancellationToken.None));
+
+        Assert.Equal("ORIGINAL", await File.ReadAllTextAsync(originalPath));
+        Assert.False(File.Exists(finalPath));
+        Assert.False(File.Exists(quarantinePath));
+        Assert.Equal("NEW", await File.ReadAllTextAsync(outputPath));
+        Assert.Empty(await db.Replacements.ToListAsync());
+        var job = await db.Jobs.SingleAsync(j => j.Id == jobId);
+        Assert.Equal(JobStatus.ReadyToReplace, job.Status);
+        Assert.Equal(outputPath, job.WorkOutputPath);
+    }
+
+    [Fact]
+    public async Task Recovery_clears_pending_and_staged_partial_when_crash_before_quarantine_loses_ephemeral_work_output()
+    {
+        // Simulates a crash/reboot during Step 0 staging with /work on tmpfs (wiped on reboot):
+        // the original never moved, QuarantinePath does not exist, workOutputPath is gone, and a
+        // leftover .optimisarr-incoming-<jobId>.partial sits in the library.
+        var (originalPath, outputPath) = WriteFiles("TmpfsCrash.avi", "TmpfsCrash.mkv", "ORIGINAL", "NEW");
+        var jobId = await SeedReadyJobAsync(originalPath, outputPath, verificationPassed: true);
+        var finalPath = Path.Combine(_dataDir, "TmpfsCrash.mkv");
+        var staged = ReplacementService.StagingPathFor(finalPath, jobId);
+        File.WriteAllText(staged, "PARTIAL");
+        File.Delete(outputPath); // tmpfs wiped on reboot
+        await SeedPendingReplacementAsync(jobId, originalPath, finalPath, Path.Combine(_trashDir, "never-created", "TmpfsCrash.avi"));
+
+        await using var db = new OptimisarrDbContext(_options);
+        Assert.Equal(1, await NewService(db).RecoverPendingAsync(CancellationToken.None));
+
+        Assert.Equal("ORIGINAL", await File.ReadAllTextAsync(originalPath));
+        Assert.False(File.Exists(staged));
+        Assert.Empty(await db.Replacements.ToListAsync());
+        var job = await db.Jobs.SingleAsync(j => j.Id == jobId);
+        Assert.Equal(JobStatus.Failed, job.Status);
+        Assert.Null(job.WorkOutputPath);
+        Assert.True(job.VerificationPassed);
+        Assert.Equal(FailureCategory.SourceMissing, job.FailureCategory);
+    }
+
+    [Fact]
+    public async Task Accept_below_target_clears_missing_work_output_path()
+    {
+        var (original, output) = WriteFiles("MissingBelow.avi", "MissingBelow.mkv", "ORIGINAL", "SCORED-94");
+        var (id, attempt) = await SeedBelowTargetJobAsync(original, output);
+        File.Delete(output);
+
+        var result = await AcceptAsync(id, attempt);
+
+        Assert.Equal(ReplacementResultKind.Failed, result.Kind);
+        Assert.True(result.Permanent);
+        await using var db = new OptimisarrDbContext(_options);
+        var job = await db.Jobs.SingleAsync(j => j.Id == id);
+        Assert.Equal(JobStatus.Failed, job.Status);
+        Assert.Null(job.WorkOutputPath);
+    }
+
+    [PosixFact]
+    public async Task Cross_device_staging_runs_with_real_CanMoveAtomically_and_keeps_work_output_until_commit()
+    {
+        const string memory = "/dev/shm";
+        if (!Directory.Exists(memory) || DeviceOf(memory) == DeviceOf(_dataDir)) return;
+        var crossWorkDir = Path.Combine(memory, "optimisarr-stage-test-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(crossWorkDir);
+        try
+        {
+            var originalPath = Path.Combine(_dataDir, "CrossStage.mkv");
+            var outputPath = Path.Combine(crossWorkDir, "CrossStage.mkv");
+            File.WriteAllText(originalPath, "ORIGINAL");
+            File.WriteAllText(outputPath, "NEW");
+            var jobId = await SeedReadyJobAsync(originalPath, outputPath, verificationPassed: true);
+            var staged = ReplacementService.StagingPathFor(originalPath, jobId);
+            var moves = new List<(string From, string To)>();
+            await SetCrossFilesystemReplacementAsync(allowed: true);
+
+            // Do NOT mock canMoveAtomically: exercise real FileMover.CanMoveAtomically end to end.
+            var result = await ReplaceAsync(jobId, moveFile: (from, to) =>
+            {
+                moves.Add((from, to));
+                return FileMover.Move(from, to);
+            });
+
+            Assert.Equal(ReplacementResultKind.Success, result.Kind);
+            Assert.Equal((staged, originalPath), moves[1]);
+            Assert.Equal("NEW", await File.ReadAllTextAsync(originalPath));
+            Assert.False(File.Exists(staged));
+            Assert.False(File.Exists(outputPath));
+            Assert.True(result.Replacement!.CrossFilesystem);
+        }
+        finally { Directory.Delete(crossWorkDir, recursive: true); }
+    }
+
+    private static string? DeviceOf(string path) =>
+        Optimisarr.Api.Library.ExactFileIdentity.Read(path)?.Split(':') is ["linux", var major, var minor, _]
+            ? $"{major}:{minor}"
+            : null;
+
+    [Fact]
     public async Task ReviewRegression_candidate_changed_after_verification_is_refused()
     {
         var (original, output) = WriteFiles("Review.avi", "Review.mkv", "ORIGINAL-DATA", "VERIFIED!");
@@ -453,8 +666,6 @@ public sealed class ReplacementServiceTests : IDisposable
             row.VerifiedOutputSha256 = null;
             await db.SaveChangesAsync();
         }
-        await using (var captureDb = new OptimisarrDbContext(_options))
-            await new Optimisarr.Api.Diagnostics.DiagnosticCaptureStore(captureDb).StartAsync(1, null, false, DateTimeOffset.UtcNow, default);
         var result = await ReplaceAsync(id);
         Assert.Equal(ReplacementResultKind.Failed, result.Kind);
         Assert.True(result.Permanent);
@@ -466,8 +677,6 @@ public sealed class ReplacementServiceTests : IDisposable
             Assert.False(failed.VerificationPassed);
             Assert.Contains("File identity", failed.VerificationReportJson);
             Assert.Contains("Decode health", failed.VerificationReportJson);
-            Assert.Equal("Failure.Verification", (await db.DiagnosticEvents.SingleAsync()).ReasonCode);
-            Assert.True((await db.DiagnosticCaptureSessions.SingleAsync()).HasFailure);
         }
         Assert.Equal("ORIGINAL", File.ReadAllText(original));
         Assert.Equal("VERIFIED", File.ReadAllText(output));
@@ -1248,12 +1457,19 @@ public sealed class ReplacementServiceTests : IDisposable
 
         Assert.Equal(ReplacementResultKind.Failed, result.Kind);
         Assert.Contains("missing", result.Message);
-        // The output won't reappear, so this is permanent: the dispatcher fails the job once
-        // instead of reconciling it forever (the loop that stranded job 3327).
+        // The output won't reappear, so this is permanent: mark the job Failed right away so
+        // manual and automatic callers alike stop treating it as ReadyToReplace.
         Assert.True(result.Permanent);
+        Assert.True(result.FailureAlreadyRecorded);
         Assert.True(File.Exists(originalPath));
         Assert.Equal("ORIGINAL", File.ReadAllText(originalPath));
-        Assert.Empty(new OptimisarrDbContext(_options).Replacements);
+        await using var verifyDb = new OptimisarrDbContext(_options);
+        Assert.Empty(await verifyDb.Replacements.ToListAsync());
+        var job = await verifyDb.Jobs.SingleAsync(j => j.Id == jobId);
+        Assert.Equal(JobStatus.Failed, job.Status);
+        Assert.Null(job.WorkOutputPath);
+        Assert.True(job.VerificationPassed);
+        Assert.Equal(FailureCategory.SourceMissing, job.FailureCategory);
     }
 
     [Fact]

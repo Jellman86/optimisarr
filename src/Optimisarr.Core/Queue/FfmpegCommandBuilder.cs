@@ -115,6 +115,12 @@ public sealed record TranscodeSpec(
     public bool RegeneratePresentationTimestamps { get; init; } = true;
 
     /// <summary>
+    /// Zero-based stream-group index of the primary Tile Grid when the source image is a tiled
+    /// still container (such as an Apple HEIC), or null for ordinary single-stream images.
+    /// </summary>
+    public int? ImageTileGridGroupIndex { get; init; }
+
+    /// <summary>
     /// The longest run of frames between keyframes a video re-encode may produce, or null for the
     /// encoder's own default. Counted at the rate the encode produces (see <see cref="KeyframeInterval"/>).
     /// </summary>
@@ -500,7 +506,7 @@ public static class FfmpegCommandBuilder
             args.Add(limited ? "h264_metadata=video_full_range_flag=0" : "h264_metadata=video_full_range_flag=1");
         }
 
-        AppendQualityArguments(args, encoder!, spec.Crf);
+        AppendQualityArguments(args, encoder!, spec.Crf, hasExplicitMaxBitrate: spec.Tuning?.MaxBitrateKbps is > 0);
 
         // The dispatcher has already resolved the portable effort onto this exact encoder's
         // vocabulary. VAAPI and VideoToolbox have no cross-codec equivalent and receive no preset.
@@ -838,16 +844,33 @@ public static class FfmpegCommandBuilder
         args.Add("-map_metadata");
         args.Add("0");
 
-        // Take just the primary picture stream (an animated GIF is one multi-frame stream),
-        // ignoring any embedded thumbnail.
-        args.Add("-map");
-        args.Add("0:v:0");
-
-        // An optional downscale runs before the encoder; the resolver builds the scale expression.
-        if (!string.IsNullOrWhiteSpace(spec.ImageScaleFilter))
+        if (spec.ImageTileGridGroupIndex is { } tileGridIndex)
         {
-            args.Add("-vf");
-            args.Add(spec.ImageScaleFilter);
+            // Tiled still containers (such as Apple HEIC) store the full image as a Tile Grid stream
+            // group; -map 0:v:0 would select only the first tile (e.g. 512x512) and silently crop the
+            // photo. Routing the group through -filter_complex stitches every tile, applies its
+            // clean-aperture crop and Display Matrix rotation, and chains any downscale cleanly.
+            var filter = string.IsNullOrWhiteSpace(spec.ImageScaleFilter)
+                ? $"[0:g:{tileGridIndex}]null[outv]"
+                : $"[0:g:{tileGridIndex}]{spec.ImageScaleFilter}[outv]";
+            args.Add("-filter_complex");
+            args.Add(filter);
+            args.Add("-map");
+            args.Add("[outv]");
+        }
+        else
+        {
+            // Take just the primary picture stream (an animated GIF is one multi-frame stream),
+            // ignoring any embedded thumbnail.
+            args.Add("-map");
+            args.Add("0:v:0");
+
+            // An optional downscale runs before the encoder; the resolver builds the scale expression.
+            if (!string.IsNullOrWhiteSpace(spec.ImageScaleFilter))
+            {
+                args.Add("-vf");
+                args.Add(spec.ImageScaleFilter);
+            }
         }
 
         args.Add("-c:v");
@@ -1017,8 +1040,14 @@ public static class FfmpegCommandBuilder
         FamilyOf(encoder) == EncoderFamily.VideoToolbox ? KeyframeInterval.VideoToolboxDefaultFrames : null;
 
     // A single 0-51-ish quality knob per encoder family. Software x264/x265/SVT-AV1 take -crf;
+    // NVENC VBR + -cq with -b:v 0 and no -maxrate passes maxBitRate = 0 to the NVIDIA SDK, which
+    // silently applies an internal ~10-12 Mbps bitrate ceiling on 1080p streams (#666). Passing an
+    // explicit high ceiling lifts that hidden cap while leaving simple scenes untouched and still
+    // yielding to any operator-configured MaxBitrateKbps.
+    private const string NvencUncappedMaxRate = "500000k";
+
     // the hardware encoders each name constant quality differently and reject -crf.
-    internal static void AppendQualityArguments(List<string> args, string encoder, int? crf)
+    internal static void AppendQualityArguments(List<string> args, string encoder, int? crf, bool hasExplicitMaxBitrate = false)
     {
         if (crf is not { } quality)
         {
@@ -1031,6 +1060,10 @@ public static class FfmpegCommandBuilder
             case EncoderFamily.Nvenc:
                 // Constant-quality VBR with no target bitrate cap.
                 args.AddRange(["-rc", "vbr", "-cq", q, "-b:v", "0"]);
+                if (!hasExplicitMaxBitrate)
+                {
+                    args.AddRange(["-maxrate", NvencUncappedMaxRate]);
+                }
                 break;
             case EncoderFamily.Qsv:
                 args.AddRange(["-global_quality", q]);

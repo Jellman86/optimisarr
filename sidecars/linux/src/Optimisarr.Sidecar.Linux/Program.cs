@@ -1,5 +1,6 @@
 using System.Runtime.InteropServices;
 using System.Text.Json;
+using Optimisarr.Core.Logging;
 using Optimisarr.Sidecar.Core.Capabilities;
 using Optimisarr.Sidecar.Core.Session;
 using Optimisarr.Sidecar.Linux;
@@ -21,6 +22,7 @@ var prober = new CapabilityProber(new ProcessCommandRunner(), platform: "linux",
     measurementFfmpeg: options.MeasurementFfmpeg, linuxDevices: true);
 long FreeBytes() => new DriveInfo(Path.GetFullPath(options.Scratch)).AvailableFreeSpace;
 var metrics = new LinuxWorkerMetrics();
+var deviceLog = new DeviceLogSpool(args.Contains("--discover") ? null : Path.Combine(options.Config, "device-logs"));
 var dashboard = new WorkerDashboard(options.Name, options.Server ?? new FileCredentialStore(options.Config).Load()?.ServerAddress, options.Scratch, options.Concurrency, () => metrics.Current);
 // One probe shared by pairing, the session and the eager start below, so an early pairing from
 // the page never runs a second set of real encodes beside the first. A failed probe is retried.
@@ -37,6 +39,8 @@ async Task<SidecarCapabilities> Prove()
         if (!proved.VideoEncoders.Contains(encoder)) throw new InvalidOperationException("Configured encoder failed its real capability probe.");
         proved = proved with { VideoEncoders = [encoder] };
     }
+    deviceLog.Write(JobLogLevel.Info, "capability", "sidecar.capabilities",
+        $"Proved video encoders [{string.Join(", ", proved.VideoEncoders)}], audio encoders [{string.Join(", ", proved.AudioEncoders)}], VMAF {proved.Vmaf}, max concurrency {proved.MaxConcurrency}.");
     dashboard.Capabilities(proved);
     return proved;
 }
@@ -52,6 +56,8 @@ if (args.Contains("--discover"))
     Console.WriteLine(JsonSerializer.Serialize(await Probe(token), new JsonSerializerOptions(JsonSerializerDefaults.Web)));
     return 0;
 }
+deviceLog.Write(JobLogLevel.Info, "startup", "sidecar.start",
+    $"Linux sidecar {SidecarBuild.Version} starting on {options.Name} (concurrency {options.Concurrency}, scratch {options.Scratch}).");
 await using var web = Environment.GetEnvironmentVariable("OPTIMISARR_WEB_ENABLED") == "true"
     ? DashboardHost.Create(dashboard) : null;
 if (web is not null)
@@ -64,21 +70,41 @@ if (web is not null)
 var metricsTask = metrics.RunAsync(token);
 using var control = new HttpClient { Timeout = TimeSpan.FromSeconds(30) };
 using var bulk = new HttpClient { Timeout = Timeout.InfiniteTimeSpan };
-var client = new SidecarClient(control, new DiagnosticJournal(options.Config, options.Ffmpeg, Path.Combine(Path.GetDirectoryName(options.Ffmpeg) ?? "", "ffprobe"), options.MeasurementFfmpeg));
-dashboard.Diagnostics = client.Diagnostics;
+var client = new SidecarClient(control, new JobLogSpool(Path.Combine(options.Config, "job-logs")), deviceLog);
 var store = new FileCredentialStore(options.Config);
-var runner = new JobRunner(client, new JobTransfer(bulk, client.Diagnostics), new ProcessTranscoder(), options.Ffmpeg,
-    options.Scratch, metrics.Load, Console.WriteLine, measurementFfmpegPath: options.MeasurementFfmpeg,
+var runner = new JobRunner(client, new JobTransfer(bulk), new ProcessTranscoder(), options.Ffmpeg,
+    options.Scratch, metrics.Load,
+    line =>
+    {
+        Console.WriteLine(line);
+        deviceLog.Write(JobLogLevel.Info, "job", "sidecar.job", line);
+    }, measurementFfmpegPath: options.MeasurementFfmpeg,
     allowLinuxDevices: true, observe: dashboard.Observe,
     wantsPreview: () => dashboard.WantsPreview, publishPreview: dashboard.Preview);
 var healthGate = new object();
 SidecarSession? session = null;
+SessionStatus? lastLoggedStatus = null;
 session = new SidecarSession(client, store, Probe, metrics.Load, Task.Delay,
     report: status =>
     {
         Console.WriteLine($"{status.State}: {status.Detail}");
+        if (lastLoggedStatus?.State != status.State || lastLoggedStatus.Detail != status.Detail)
+        {
+            lastLoggedStatus = status;
+            var level = status.State switch
+            {
+                SidecarState.Unreachable => JobLogLevel.Warning,
+                SidecarState.Faulted or SidecarState.Stopped => JobLogLevel.Error,
+                _ => JobLogLevel.Info
+            };
+            deviceLog.Write(level, "session", $"sidecar.{status.State}", $"{status.State}: {status.Detail}");
+        }
         dashboard.Status(status, session?.ServerDraining == true || session?.IsPaused == true);
-        if (session is not null) dashboard.Server(session.BrandStyle, session.AvailableUpdate);
+        if (session is not null)
+        {
+            dashboard.ServerUpdate(session.AvailableUpdate);
+            dashboard.ColourScheme(session.ColourScheme);
+        }
         lock (healthGate)
         {
             if (status.State is SidecarState.Connected or SidecarState.Working)

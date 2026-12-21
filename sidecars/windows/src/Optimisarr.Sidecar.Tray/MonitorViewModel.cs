@@ -22,25 +22,34 @@ internal sealed class MonitorViewModel : INotifyPropertyChanged
     /// <summary>The status chip's words and tone, from the table shared with the Mac menu
     /// (<c>docs/design/windows-sidecar/README.md</c>): pause and an armed shutdown outrank the connection.</summary>
     public string State => Status.Label;
-    /// <summary>ok, warn, bad or info: the web interface's tone the chip is drawn in.</summary>
+    /// <summary>live, warn, bad or info: the web interface's tone the chip is drawn in.</summary>
     public string StateTone => Status.Tone;
     private (string Label, string Tone) Status => !Available ? ("Worker offline", "bad")
         : Snapshot!.ShutdownArmed ? ("Shutdown armed", "warn")
-        : Snapshot.Paused ? ("Paused", "info")
-        : Snapshot.Jobs.Count > 0 ? ("Working", "ok")
+        : Snapshot.Paused ? ("Paused", "warn")
+        : Snapshot.Jobs.Count > 0 ? ("Working", "live")
         : Snapshot.State switch
         {
-            "Working" => ("Working", "ok"),
-            "Connected" => ("Ready", "ok"),
+            "Working" => ("Working", "live"),
+            "Connected" => ("Ready", "live"),
             "Unreachable" => ("No server", "warn"),
             "Unpaired" => ("Not paired", "info"),
             "Stopped" => ("Stopped", "warn"),
             _ => ("Needs attention", "bad"),
         };
+    /// <summary>Whether the chip's dot is filled. Pause and shutdown outrank the connection in the
+    /// chip's words, so the dot still says whether the server is there.</summary>
+    public bool Connected => Available && Snapshot!.State is "Connected" or "Working";
+    public string ConnectionHint => Connected ? "Connected to the server" : "Not connected to the server";
     public string Title => !Available ? "Worker not connected" : Snapshot!.Jobs.FirstOrDefault()?.Title ?? (Snapshot.ShutdownArmed ? "Finishing before shutdown" : Snapshot.Paused ? "New jobs paused" : Snapshot.State == "Connected" ? "Ready for work" : "Worker needs attention");
     public string Stage => Snapshot?.Jobs.FirstOrDefault() is { } job && Available ? StageName(job.Stage) + " · " + job.Encoder : Available ? Snapshot!.ShutdownArmed ? "No new jobs will be accepted." : Snapshot.State == "Connected" ? "New jobs will appear here automatically." : Snapshot.Detail : "Start the worker or pair this PC in Preferences.";
     public string Cpu => Percent(Snapshot?.Load?.CpuBusyFraction);
     public string Gpu => Percent(Snapshot?.Load?.GpuBusyFraction);
+    public bool HasCpu => Reading(Snapshot?.Load?.CpuBusyFraction) is not null;
+    public bool HasGpu => Reading(Snapshot?.Load?.GpuBusyFraction) is not null;
+    /// <summary>The meters' fill. Without a reading the meter is hidden, so this zero is never drawn.</summary>
+    public double CpuPercent => Reading(Snapshot?.Load?.CpuBusyFraction) * 100 ?? 0;
+    public double GpuPercent => Reading(Snapshot?.Load?.GpuBusyFraction) * 100 ?? 0;
     public string Free => Available && Snapshot?.FreeBytes is { } bytes ? Gigabytes(bytes) : "—";
     public string PauseLabel => Snapshot?.Paused == true ? "Resume accepting jobs" : Snapshot?.Jobs.Count > 0 ? "Pause after current job" : "Pause new jobs";
     /// <summary>Segoe Fluent Icons glyphs matching the Mac menu's symbols: play or pause, cancel or power.</summary>
@@ -60,6 +69,15 @@ internal sealed class MonitorViewModel : INotifyPropertyChanged
     public string Last => Available ? Snapshot?.LastOutcome ?? "No jobs completed since the worker started." : "";
     public string Server => Available ? Snapshot?.ServerAddress ?? "Not paired" : "Unavailable";
     public string Version => Snapshot?.Version ?? "Unavailable";
+    public string WorkLocation => !Available ? "Unavailable"
+        : Snapshot!.WorkLocation ?? (HasWorkLocationProblem ? "Refused (no jobs taken)" : Core.Session.WorkLocation.DefaultPath);
+    public string WorkLocationProblem => Available ? Snapshot!.WorkLocationProblem ?? "" : "";
+    public bool HasWorkLocationProblem => Available && !string.IsNullOrWhiteSpace(Snapshot!.WorkLocationProblem);
+    public string ConcurrencySummary => !Available || Snapshot!.MaxConcurrency is not { } jobs
+        ? "Unavailable"
+        : jobs == 1 ? "1 job at once" : $"{jobs} jobs at once";
+    public string ConcurrencyProblem => Available ? Snapshot!.ConcurrencyProblem ?? "" : "";
+    public bool HasConcurrencyProblem => Available && !string.IsNullOrWhiteSpace(Snapshot!.ConcurrencyProblem);
     /// <summary>The release page, re-checked here: the tray opens it, so it must be the project's own.</summary>
     public Uri? UpdateReleasePage => Available
         ? SidecarUpdate.TryCreate(Snapshot!.UpdateVersion, Snapshot.UpdateUrl)?.ReleasePage
@@ -80,10 +98,24 @@ internal sealed class MonitorViewModel : INotifyPropertyChanged
     public string ProgressText => Jobs.FirstOrDefault() is not { } job ? ""
         : job.EncodedSeconds is { } seconds ? Encoded(seconds)
         : job.Stage == RemoteStage.Measuring ? "Measuring quality" : "";
+    /// <summary>What the activity bar is drawn in: the encoding spectrum, or violet
+    /// while quality is measured or media moves.</summary>
+    public string ProgressTone => Jobs.FirstOrDefault()?.Stage switch
+    {
+        RemoteStage.Encoding => "encoding",
+        RemoteStage.Measuring => "checking",
+        _ => "transfer",
+    };
     public bool ShowProgressText => ProgressText.Length > 0;
     public bool StatusDetailVisible => Available && Snapshot!.State is "Unreachable" or "Faulted" or "Stopped" && !string.IsNullOrWhiteSpace(Snapshot.Detail);
     public string StatusDetail => StatusDetailVisible ? Snapshot!.Detail : "";
+    /// <summary>The explanation is always a problem, even while a held job keeps the chip on "Working".</summary>
+    public string StatusDetailTone => Snapshot?.State == "Faulted" ? "bad" : "warn";
     public byte[]? Preview => Jobs.FirstOrDefault()?.PreviewJpeg;
+    public byte[]? Artwork => Jobs.FirstOrDefault()?.ArtworkBytes;
+    /// <summary>Subtle blurred card backdrop: prefers the title's server artwork, falling back to the live frame.</summary>
+    public byte[]? CardBackdrop => Working ? (Artwork ?? VideoPreview) : null;
+    public bool HasCardBackdrop => CardBackdrop is not null;
     public bool ActiveAudio => Jobs.FirstOrDefault()?.Kind == MediaKind.Audio;
     /// <summary>A picture only while a video job runs, as on the Mac: an idle card has no frame to show.</summary>
     public bool ShowThumbnail => Working && !ActiveAudio;
@@ -98,7 +130,7 @@ internal sealed class MonitorViewModel : INotifyPropertyChanged
     public void ClearPreviews()
     {
         if (Snapshot is null) return;
-        Snapshot = Snapshot with { Jobs = Snapshot.Jobs.Select(job => job with { PreviewJpeg = null }).ToArray() };
+        Snapshot = Snapshot with { Jobs = Snapshot.Jobs.Select(job => job with { PreviewJpeg = null, ArtworkBytes = null }).ToArray() };
         Changed();
     }
     private void Changed() => PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(null));
@@ -114,7 +146,8 @@ internal sealed class MonitorViewModel : INotifyPropertyChanged
         var value = bytes / 1_073_741_824d;
         return value < 10 ? value.ToString("0.0", System.Globalization.CultureInfo.CurrentCulture) + " GB" : Math.Round(value).ToString("0", System.Globalization.CultureInfo.CurrentCulture) + " GB";
     }
-    private string Percent(double? value) => Available && value is { } number && double.IsFinite(number) ? $"{Math.Clamp(number, 0, 1) * 100:0}%" : "—";
+    private double? Reading(double? value) => Available && value is { } number && double.IsFinite(number) ? Math.Clamp(number, 0, 1) : null;
+    private string Percent(double? value) => Reading(value) is { } number ? $"{number * 100:0}%" : "—";
     private static string StageName(RemoteStage stage) => stage switch
     {
         RemoteStage.FetchingSource => "Receiving source",

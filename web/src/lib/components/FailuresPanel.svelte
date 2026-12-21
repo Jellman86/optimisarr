@@ -1,7 +1,6 @@
 <script lang="ts">
-  // The Queue page's "Failures" tab: failed jobs grouped by their classified reason, with a per-job
-  // drill-in to the captured ffmpeg log. Reads the diagnostics endpoints so "why did this fail?" is
-  // answerable here, not only by reading container logs.
+  // The Queue page's "Failures" tab: failed jobs grouped by their classified reason, each one click
+  // from its full log, so "why did this fail?" is answerable here.
   import { api, type FailureGroup } from '../api'
   import Banner from './Banner.svelte'
   import EmptyState from './EmptyState.svelte'
@@ -10,16 +9,13 @@
   import { jobFailureDescription, jobFailureStory } from '../i18n/jobErrors'
   import { mediaTitle } from '../format'
   import Thumbnail from './Thumbnail.svelte'
-  import JobDiagnosticDownload from './JobDiagnosticDownload.svelte'
+  import LogDialog from './LogDialog.svelte'
 
   let groups = $state<FailureGroup[]>([])
   let loading = $state(true)
   let error = $state<string | null>(null)
 
-  // The job whose ffmpeg log is open, plus a small cache so re-opening one is instant.
-  let openLogJobId = $state<number | null>(null)
-  let logs = $state<Record<number, string | null>>({})
-  let logLoadingId = $state<number | null>(null)
+  let openLog = $state<{ job: number; name: string } | null>(null)
 
   $effect(() => {
     void load()
@@ -34,24 +30,6 @@
       error = err instanceof Error ? err.message : i18n.m.shared.failures_load_error
     } finally {
       loading = false
-    }
-  }
-
-  async function toggleLog(jobId: number) {
-    if (openLogJobId === jobId) {
-      openLogJobId = null
-      return
-    }
-    openLogJobId = jobId
-    if (!(jobId in logs)) {
-      logLoadingId = jobId
-      try {
-        logs[jobId] = await api.jobLog(jobId)
-      } catch {
-        logs[jobId] = null
-      } finally {
-        logLoadingId = null
-      }
     }
   }
 
@@ -130,28 +108,11 @@
                     </details>
                   {/if}
                 </div>
-                <button
-                  class="btn btn-sm btn-ghost flex-shrink-0"
-                  onclick={() => toggleLog(sample.jobId)}
-                >
-                  <Icon name="chevron" class="h-3.5 w-3.5 transition-transform {openLogJobId === sample.jobId ? 'rotate-180' : ''}" />
-                  {openLogJobId === sample.jobId ? i18n.m.shared.hide_log : i18n.m.shared.view_log}
+                <button class="btn btn-sm btn-ghost flex-shrink-0" aria-label={t(i18n.m.log.open_for, { name: title.primary ?? String(sample.jobId) })} onclick={() => (openLog = { job: sample.jobId, name: title.primary ?? '' })}>
+                  <Icon name="log" class="h-3.5 w-3.5" />
+                  {i18n.m.log.open}
                 </button>
               </div>
-
-              <div class="mt-2"><JobDiagnosticDownload jobId={sample.jobId} /></div>
-
-              {#if openLogJobId === sample.jobId}
-                <div class="mt-2">
-                  {#if logLoadingId === sample.jobId}
-                    <p class="text-xs text-ink-4">{i18n.m.shared.loading_log}</p>
-                  {:else if logs[sample.jobId]}
-                    <pre class="max-h-64 overflow-auto whitespace-pre-wrap break-all rounded-md bg-sunken p-3 font-mono text-caption leading-relaxed text-ink-2">{logs[sample.jobId]}</pre>
-                  {:else}
-                    <p class="text-xs text-ink-4">{i18n.m.shared.no_log}</p>
-                  {/if}
-                </div>
-              {/if}
             </li>
           {/each}
         </ul>
@@ -165,3 +126,5 @@
     {/each}
   </div>
 {/if}
+
+{#if openLog}<LogDialog source={{ job: openLog.job }} name={openLog.name} onclose={() => (openLog = null)} />{/if}

@@ -8,17 +8,25 @@ import Testing
 final class StubTransport: HTTPTransport, @unchecked Sendable {
     var status: Int
     var body: Data
+    var headers: [String: String]?
     private(set) var lastRequest: URLRequest?
 
-    init(status: Int = 200, json: [String: Any] = [:]) {
+    init(status: Int = 200, json: [String: Any] = [:], headers: [String: String]? = nil) {
         self.status = status
         self.body = (try? JSONSerialization.data(withJSONObject: json)) ?? Data()
+        self.headers = headers
+    }
+
+    init(status: Int = 200, rawBody: Data, headers: [String: String]? = nil) {
+        self.status = status
+        self.body = rawBody
+        self.headers = headers
     }
 
     func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
         lastRequest = request
         let response = HTTPURLResponse(
-            url: request.url!, statusCode: status, httpVersion: nil, headerFields: nil)!
+            url: request.url!, statusCode: status, httpVersion: nil, headerFields: headers)!
         return (body, response)
     }
 
@@ -253,6 +261,112 @@ struct HeartbeatTests {
             serverAddress: "localhost:8787", credential: "secret", freeScratchBytes: 0, maxConcurrency: 0)
 
         #expect(result.heartbeatInterval >= 5)
+    }
+
+    @Test("heartbeat ships spooled macOS operational logs and clears acknowledged lines")
+    func shipsDeviceLogsOnHeartbeat() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("optimisarr-mac-devlog-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        final class RecordingTransport: HTTPTransport, @unchecked Sendable {
+            let lock = NSLock()
+            var paths: [String] = []
+            var bodies: [Data] = []
+            func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+                let path = request.url?.path ?? ""
+                lock.withLock {
+                    paths.append(path)
+                    bodies.append(request.httpBody ?? Data())
+                }
+                let payload: [String: Any] = path == "/api/workers/heartbeat"
+                    ? ["workerId": 6, "protocolVersion": 17, "heartbeatIntervalSeconds": 15, "logLevel": "Normal"]
+                    : ["acknowledged": 2]
+                let data = try JSONSerialization.data(withJSONObject: payload)
+                let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+                return (data, response)
+            }
+            func download(_ request: URLRequest, to destination: URL) async throws -> HTTPURLResponse { fatalError() }
+            func upload(_ request: URLRequest, fromFile file: URL) async throws -> (Data, HTTPURLResponse) { fatalError() }
+        }
+
+        let spool = DeviceLogSpool(directory: dir)
+        spool.write(level: .info, category: "session", code: "sidecar.restored", text: "Restored pairing")
+        spool.write(level: .warning, category: "storage", code: "sidecar.lowSpace", text: "Low scratch space")
+
+        let transport = RecordingTransport()
+        let client = SidecarClient(transport: transport, log: JobLogSpool(directory: nil), deviceLog: spool)
+        _ = try await client.heartbeat(serverAddress: "localhost:8787", credential: "secret", freeScratchBytes: 1024, maxConcurrency: 1)
+
+        #expect(transport.paths == ["/api/workers/heartbeat", "/api/workers/log"])
+        let body = try JSONSerialization.jsonObject(with: transport.bodies[1]) as? [String: Any]
+        #expect((body?["sessionId"] as? String)?.isEmpty == false)
+        #expect((body?["lines"] as? [[String: Any]])?.count == 2)
+        #expect(spool.next() == nil)
+    }
+
+    @Test("device log shipping backs off silently on an older server returning 404")
+    func backsOffWhenServerReturns404() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("optimisarr-mac-devlog-404-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let spool = DeviceLogSpool(directory: dir)
+        spool.serverWants("Normal")
+        spool.write(level: .info, category: "session", code: "sidecar.status", text: "Connected")
+
+        let transport = StubTransport(status: 404, json: [:])
+        let client = SidecarClient(transport: transport, log: JobLogSpool(directory: nil), deviceLog: spool)
+        await client.sendDeviceLog(serverAddress: "localhost:8787", credential: "secret", limit: 3)
+        await client.sendDeviceLog(serverAddress: "localhost:8787", credential: "secret", limit: 3)
+
+        #expect(!spool.wanted)
+    }
+
+    @Test("macOS session status transitions spool deduplicated operational logs")
+    @MainActor
+    func sessionStatusTransitionsSpoolToDeviceLog() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("optimisarr-mac-status-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let spool = DeviceLogSpool(directory: dir)
+        spool.serverWants("Normal")
+        let client = SidecarClient(transport: StubTransport(status: 200, json: [:]), log: JobLogSpool(directory: nil), deviceLog: spool)
+        let session = SidecarSession(client: client)
+
+        session.status = .connected(workerId: 6, lastCheckIn: Date())
+        session.status = .connected(workerId: 6, lastCheckIn: Date().addingTimeInterval(15))
+        session.status = .unreachable(reason: "Server timed out")
+        session.status = .unreachable(reason: "Server timed out")
+
+        let batch = try #require(spool.next())
+        #expect(batch.lines.count == 2)
+        #expect(batch.lines[0].contains("Connected"))
+        #expect(batch.lines[1].contains("Server timed out"))
+    }
+
+    @Test("lease artwork fetch accepts bounded images and silently ignores missing or oversized responses")
+    func fetchArtworkHandlesValidMissingAndOversizedResponses() async {
+        let jpeg = Data([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0xff, 0xd9])
+        let ok = StubTransport(status: 200, rawBody: jpeg, headers: ["Content-Type": "image/jpeg; charset=binary"])
+        let client = SidecarClient(transport: ok, log: JobLogSpool(directory: nil), deviceLog: DeviceLogSpool(directory: nil))
+        let fetched = await client.fetchArtwork(serverAddress: "localhost:8787", credential: "secret", leaseId: "lease-1")
+        #expect(fetched == jpeg)
+        #expect(ok.lastRequest?.url?.path == "/api/workers/leases/lease-1/artwork")
+        #expect(ok.lastRequest?.value(forHTTPHeaderField: "Authorization") == "Bearer secret")
+
+        let notFound = SidecarClient(
+            transport: StubTransport(status: 404, rawBody: Data(), headers: ["Content-Type": "application/json"]),
+            log: JobLogSpool(directory: nil), deviceLog: DeviceLogSpool(directory: nil))
+        #expect(await notFound.fetchArtwork(serverAddress: "localhost:8787", credential: "secret", leaseId: "lease-1") == nil)
+
+        let wrongType = SidecarClient(
+            transport: StubTransport(status: 200, rawBody: jpeg, headers: ["Content-Type": "text/html"]),
+            log: JobLogSpool(directory: nil), deviceLog: DeviceLogSpool(directory: nil))
+        #expect(await wrongType.fetchArtwork(serverAddress: "localhost:8787", credential: "secret", leaseId: "lease-1") == nil)
+
+        let oversized = SidecarClient(
+            transport: StubTransport(status: 200, rawBody: Data(repeating: 0xab, count: SidecarClient.maximumArtworkBytes + 1), headers: ["Content-Type": "image/jpeg"]),
+            log: JobLogSpool(directory: nil), deviceLog: DeviceLogSpool(directory: nil))
+        #expect(await oversized.fetchArtwork(serverAddress: "localhost:8787", credential: "secret", leaseId: "lease-1") == nil)
     }
 }
 

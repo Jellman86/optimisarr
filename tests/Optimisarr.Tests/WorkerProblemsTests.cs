@@ -14,6 +14,16 @@ public sealed class WorkerProblemsTests
     }
 
     [Fact]
+    public void A_worker_that_went_quiet_is_described_before_the_file_it_held()
+    {
+        Assert.Equal(
+            "Stopped answering for 2 minutes, so its job went back to the queue: Example Film.mkv.",
+            WorkerProblems.WentQuiet("Films/Example Film (2020)/Example Film.mkv", 7));
+        Assert.EndsWith("queue: Example Film.mkv.", WorkerProblems.WentQuiet(@"Films\Example Film.mkv", 7));
+        Assert.EndsWith("queue: job 7.", WorkerProblems.WentQuiet(null, 7));
+    }
+
+    [Fact]
     public void Failed_verification_without_a_path_or_reason_still_reads_as_a_sentence()
     {
         Assert.Equal(

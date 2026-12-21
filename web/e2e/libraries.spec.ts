@@ -192,7 +192,7 @@ test('what happens to files is one choice of three, and each says where both fil
   await expect(choice.locator('[data-files-choice-dry-run]')).toHaveCount(0)
 
   await filesChoice(page, 'elsewhere').check()
-  await expect(choice.getByText('Stays in your library. It is never moved or deleted.')).toBeVisible()
+  await expect(choice.getByText('Stays in your library. It is never moved or deleted, and nothing is sent to Quarantine.')).toBeVisible()
   await expect(choice.getByText('You end up with two files. Your library is not changed. You save no space.')).toBeVisible()
   await expect(choice.getByText('Plex, Jellyfin, Emby, Sonarr and Radarr are not told about the copies.')).toBeVisible()
   await expect(choice.getByText(/Moves to Quarantine/)).toHaveCount(0)
@@ -539,7 +539,7 @@ test('pages preserve drafts across the page list, the breadcrumb and browser his
   await page.getByLabel('Encoder effort', { exact: true }).selectOption('efficient')
   await page.goBack()
   await expect(page).toHaveURL(/\/configure\/files$/)
-  await page.getByRole('navigation', { name: 'Breadcrumb' }).getByRole('button', { name: 'Film archive' }).click()
+  await page.getByRole('navigation', { name: 'Breadcrumb' }).getByRole('link', { name: 'Film archive' }).click()
   await expect(page).toHaveURL(/\/configure$/)
   await pageTab(page, 'Which files').click()
   await expect(page.getByLabel('Name', { exact: true })).toHaveValue('Film archive')
@@ -964,7 +964,7 @@ test('encoder effort uses portable choices and a changed value shows on the over
   await expect(effort.locator('option')).toHaveText(['Encoder default', 'Fast', 'Balanced', 'Efficient'])
   await effort.selectOption('efficient')
   await page.locator('#lib-codec').selectOption('av1')
-  await page.getByRole('navigation', { name: 'Breadcrumb' }).getByRole('button', { name: 'Films', exact: true }).click()
+  await page.getByRole('navigation', { name: 'Breadcrumb' }).getByRole('link', { name: 'Films', exact: true }).click()
   await expect(page).toHaveURL(/#\/libraries\/1\/configure$/)
   await expect(page.locator('[data-summary-line="video"] [data-summary-detail]')).toHaveText('Balanced preset · 1 change')
   await expect(page.locator('[data-summary-line="video"]')).toContainText('Re-encodes video to AV1.')
@@ -986,7 +986,7 @@ test('deep links reload the same page and the breadcrumb is library then page', 
   await page.goto('/#/libraries/1/configure/video')
   await page.reload()
   const crumbs = page.getByRole('navigation', { name: 'Breadcrumb' })
-  await expect(crumbs.getByRole('button')).toHaveText(['Libraries', 'Films'])
+  await expect(crumbs.getByRole('link')).toHaveText(['Libraries', 'Films'])
   await expect(crumbs.locator('[aria-current=page]')).toHaveText('Video')
   await expect(page.locator('#lib-hdr')).toBeVisible()
   await expect(page.locator('#lib-preset')).toBeVisible()
@@ -998,7 +998,7 @@ test('leaving the library warns about unsaved work while moving between its page
   await page.getByLabel('Name', { exact: true }).fill('Keep this draft')
   await pageTab(page, 'Video').click()
   page.once('dialog', dialog => dialog.dismiss())
-  await page.getByRole('navigation', { name: 'Breadcrumb' }).getByRole('button', { name: 'Libraries', exact: true }).click()
+  await page.getByRole('navigation', { name: 'Breadcrumb' }).getByRole('link', { name: 'Libraries', exact: true }).click()
   await expect(page).toHaveURL(/\/configure\/video$/)
   await pageTab(page, 'Which files').click()
   await expect(page.getByLabel('Name', { exact: true })).toHaveValue('Keep this draft')
@@ -1060,7 +1060,7 @@ test('new library drafts keep required folder validation across pages, and can r
   await page.goto('/#/libraries/new')
   await expect(page.getByRole('heading', { level: 1 })).toHaveText('Which files')
   await page.getByLabel('Name', { exact: true }).fill('New films')
-  await page.getByRole('navigation', { name: 'Breadcrumb' }).getByRole('button', { name: 'New films', exact: true }).click()
+  await page.getByRole('navigation', { name: 'Breadcrumb' }).getByRole('link', { name: 'New films', exact: true }).click()
   await expect(page).toHaveURL(/\/new\/overview$/)
   await expect(page.locator('[data-summary-line="schedule"]')).toContainText('You queue files yourself.')
   await pageTab(page, 'Video').click()
@@ -1301,7 +1301,7 @@ test('unsaved changes pin the save bar to the bottom of a desktop window; saved,
   await page.getByLabel('Name', { exact: true }).fill('Films archive')
   await expect(actions).toHaveClass(/\bsticky-actions\b/)
   await expect(actions).toHaveCSS('position', 'sticky')
-  await expect(actions).toHaveCSS('bottom', '0px')
+  await expect(actions).toHaveCSS('bottom', '1px')
   await expect(actions).toBeInViewport()
   const [actionsBox, mainBox] = [(await actions.boundingBox())!, (await page.locator('main').boundingBox())!]
   expect(actionsBox.y + actionsBox.height).toBeLessThanOrEqual(mainBox.y + mainBox.height + 1)
@@ -2309,4 +2309,24 @@ test('the minimum saving fits a phone without horizontal overflow', async ({ pag
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true)
   const accessibility = await new AxeBuilder({ page }).include('[data-setting-row="Minimum saving"]').analyze()
   expect(accessibility.violations).toEqual([])
+})
+
+test('a library with originals still in Quarantine is kept, and the page says what to do first', async ({ page }) => {
+  await mockLibraries(page)
+  await page.route('**/api/libraries/1', async (route) => {
+    if (route.request().method() !== 'DELETE') return route.fallback()
+    await route.fulfill({ status: 409, contentType: 'application/json', body: JSON.stringify({
+      code: 'library.delete.originalsInQuarantine', error: 'English fallback', args: { count: 3 } }) })
+  })
+  let asked = ''
+  page.on('dialog', (dialog) => { asked = dialog.message(); void dialog.accept() })
+  await page.goto('/#/libraries')
+
+  await page.getByRole('button', { name: /^More actions/ }).first().click()
+  await page.getByRole('menuitem', { name: 'Delete', exact: true }).click()
+
+  await expect(page.locator('main').getByRole('alert')).toContainText(
+    'Originals from this library that can still be restored: 3. Approve or restore them in Quarantine, then delete the library.')
+  expect(asked).toContain('stops any unfinished jobs')
+  await expect(page.getByText('Films', { exact: true }).first()).toBeVisible()
 })

@@ -25,6 +25,14 @@ const orbitPlan = {
   file: { container: 'mkv', fileName: 'Orbit.2025.2160p.mkv', renamed: false, mayBecomeMatroska: false },
 }
 
+// One row as the server sends it: the file, and what its library’s rules say about it.
+const inventoryItem = (file: typeof inventoryFiles[number]) => ({ file, eligible: file.id === 9 ? null : file.id === 7, reason: file.id === 9 ? null : file.id === 7 ? 'Video codec differs from the library’s HEVC target.' : 'Already uses the target codec.' })
+
+async function backToInventory(page: Page) {
+  await page.getByRole('navigation', { name: 'Breadcrumb' }).getByRole('link', { name: 'Inventory' }).click()
+  await expect(page.locator('[data-file-details]')).toHaveCount(0)
+}
+
 export async function mockInventory(page: Page) {
   const json = (route: Route, body: unknown) => route.fulfill({ contentType: 'application/json', body: JSON.stringify(body) })
   await page.route('**/api/**', async route => {
@@ -40,6 +48,9 @@ export async function mockInventory(page: Page) {
     if (path === '/api/media/7/plan') return json(route, orbitPlan)
     if (path === '/api/library-options') return json(route, { ruleProfileSpecs: [] })
     if (path === '/api/settings') return json(route, { dryRunMode: false, replacementQuarantineRetentionDays: 30 })
+    const oneFile = inventoryFiles.find(f => path === `/api/inventory/${f.id}`)
+    if (oneFile) return json(route, inventoryItem(oneFile))
+    if (path.startsWith('/api/inventory/')) return route.fulfill({ status: 404, json: { code: 'media.notFound', error: 'File not found.' } })
     if (path === '/api/inventory') {
       const library = url.searchParams.get('libraryId'), show = url.searchParams.get('show')
       const search = url.searchParams.get('search')?.toLowerCase(), sort = url.searchParams.get('sort')
@@ -60,39 +71,54 @@ export async function mockInventory(page: Page) {
           : column === 'verdict' ? sign * (verdictRank(a) - verdictRank(b))
           : sign * byName(a, b)) || byPath(a, b))
       }
-      return json(route, { items: items.map(file => ({ file, eligible: file.id === 9 ? null : file.id === 7, reason: file.id === 9 ? null : file.id === 7 ? 'Video codec differs from the library’s HEVC target.' : 'Already uses the target codec.' })), total: items.length, counts: { all: scoped.length, eligible: scoped.filter(f => f.id === 7).length, skipped: scoped.filter(f => f.id === 8).length, unprobed: scoped.filter(f => f.id === 9).length, interlaced: inScope.filter(isInterlaced).length } })
+      return json(route, { items: items.map(inventoryItem), total: items.length, counts: { all: scoped.length, eligible: scoped.filter(f => f.id === 7).length, skipped: scoped.filter(f => f.id === 8).length, unprobed: scoped.filter(f => f.id === 9).length, interlaced: inScope.filter(isInterlaced).length } })
     }
     return json(route, {})
   })
 }
 
-test('Index opens an artwork-led modal by keyboard and restores focus on close', async ({ page }) => {
+test('a file opens as its own artwork-led page by keyboard, and coming back returns to its row', async ({ page }) => {
   await mockInventory(page)
   await page.goto('/#/inventory')
   await expect(page.getByRole('columnheader')).toHaveText(['', 'File', 'Size', 'Format', 'Rule verdict'])
-  const file = page.getByRole('button', { name: /Orbit.2025.2160p.mkv/ })
+  const file = page.getByRole('link', { name: /Orbit.2025.2160p.mkv/ })
   await file.focus()
   await page.keyboard.press('Enter')
-  const dialog = page.getByRole('dialog', { name: 'Orbit 2025 2160p' })
+  const dialog = page.locator('[data-file-details]')
   await expect(dialog).toBeVisible()
   await expect(dialog.locator('[data-thumbnail] img')).toHaveJSProperty('naturalWidth', 400)
   await expect(dialog).toContainText('Video codec differs')
   await expect(dialog).toContainText('truehd, aac')
-  await page.keyboard.press('Escape')
-  await expect(dialog).toHaveCount(0)
+  await expect(page).toHaveURL(/#\/inventory\/7$/)
+  await expect(page.getByRole('heading', { level: 1, name: 'Orbit 2025 2160p' })).toBeFocused()
+  await backToInventory(page)
   await expect(file).toBeFocused()
+  await file.click()
+  await page.goBack()
+  await expect(file).toBeFocused()
+})
+
+test('a file’s address opens its page by itself, and a missing file says so', async ({ page }) => {
+  await mockInventory(page)
+  // The list is on another page or behind a filter: the file still opens, fetched on its own.
+  await page.route('**/api/inventory?**', route => route.fulfill({ json: { items: [], total: 0, counts: { all: 0, eligible: 0, skipped: 0, unprobed: 0, interlaced: 0 } } }))
+  await page.goto('/#/inventory/8')
+  await expect(page.locator('[data-file-details]')).toContainText('Already uses the target codec.')
+  await expect(page).toHaveTitle('File details · Inventory · Optimisarr')
+  await page.goto('/#/inventory/999')
+  await expect(page.locator('[data-file-details]')).toContainText('no longer in the inventory')
+  await expect(page.locator('[data-file-actions]')).toHaveCount(0)
 })
 
 test('missing artwork and long names retain readable details and reachable actions on phones', async ({ page }) => {
   await mockInventory(page)
   await page.setViewportSize({ width: 375, height: 667 })
   await page.goto('/#/inventory')
-  await page.getByRole('button', { name: /01 - A very long/ }).click()
-  const dialog = page.getByRole('dialog')
+  await page.getByRole('link', { name: /01 - A very long/ }).click()
+  const dialog = page.locator('[data-file-details]')
   await expect(dialog.locator('[data-thumbnail]')).toBeVisible()
   await expect(dialog.locator('[data-thumbnail] img')).toHaveCount(0)
   await expect(dialog.getByRole('button', { name: 'Probe', exact: true })).toBeInViewport()
-  await expect(dialog.getByRole('button', { name: 'Close detail panel' })).toBeInViewport()
   expect(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
   await expect(dialog.getByRole('button', { name: 'Preview', exact: true })).toHaveCount(0)
 })
@@ -104,7 +130,7 @@ test('an empty filter preserves the filters and explains how to return to the in
   await page.getByRole('button', { name: 'Eligible (0)', exact: true }).click()
   await expect(page.getByText('No files match this filter.')).toBeVisible()
   await page.getByRole('button', { name: 'All (1)', exact: true }).click()
-  await expect(page.getByRole('button', { name: /01 - A very long/ })).toBeVisible()
+  await expect(page.getByRole('link', { name: /01 - A very long/ })).toBeVisible()
 })
 
 test('a slower filter response cannot replace the latest selection', async ({ page }) => {
@@ -119,19 +145,19 @@ test('a slower filter response cannot replace the latest selection', async ({ pa
   await page.goto('/#/inventory')
   await page.getByRole('button', { name: 'Eligible (1)', exact: true }).click()
   await page.getByRole('button', { name: 'Skipped (1)', exact: true }).click()
-  await expect(page.getByRole('button', { name: /Arrival.2016/ })).toBeVisible()
+  await expect(page.getByRole('link', { name: /Arrival.2016/ })).toBeVisible()
   release()
   await expect(page.getByRole('button', { name: 'Skipped (1)', exact: true })).toHaveAttribute('aria-pressed', 'true')
   await page.waitForTimeout(150)
-  await expect(page.getByRole('button', { name: /Orbit.2025/ })).toHaveCount(0)
+  await expect(page.getByRole('link', { name: /Orbit.2025/ })).toHaveCount(0)
 })
 
-test('probe failures are shown inside the open modal without losing the file', async ({ page }) => {
+test('probe failures are shown on the file’s page without losing the file', async ({ page }) => {
   await mockInventory(page)
   await page.route('**/api/media/9/probe', route => route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'Probe unavailable' }) }))
   await page.goto('/#/inventory')
-  await page.getByRole('button', { name: /01 - A very long/ }).click()
-  const dialog = page.getByRole('dialog')
+  await page.getByRole('link', { name: /01 - A very long/ }).click()
+  const dialog = page.locator('[data-file-details]')
   await dialog.getByRole('button', { name: 'Probe', exact: true }).click()
   await expect(dialog.getByRole('alert')).toBeVisible()
   await expect(dialog.getByRole('button', { name: 'Probe', exact: true })).toBeEnabled()
@@ -150,8 +176,8 @@ test('a successful probe refreshes the open file and its preview eligibility', a
     return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ items: [{ file: updated, eligible: true, reason: 'Audio qualifies for the library’s Opus target.' }], total: 1, counts: { all: 1, eligible: 1, skipped: 0, unprobed: 0, interlaced: 0 } }) })
   })
   await page.goto('/#/inventory')
-  await page.getByRole('button', { name: /01 - A very long/ }).click()
-  const dialog = page.getByRole('dialog')
+  await page.getByRole('link', { name: /01 - A very long/ }).click()
+  const dialog = page.locator('[data-file-details]')
   await dialog.getByRole('button', { name: 'Probe', exact: true }).click()
   await expect(dialog).toContainText('Audio qualifies')
   await expect(dialog.getByRole('button', { name: 'Preview', exact: true })).toBeEnabled()
@@ -163,8 +189,8 @@ test('an eligible file answers the question and opens its plan instead of queuei
   const enqueues: string[] = []
   page.on('request', request => { if (request.url().includes('/enqueue')) enqueues.push(request.url()) })
   await page.goto('/#/inventory')
-  await page.getByRole('button', { name: /Orbit.2025.2160p.mkv/ }).click()
-  const dialog = page.getByRole('dialog')
+  await page.getByRole('link', { name: /Orbit.2025.2160p.mkv/ }).click()
+  const dialog = page.locator('[data-file-details]')
 
   const verdict = dialog.getByRole('region', { name: 'Can it be optimised?' })
   await expect(verdict).toContainText('Yes')
@@ -180,8 +206,8 @@ test('an eligible file answers the question and opens its plan instead of queuei
 test('a file the rules skip keeps the button, off, with the reason and where to change it', async ({ page }) => {
   await mockInventory(page)
   await page.goto('/#/inventory')
-  await page.getByRole('button', { name: /Arrival.2016.1080p.HEVC.mkv/ }).click()
-  const dialog = page.getByRole('dialog')
+  await page.getByRole('link', { name: /Arrival.2016.1080p.HEVC.mkv/ }).click()
+  const dialog = page.locator('[data-file-details]')
 
   const verdict = dialog.getByRole('region', { name: 'Can it be optimised?' })
   await expect(verdict).toContainText('No')
@@ -212,8 +238,8 @@ test('a file held back by its last failure can be tried again from its details',
     return route.fulfill({ json: { id: 55, status: 'Queued' } })
   })
   await page.goto('/#/inventory')
-  await page.getByRole('button', { name: /Arrival.2016.1080p.HEVC.mkv/ }).click()
-  const dialog = page.getByRole('dialog')
+  await page.getByRole('link', { name: /Arrival.2016.1080p.HEVC.mkv/ }).click()
+  const dialog = page.locator('[data-file-details]')
   await expect(dialog.getByRole('region', { name: 'Can it be optimised?' })).toContainText(failedReason)
   const tryAgain = dialog.getByRole('button', { name: 'Try again', exact: true })
   await expect(tryAgain).toHaveAccessibleDescription(failedReason)
@@ -245,8 +271,8 @@ test('trying again from the Skipped filter keeps the details open to say it was 
   })
   await page.goto('/#/inventory')
   await page.getByRole('button', { name: /^Skipped/ }).click()
-  await page.getByRole('button', { name: /Arrival.2016.1080p.HEVC.mkv/ }).click()
-  const dialog = page.getByRole('dialog')
+  await page.getByRole('link', { name: /Arrival.2016.1080p.HEVC.mkv/ }).click()
+  const dialog = page.locator('[data-file-details]')
   await expect(dialog.getByRole('link', { name: 'Films → Which files' })).toHaveCount(0)
   const tryAgain = dialog.getByRole('button', { name: 'Try again', exact: true })
 
@@ -264,8 +290,8 @@ test('trying again from the Skipped filter keeps the details open to say it was 
 test('a file that has not been probed says to probe it before it can be optimised', async ({ page }) => {
   await mockInventory(page)
   await page.goto('/#/inventory')
-  await page.getByRole('button', { name: /01 - A very long/ }).click()
-  const optimise = page.getByRole('dialog').getByRole('button', { name: 'Optimise this file…', exact: true })
+  await page.getByRole('link', { name: /01 - A very long/ }).click()
+  const optimise = page.locator('[data-file-details]').getByRole('button', { name: 'Optimise this file…', exact: true })
 
   await expect(optimise).toBeDisabled()
   await expect(optimise).toHaveAccessibleDescription('Probe this file to evaluate it against the library rules.')
@@ -275,9 +301,9 @@ test('the detail actions wrap instead of overflowing on a phone', async ({ page 
   await page.setViewportSize({ width: 320, height: 640 })
   await mockInventory(page)
   await page.goto('/#/inventory')
-  await page.getByRole('button', { name: /Orbit.2025.2160p.mkv/ }).click()
-  const dialog = page.getByRole('dialog')
-  const footer = dialog.locator('.detail-actions')
+  await page.getByRole('link', { name: /Orbit.2025.2160p.mkv/ }).click()
+  const dialog = page.locator('[data-file-details]')
+  const footer = dialog.locator('[data-file-actions]')
 
   for (const name of ['Re-probe', 'Preview']) await expect(footer.getByRole('button', { name, exact: true })).toBeInViewport({ ratio: 1 })
   await expect(footer.getByRole('link', { name: 'Optimise this file…', exact: true })).toBeInViewport({ ratio: 1 })
@@ -313,7 +339,7 @@ test('search waits for a pause in typing, asks the server, and says when nothing
   await expect.poll(() => requests.map(params => params.get('search')).filter(Boolean)).toEqual(['orbit'])
   expect(requests.at(-1)!.get('page')).toBe('1')
   await expect(page.locator('[id^="inventory-file-"]')).toHaveCount(1)
-  await expect(page.getByRole('button', { name: /Orbit.2025.2160p.mkv/ })).toBeVisible()
+  await expect(page.getByRole('link', { name: /Orbit.2025.2160p.mkv/ })).toBeVisible()
   // A pick made among the rows before the search does not carry into the new set.
   await expect(page.getByText(/^\d+ (of \d+ )?selected$/)).toHaveCount(0)
 
@@ -441,8 +467,8 @@ for (const width of [1440, 375]) {
     await mockInventory(page)
     await page.setViewportSize({ width, height: width > 500 ? 900 : 700 })
     await page.goto('/#/inventory')
-    await page.getByRole('button', { name: /Arrival.2016.1080p.HEVC.mkv/ }).click()
-    const dialog = page.getByRole('dialog', { name: 'Arrival 2016 1080p HEVC' })
+    await page.getByRole('link', { name: /Arrival.2016.1080p.HEVC.mkv/ }).click()
+    const dialog = page.locator('[data-file-details]')
     const tag = dialog.locator('[data-interlaced-tag]')
     await expect(tag).toHaveText('Interlaced')
     await expect(tag).toBeInViewport()
@@ -452,16 +478,14 @@ for (const width of [1440, 375]) {
     await expect(dialog.getByRole('tooltip')).toContainText('“tt”')
     expect(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
     await page.keyboard.press('Escape')
-    await page.keyboard.press('Escape')
-    await expect(dialog).toHaveCount(0)
+    await backToInventory(page)
 
     // Progressive, and never probed: nothing to say, so no tag.
     for (const name of [/Orbit.2025.2160p.mkv/, /01 - A very long/]) {
-      await page.getByRole('button', { name }).click()
-      await expect(page.getByRole('dialog')).toBeVisible()
-      await expect(page.getByRole('dialog').locator('[data-interlaced-tag]')).toHaveCount(0)
-      await page.getByRole('button', { name: 'Close detail panel' }).click()
-      await expect(page.getByRole('dialog')).toHaveCount(0)
+      await page.getByRole('link', { name }).click()
+      await expect(page.locator('[data-file-details]')).toBeVisible()
+      await expect(page.locator('[data-file-details]').locator('[data-interlaced-tag]')).toHaveCount(0)
+      await backToInventory(page)
     }
   })
 
@@ -482,7 +506,7 @@ for (const width of [1440, 375]) {
     await expect(toggle).toHaveAttribute('aria-pressed', 'true')
     await expect(toggle.locator('svg')).toHaveCount(1)
     await expect(page.locator('[id^="inventory-file-"]')).toHaveCount(1)
-    await expect(page.getByRole('button', { name: /Arrival.2016.1080p.HEVC.mkv/ })).toBeVisible()
+    await expect(page.getByRole('link', { name: /Arrival.2016.1080p.HEVC.mkv/ })).toBeVisible()
     expect(requests.at(-1)?.get('interlaced')).toBe('true')
     // The verdict tallies now describe the interlaced files, and a verdict tab narrows them further.
     await expect(page.getByRole('button', { name: 'All (1)', exact: true })).toBeVisible()
@@ -508,18 +532,18 @@ for (const width of [1440, 375]) {
     expect(await page.locator('main').evaluate(main => main.scrollWidth - main.clientWidth)).toBeLessThanOrEqual(1)
     await page.getByRole('button', { name: 'Clear Interlaced filter', exact: true }).click()
     await expect(page.getByRole('button', { name: 'Interlaced (0)', exact: true })).toHaveAttribute('aria-pressed', 'false')
-    await expect(page.getByRole('button', { name: /01 - A very long/ })).toBeVisible()
+    await expect(page.getByRole('link', { name: /01 - A very long/ })).toBeVisible()
     expect(requests.at(-1)?.has('interlaced')).toBe(false)
   })
 }
 
-test('an information tip inside a dialog opens beside its button on a desktop, and as a sheet on a phone', async ({ page }) => {
+test('an information tip on a file’s page opens beside its button on a desktop, and as a sheet on a phone', async ({ page }) => {
   await mockInventory(page)
   for (const { width, height } of [{ width: 1440, height: 900 }, { width: 375, height: 700 }]) {
     await page.setViewportSize({ width, height })
     await page.goto('/#/inventory')
-    await page.getByRole('button', { name: /Arrival.2016.1080p.HEVC.mkv/ }).click()
-    const dialog = page.getByRole('dialog', { name: 'Arrival 2016 1080p HEVC' })
+    await page.getByRole('link', { name: /Arrival.2016.1080p.HEVC.mkv/ }).click()
+    const dialog = page.locator('[data-file-details]')
     const button = dialog.getByRole('button', { name: 'About the field order' })
     await button.click()
     const tip = dialog.getByRole('tooltip')
@@ -541,7 +565,60 @@ test('an information tip inside a dialog opens beside its button on a desktop, a
       expect(height - (box.y + box.height)).toBeLessThanOrEqual(24)
     }
     await page.keyboard.press('Escape')
-    await page.keyboard.press('Escape')
-    await expect(dialog).toHaveCount(0)
+    await backToInventory(page)
   }
+})
+
+test('sortable headers use SVG masks instead of emoji-prone Unicode arrows and checkboxes drop native OS chrome', async ({ page }) => {
+  await mockInventory(page)
+  await page.goto('/#/inventory')
+  const sizeHeader = page.getByRole('columnheader', { name: 'Size' })
+  const sizeButton = sizeHeader.getByRole('button', { name: 'Size' })
+
+  const readSortIndicator = () => sizeButton.evaluate((el) => {
+    const style = getComputedStyle(el, '::after')
+    return {
+      content: style.content,
+      maskImage: style.maskImage || style.webkitMaskImage,
+    }
+  })
+
+  // Unsorted, descending, and ascending indicators must all be inline SVG masks, never Unicode arrows.
+  const unsorted = await readSortIndicator()
+  expect(unsorted.content).toBe('""')
+  expect(unsorted.maskImage).toContain('data:image/svg+xml')
+
+  await sizeButton.click()
+  await expect(sizeHeader).toHaveAttribute('aria-sort', 'descending')
+  const descending = await readSortIndicator()
+  expect(descending.content).toBe('""')
+  expect(descending.maskImage).toContain('data:image/svg+xml')
+  expect(descending.maskImage).not.toBe(unsorted.maskImage)
+
+  await sizeButton.click()
+  await expect(sizeHeader).toHaveAttribute('aria-sort', 'ascending')
+  const ascending = await readSortIndicator()
+  expect(ascending.content).toBe('""')
+  expect(ascending.maskImage).toContain('data:image/svg+xml')
+  expect(ascending.maskImage).not.toBe(descending.maskImage)
+
+  // Checkboxes render with custom styling rather than native OS widgets, including checked and indeterminate states.
+  const firstRow = page.getByRole('checkbox', { name: /Select Orbit/ })
+  const headerBox = page.getByRole('checkbox', { name: 'Select every row on this page' })
+  const uncheckedStyle = await firstRow.evaluate((el) => {
+    const style = getComputedStyle(el)
+    return { appearance: style.appearance, backgroundImage: style.backgroundImage }
+  })
+  expect(uncheckedStyle.appearance).toBe('none')
+  expect(uncheckedStyle.backgroundImage).toBe('none')
+
+  await firstRow.check()
+  const checkedStyle = await firstRow.evaluate((el) => getComputedStyle(el).backgroundImage)
+  expect(checkedStyle).toContain('data:image/svg+xml')
+  const indeterminateStyle = await headerBox.evaluate((el) => ({
+    indeterminate: (el as HTMLInputElement).indeterminate,
+    backgroundImage: getComputedStyle(el).backgroundImage,
+  }))
+  expect(indeterminateStyle.indeterminate).toBe(true)
+  expect(indeterminateStyle.backgroundImage).toContain('data:image/svg+xml')
 })

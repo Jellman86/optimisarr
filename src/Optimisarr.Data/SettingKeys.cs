@@ -128,10 +128,14 @@ public static class SettingKeys
     public const string ReplacementQuarantineRetentionDays = "replacement.quarantineRetentionDays";
 
     /// <summary>
-    /// The brand mark this server shows. Server-wide rather than per browser so paired sidecars,
-    /// whose own pages live on another origin, can show the same mark.
+    /// Legacy appearance key preserved for portable backups.
     /// </summary>
     public const string BrandStyle = "appearance.brandStyle";
+
+    /// <summary>
+    /// Colour scheme ("pulse", "green", or "blue") shared across the web app and paired sidecars.
+    /// </summary>
+    public const string ColourScheme = "appearance.colourScheme";
 
     /// <summary>Stable client identifier Optimisarr presents to Plex during the OAuth/PIN flow.</summary>
     public const string PlexClientIdentifier = "connect.plexClientIdentifier";
@@ -149,4 +153,24 @@ public static class SettingKeys
 
     /// <summary>Lifetime sum of optimised sizes for files whose optimised version is/was in place.</summary>
     public const string LifetimeOptimisedBytes = "stats.lifetimeOptimisedBytes";
+
+    // --- Logging (Optimisarr.Core.Logging.LoggingOptions). ---
+
+    /// <summary>Normal or Verbose.</summary>
+    public const string LoggingLevel = "logging.level";
+
+    /// <summary>The folder chosen in the web app. Belongs to this machine, so it is never exported.</summary>
+    public const string LoggingFolder = "logging.folder";
+
+    /// <summary>Days a finished job's log is kept; 0 keeps it until the job is deleted.</summary>
+    public const string LoggingKeepDays = "logging.keepDays";
+
+    /// <summary>Space all logs together may use, in MB.</summary>
+    public const string LoggingMaxMegabytes = "logging.maxMegabytes";
+
+    /// <summary>JSON list of folders that may still hold logs, so a changed folder's logs are found and moved.</summary>
+    public const string LoggingFoldersUsed = "logging.foldersUsed";
+
+    /// <summary>When this server first wrote job logs. A job that finished earlier never had one.</summary>
+    public const string LoggingStartedAt = "logging.startedAt";
 }

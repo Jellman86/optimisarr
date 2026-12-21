@@ -29,6 +29,51 @@ public sealed class MediaThumbnailTests
         Assert.Equal("pipe:1", args[^1]);
     }
 
+    [Fact]
+    public void DownscaleArguments_read_from_stdin_and_cap_height_without_upscaling()
+    {
+        var args = MediaThumbnail.DownscaleArguments(360);
+
+        Assert.Equal("pipe:0", ValueAfter(args, "-i"));
+        Assert.Equal("scale=-2:'min(ih,360)'", ValueAfter(args, "-vf"));
+        Assert.Equal("1", ValueAfter(args, "-frames:v"));
+        Assert.Equal("mjpeg", ValueAfter(args, "-vcodec"));
+        Assert.Equal("pipe:1", args[^1]);
+        Assert.DoesNotContain("-nostdin", args);
+    }
+
+    [Fact]
+    public void FrameArguments_read_one_small_keyframe_at_the_position_and_pass_the_path_as_a_discrete_arg()
+    {
+        var args = MediaThumbnail.FrameArguments("/data/films/Film; rm -rf.mkv", TimeSpan.FromSeconds(2520.5));
+
+        // Seeking before the input jumps straight there; decoding only keyframes keeps a 4K source cheap.
+        Assert.Equal("2520.500", ValueAfter(args, "-ss"));
+        Assert.Equal("nokey", ValueAfter(args, "-skip_frame"));
+        Assert.Equal("1", ValueAfter(args, "-threads"));
+        Assert.True(args.ToList().IndexOf("-ss") < args.ToList().IndexOf("-i"));
+        Assert.Single(args, a => a.Contains("rm -rf"));
+        Assert.Equal("1", ValueAfter(args, "-frames:v"));
+        Assert.Equal("pipe:1", args[^1]);
+    }
+
+    [Theory]
+    [InlineData(0, 60)]
+    [InlineData(4, 540)]
+    [InlineData(9, 1140)]
+    public void FramePosition_is_the_middle_of_its_tenth(int step, double expected) =>
+        Assert.Equal(TimeSpan.FromSeconds(expected), MediaThumbnail.FramePosition(step, 1200));
+
+    [Theory]
+    [InlineData(-1, 1200.0)]
+    [InlineData(10, 1200.0)]
+    [InlineData(3, null)]
+    [InlineData(3, 0.0)]
+    [InlineData(3, double.NaN)]
+    [InlineData(3, double.PositiveInfinity)]
+    public void FramePosition_is_unknown_without_a_real_step_and_duration(int step, double? duration) =>
+        Assert.Null(MediaThumbnail.FramePosition(step, duration));
+
     [Theory]
     [InlineData(new byte[] { 0xFF, 0xD8, 0xFF, 0xE0 }, "image/jpeg")]
     [InlineData(new byte[] { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A }, "image/png")]

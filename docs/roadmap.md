@@ -44,8 +44,8 @@ the replacement workflow is trustworthy.
 **Active open PRs and issues on 2026-12-05:**
 
 - Open contributor PR: [#603](https://github.com/Jellman86/optimisarr/pull/603) (Windows tray
-  settings for work location and concurrency), reviewed on 2026-12-01 and awaiting author rework
-  or maintainer carry-over onto `SidecarConcurrency.Parse` and `WindowsWorkLocationFile`.
+  settings for work location and concurrency), reviewed on 2026-12-01 and carried over onto
+  `SidecarConcurrency.Resolve`, `WindowsConcurrencyFile`, and live apply verification on `dev`.
 - Open Dependabot PRs: `#539`, `#540`, and `#624` (.NET 11 major-version bumps; held while the
   project targets .NET 10).
 - Open user-reported issues awaiting user feedback or follow-up: `#535` (updated with #629),
@@ -777,7 +777,7 @@ The release check closes that gap:
    **Current status, 2026-09-17:** both platforms run the Compact Monitor UI, worker-side adaptive
    quality search and VMAF, and protocol-2 full verification without server media-tool
    fallback. Windows has an MSI-installed service/tray client with tested same-version preview
-   upgrades; Mac has an anchored native popover and packaged media tools. Both use the Precession
+   upgrades; Mac has an anchored native popover and packaged media tools. Both use the Pulse
    application icon. Real hardware and container acceptance results are recorded under
    [hardware validation](setup/hardware-validation-matrix.md), including deliberate rejection and
    rollback checks. Windows packages remain unsigned development previews; distribution/signing

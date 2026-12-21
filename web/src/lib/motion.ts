@@ -1,7 +1,7 @@
 // The motion tokens live in app.css so CSS transitions and the few script-driven animations
 // (Svelte's `animate:` and `transition:` take milliseconds) share one set of durations, and
 // both collapse together when someone asks for reduced motion.
-export type MotionDuration = 'fast' | 'base' | 'slow'
+export type MotionDuration = 'fast' | 'base' | 'slow' | 'scene'
 
 /** A CSS time ("180ms", "0.3s") in milliseconds. Anything unreadable or negative is no motion. */
 export function parseCssTime(value: string): number {

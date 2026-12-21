@@ -1,7 +1,7 @@
 # Compact Monitor — Windows tray and Mac menu bar
 
 The selected direction is **3 · Compact monitor**. The [native comparison](native.html) shows current native dark/light activity panels,
-Processing details and Preferences, including the Precession icon. The three original interactive studies live
+Processing details and Preferences, including the Pulse icon. The three original interactive studies live
 in `index.html`; their job data and proposed controls are simulated. Production native views use
 real capabilities and readings instead.
 
@@ -12,16 +12,21 @@ accent and contrast settings; progress motion respects the system animation pref
 
 What the two share is everything a person reads: the order of the panel, its wording, the three
 readings (**CPU load**, **GPU load**, **Free space**), the stage line under a job title ("Encoding ·
-hevc_nvenc"), the line under the progress bar ("0:12:31 encoded") and the status chip. The chip's
-colours are the web interface's tones, chosen to stay apart under colour-blindness: success is blue
-rather than green. Both clients write those values exactly as `web/src/app.css` does, and
+hevc_nvenc"), the line under the progress bar ("0:12:31 encoded") and the status chip.
+
+A filled violet dot indicates a connection. A hollow ring indicates no connection.
+The status chip names the state. CPU uses violet, GPU uses orchid, and percentages
+stay visible. Encoding uses the Pulse band, transfers and
+verification use violet. The sweep indicates activity when the total duration is unknown.
+High contrast adds meter outlines. On the Mac, Differentiate Without Colour
+adds notches for encoding and GPU activity. Both clients write those values exactly as `web/src/app.css` does, and
 `scripts/tests/test_sidecar_theme.py` fails if either drifts.
 
 | Meaning | Chip | Tone | Platform |
 | --- | --- | --- | --- |
-| A job is running | Working | ok (blue) | both |
-| Connected, waiting for work | Ready | ok (blue) | both |
-| New jobs paused | Paused | info (graphite) | both |
+| A job is running | Working | accent (violet) | both |
+| Connected, waiting for work | Ready | accent (violet) | both |
+| New jobs paused | Paused | warn (gold) | both |
 | Shutdown armed | Shutdown armed | warn (gold) | both |
 | Server cannot be reached | No server | warn (gold) | both |
 | Not paired | Not paired | info (graphite) | both |
@@ -69,10 +74,9 @@ WPF monitor inside the selected screen's working area using physical coordinates
 on resize or DPI changes. It is not always on top and closes when focus moves elsewhere or Escape
 is pressed.
 
-Both platforms use the web application's Precession artwork. The Windows executable, notification
+Both platforms use the web application's Pulse artwork. The Windows executable, notification
 icon, MSI/Start shortcut and monitor header carry that identity; the Mac package, status item and
-header use matching art. The native icon artwork is static, while processing indicators reflect
-actual work. Native tests exercise expansion/collapse and navigation to prevent geometry regressions.
+header use matching art. The menu bar and tray animate during work unless reduced motion is enabled. Native tests exercise expansion/collapse and navigation to prevent geometry regressions.
 
 ## Review and verification
 

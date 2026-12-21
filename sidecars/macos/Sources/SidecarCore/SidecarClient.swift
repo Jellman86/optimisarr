@@ -80,6 +80,24 @@ public struct PairingResult: Sendable, Equatable {
     public let protocolVersion: Int
 }
 
+/// Supported colour schemes mirrored from the main Optimisarr server.
+public enum SidecarColourScheme: String, Sendable, Equatable, CaseIterable {
+    case pulse
+    case green
+    case blue
+
+    public init?(wireValue: String?) {
+        guard let raw = wireValue?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+              let matched = Self(rawValue: raw)
+        else { return nil }
+        self = matched
+    }
+
+    public static func normalise(_ value: String?) -> SidecarColourScheme {
+        SidecarColourScheme(wireValue: value) ?? .pulse
+    }
+}
+
 /// The server's acknowledgement of a check-in.
 public struct HeartbeatResult: Sendable, Equatable {
     public let workerId: Int
@@ -91,6 +109,24 @@ public struct HeartbeatResult: Sendable, Equatable {
     /// The server's release when this sidecar is older than it. Nil when current, or when the
     /// server is older than the one that started saying so.
     public let update: SidecarUpdate?
+    /// The server's active colour scheme ("pulse", "green", or "blue"), or nil when omitted/unknown.
+    public let colourScheme: SidecarColourScheme?
+
+    public init(
+        workerId: Int,
+        protocolVersion: Int,
+        heartbeatInterval: TimeInterval,
+        draining: Bool,
+        update: SidecarUpdate?,
+        colourScheme: SidecarColourScheme? = nil
+    ) {
+        self.workerId = workerId
+        self.protocolVersion = protocolVersion
+        self.heartbeatInterval = heartbeatInterval
+        self.draining = draining
+        self.update = update
+        self.colourScheme = colourScheme
+    }
 }
 
 /// A newer release the server says this sidecar should install.
@@ -193,15 +229,20 @@ public struct URLSessionTransport: HTTPTransport {
 /// with the server tests nothing about the contract.
 public struct SidecarClient: Sendable {
     private let transport: HTTPTransport
-    public let diagnostics: DiagnosticJournal
+    /// This Mac's part of its jobs' logs.
+    public let log: JobLogSpool
+    /// This Mac's own operational logs shipped to the main container.
+    public let deviceLog: DeviceLogSpool
     private let downloadChunkBytes: Int64
 
     public init(
         transport: HTTPTransport = URLSessionTransport(),
         downloadChunkBytes: Int64 = 64 * 1024 * 1024,
-        diagnostics: DiagnosticJournal = .shared
+        log: JobLogSpool = .shared,
+        deviceLog: DeviceLogSpool = .shared
     ) {
-        self.diagnostics = diagnostics
+        self.log = log
+        self.deviceLog = deviceLog
         self.transport = transport
         self.downloadChunkBytes = max(1, downloadChunkBytes)
     }
@@ -250,6 +291,9 @@ public struct SidecarClient: Sendable {
             else {
                 throw SidecarError.unexpectedResponse(status: 200)
             }
+            // What is waiting belongs to whichever server this Mac was paired with before.
+            log.clear()
+            deviceLog.clear()
             return PairingResult(workerId: workerId, credential: credential, protocolVersion: version)
         case 401:
             throw SidecarError.pairingRejected(reason: Self.message(data) ?? "That pairing code was not accepted.")
@@ -322,43 +366,10 @@ public struct SidecarClient: Sendable {
             else {
                 throw SidecarError.unexpectedResponse(status: 200)
             }
-            let consent: DiagnosticConsent?
-            if let capture = body["diagnosticCapture"] as? [String: Any], let captureData = try? JSONSerialization.data(withJSONObject: capture) {
-                let decoder = JSONDecoder()
-                decoder.dateDecodingStrategy = .custom { input in
-                    let text = try input.singleValueContainer().decode(String.self)
-                    let formatter = ISO8601DateFormatter(); formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-                    if let date = formatter.date(from: text) { return date }
-                    formatter.formatOptions = [.withInternetDateTime]
-                    if let date = formatter.date(from: text) { return date }
-                    throw DecodingError.dataCorrupted(.init(codingPath: input.codingPath, debugDescription: "Invalid UTC date"))
-                }
-                consent = try? decoder.decode(DiagnosticConsent.self, from: captureData)
-            } else { consent = nil }
-            await diagnostics.apply(consent)
-            if let consent {
-                let uploadDeadline = Date().addingTimeInterval(3)
-                while Date() < uploadDeadline {
-                    let pending = await diagnostics.pending()
-                    if pending == nil && consent.isRecording { break }
-                    let dropped = await diagnostics.droppedEvents
-                    let recoveryIncomplete = await diagnostics.recoveryIncomplete
-                    let batch = pending ?? LocalDiagnosticBatch(schemaVersion: 1, sessionId: consent.sessionId, instanceId: UUID().uuidString, events: [], final: true, droppedEvents: dropped, recoveryIncomplete: recoveryIncomplete)
-                    do {
-                        var upload = try authorised(serverAddress, "/api/workers/diagnostics", credential: credential, method: "POST")
-                        upload.timeoutInterval = max(0.1, uploadDeadline.timeIntervalSinceNow)
-                        upload.setValue("application/json", forHTTPHeaderField: "Content-Type")
-                        let encoder = JSONEncoder(); encoder.dateEncodingStrategy = .iso8601
-                        upload.httpBody = try encoder.encode(batch)
-                        let (reply, status) = try await perform(upload)
-                        guard status.statusCode == 200, let ack = try? JSONSerialization.jsonObject(with: reply) as? [String: Any],
-                              let sequence = ack["acknowledgedSequence"] as? NSNumber else { break }
-                        if batch.final { break }
-                        if sequence.int64Value == 0 { break }
-                        await diagnostics.acknowledge(batch, through: sequence.int64Value)
-                    } catch { break }
-                }
-            }
+            log.serverWants(body["logLevel"] as? String)
+            deviceLog.serverWants(body["logLevel"] as? String)
+            await sendLog(serverAddress: serverAddress, credential: credential, limit: 3)
+            await sendDeviceLog(serverAddress: serverAddress, credential: credential, limit: 3)
             return HeartbeatResult(
                 workerId: workerId,
                 protocolVersion: version,
@@ -368,7 +379,8 @@ public struct SidecarClient: Sendable {
                 heartbeatInterval: TimeInterval(max(5, seconds)),
                 draining: body["draining"] as? Bool ?? false,
                 update: SidecarUpdate(
-                    version: body["updateVersion"] as? String, url: body["updateUrl"] as? String)
+                    version: body["updateVersion"] as? String, url: body["updateUrl"] as? String),
+                colourScheme: SidecarColourScheme(wireValue: body["colourScheme"] as? String)
             )
         case 401:
             // Unknown or revoked. Either way this credential is finished and the app must stop
@@ -395,7 +407,6 @@ public struct SidecarClient: Sendable {
                 try await releaseUnreadableClaim(data, serverAddress: serverAddress, credential: credential)
                 throw SidecarError.unexpectedResponse(status: 200)
             }
-            await diagnostics.assignment(leaseId: assignment.leaseId, jobId: assignment.jobId)
             return assignment
         case 204:
             return nil
@@ -446,10 +457,10 @@ public struct SidecarClient: Sendable {
             request.httpBody = try JSONSerialization.data(withJSONObject: body)
         }
         let (data, response) = try await perform(request)
-        var seconds: Double?
-        if case let .encoding(value) = progress { seconds = value }
-        await diagnostics.stage(leaseId: leaseId, stage: progress.map(Self.stageName), seconds: seconds, status: response.statusCode)
         try Self.checkLease(response.statusCode, data)
+        if let body = try? JSONSerialization.jsonObject(with: data) as? [String: Any], let level = body["logLevel"] as? String {
+            log.serverWants(level)
+        }
     }
 
     /// The server's `RemoteStage` names. Sent as names because the two sides are versioned apart.
@@ -514,7 +525,6 @@ public struct SidecarClient: Sendable {
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try JSONEncoder().encode(evidence)
         let (data, response) = try await perform(request)
-        await diagnostics.record(leaseId: leaseId, reason: (200..<300).contains(response.statusCode) ? "Worker.VerificationAcknowledged" : "Worker.RequestFailed", httpStatus: response.statusCode)
         guard response.statusCode == 200 else {
             throw SidecarError.deliveryRefused(reason: Self.message(data) ?? "Full verification evidence was refused.")
         }
@@ -581,7 +591,6 @@ public struct SidecarClient: Sendable {
             request.httpBody = try JSONSerialization.data(withJSONObject: ["failure": Self.boundedFailure(failure)])
         }
         let (data, response) = try await perform(request)
-        await diagnostics.record(leaseId: leaseId, reason: (200..<300).contains(response.statusCode) ? "Worker.LeaseReleased" : "Worker.RequestFailed", httpStatus: response.statusCode)
         try Self.checkLease(response.statusCode, data)
     }
 
@@ -631,8 +640,6 @@ public struct SidecarClient: Sendable {
             } catch {
                 throw SidecarError.transferFailed(reason: "The source transfer failed: \(error.localizedDescription)")
             }
-
-            await diagnostics.record(leaseId: leaseId, reason: (200..<300).contains(response.statusCode) ? "Worker.TransferAcknowledged" : "Worker.RequestFailed", offset: Self.fileSize(destination), httpStatus: response.statusCode)
             switch response.statusCode {
             case 200:
                 // The whole file in one body: nothing to count on the way, so report it complete.
@@ -732,20 +739,40 @@ public struct SidecarClient: Sendable {
         return try Self.receipt(data, response)
     }
 
+    /// Artwork is decoration for the active job card; anything larger is not worth holding in memory.
+    public static let maximumArtworkBytes = 1024 * 1024
+
+    /// The leased title's poster or cover art, or nil when the server has none, predates the route,
+    /// or returns something that is not a small image. Never throws: missing artwork cannot affect a job.
+    public func fetchArtwork(serverAddress: String, credential: String, leaseId: String) async -> Data? {
+        guard var request = try? authorised(
+            serverAddress, "/api/workers/leases/\(leaseId)/artwork", credential: credential, method: "GET")
+        else { return nil }
+        request.timeoutInterval = 10
+        guard let (data, response) = try? await transport.send(request),
+              response.statusCode == 200,
+              let contentType = response.value(forHTTPHeaderField: "Content-Type")?
+                  .split(separator: ";").first?
+                  .trimmingCharacters(in: .whitespacesAndNewlines)
+                  .lowercased(),
+              contentType.hasPrefix("image/"),
+              !data.isEmpty, data.count <= Self.maximumArtworkBytes
+        else { return nil }
+        return data
+    }
+
     /// How much of a resumable upload the server already holds for this lease. Nil when the
     /// server predates resumable delivery, which is the signal to upload in one piece instead.
     public func uploadOffset(serverAddress: String, credential: String, leaseId: String) async throws -> Int64? {
         let request = try authorised(
             serverAddress, "/api/workers/leases/\(leaseId)/result/offset", credential: credential, method: "GET")
         let (data, response) = try await perform(request)
-        if response.statusCode != 200 { await diagnostics.record(leaseId: leaseId, reason: "Worker.RequestFailed", httpStatus: response.statusCode) }
         switch response.statusCode {
         case 200:
             guard
                 let body = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                 let bytes = (body["bytes"] as? NSNumber)?.int64Value
             else { throw SidecarError.unexpectedResponse(status: 200) }
-            await diagnostics.record(leaseId: leaseId, reason: "Worker.TransferOffset", offset: bytes, httpStatus: response.statusCode)
             return bytes
         case 404, 405:
             return nil
@@ -769,14 +796,12 @@ public struct SidecarClient: Sendable {
         request.setValue(String(offset), forHTTPHeaderField: "X-Optimisarr-Offset")
         request.httpBody = chunk
         let (data, response) = try await perform(request)
-        if response.statusCode != 200 { await diagnostics.record(leaseId: leaseId, reason: "Worker.RequestFailed", offset: offset, httpStatus: response.statusCode) }
         switch response.statusCode {
         case 200:
             guard
                 let body = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                 let bytes = (body["bytes"] as? NSNumber)?.int64Value
             else { throw SidecarError.unexpectedResponse(status: 200) }
-            await diagnostics.record(leaseId: leaseId, reason: "Worker.TransferAcknowledged", offset: bytes, httpStatus: response.statusCode)
             return bytes
         case 409:
             if let body = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -805,7 +830,6 @@ public struct SidecarClient: Sendable {
         request.setValue(sourceSha256, forHTTPHeaderField: "X-Optimisarr-Source-Sha256")
         request.setValue(candidateSha256, forHTTPHeaderField: "X-Optimisarr-Candidate-Sha256")
         let (data, response) = try await perform(request)
-        await diagnostics.record(leaseId: leaseId, reason: (200..<300).contains(response.statusCode) ? "Worker.TransferAcknowledged" : "Worker.RequestFailed", httpStatus: response.statusCode)
         return try Self.receipt(data, response)
     }
 
@@ -842,6 +866,68 @@ public struct SidecarClient: Sendable {
             throw SidecarError.leaseLost(reason: message(data) ?? "That lease is no longer this worker's.")
         case let status:
             throw SidecarError.unexpectedResponse(status: status)
+        }
+    }
+
+    /// Sends this Mac's waiting log lines, oldest job first, for at most `limit` seconds.
+    ///
+    /// Never throws: a log that cannot be sent waits for a later check-in, and costs the job nothing.
+    /// - Parameter leaseId: only that job's lines, when given.
+    public func sendLog(serverAddress: String, credential: String, limit: TimeInterval, leaseId: String? = nil) async {
+        guard log.wanted, log.beginSending() else { return }
+        defer { log.endSending() }
+        let deadline = Date().addingTimeInterval(limit)
+        while Date() < deadline, let batch = log.next(leaseId: leaseId) {
+            do {
+                var request = try authorised(serverAddress, "/api/workers/leases/\(batch.leaseId)/log", credential: credential, method: "POST")
+                request.timeoutInterval = max(1, deadline.timeIntervalSinceNow)
+                request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+                // The lines are already JSON, exactly as they will be stored.
+                request.httpBody = Data("{\"sentAt\":\"\(JobLogSpool.timestamp(Date()))\",\"lines\":[\(batch.lines.joined(separator: ","))]}".utf8)
+                let (data, response) = try await perform(request)
+                switch response.statusCode {
+                case 200..<300, 400, 413:
+                    // Lines the server cannot read will be no better next time, and must not hold up the rest.
+                    log.sent(batch)
+                case 404, 410:
+                    log.discard(leaseId: batch.leaseId)
+                case 403 where (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["code"] as? String == "worker.lease.notHolder":
+                    log.discard(leaseId: batch.leaseId)
+                default:
+                    return
+                }
+            } catch {
+                return
+            }
+        }
+    }
+
+    /// Sends this Mac's operational log lines to the main container, for at most `limit` seconds.
+    ///
+    /// Never throws: an older server or transient error costs nothing to jobs or check-ins.
+    public func sendDeviceLog(serverAddress: String, credential: String, limit: TimeInterval) async {
+        guard deviceLog.wanted, deviceLog.beginSending() else { return }
+        defer { deviceLog.endSending() }
+        let deadline = Date().addingTimeInterval(limit)
+        while Date() < deadline, let batch = deviceLog.next() {
+            do {
+                var request = try authorised(serverAddress, "/api/workers/log", credential: credential, method: "POST")
+                request.timeoutInterval = max(1, deadline.timeIntervalSinceNow)
+                request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+                request.httpBody = Data("{\"sentAt\":\"\(JobLogSpool.timestamp(Date()))\",\"sessionId\":\"\(batch.sessionId)\",\"lines\":[\(batch.lines.joined(separator: ","))]}".utf8)
+                let (_, response) = try await perform(request)
+                switch response.statusCode {
+                case 200..<300, 400, 413:
+                    deviceLog.sent(batch)
+                case 404, 405:
+                    deviceLog.markUnsupported()
+                    return
+                default:
+                    return
+                }
+            } catch {
+                return
+            }
         }
     }
 

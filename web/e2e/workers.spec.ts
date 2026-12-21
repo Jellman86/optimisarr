@@ -134,6 +134,16 @@ test('a sidecar behind the server says so and links to the matching release', as
   await expect(cards.nth(1).getByTestId('worker-update')).toHaveCount(0)
 })
 
+test('only online workers show their last CPU and GPU readings', async ({ page }) => {
+  await mockWorkers(page, workers.map(worker => ({ ...worker, cpuBusyFraction: .12, gpuBusyFraction: .08 })))
+  await page.goto('/#/settings/workers')
+  const cards = page.getByTestId('worker-card')
+  await expect(cards.filter({ hasText: 'Mac Studio' }).locator('.load-meter')).toHaveCount(2)
+  const offline = cards.filter({ hasText: 'Office PC' })
+  await expect(offline).toContainText('Offline')
+  await expect(offline.getByTestId('worker-load')).toHaveCount(0)
+})
+
 test('an offline sidecar can be removed from the list, a working one cannot', async ({ page }) => {
   // Revoking keeps the record, which is right for a worker turned off deliberately. An orphan —
   // the same machine paired twice — needs clearing, and there was no way to do it.
@@ -201,4 +211,72 @@ test('a sidecar that redeems the code appears on the page without a reload', asy
   await expect(card).toContainText('Scott’s MacBook Air')
   await expect(page.getByText('8239 7571')).toBeHidden()
   await expect(page.getByRole('button', { name: 'Pair a sidecar' })).toBeVisible()
+})
+
+test('worker operational logs open from both Workers and System logging settings', async ({ page }) => {
+  await mockWorkers(page, [workers[0]])
+  await page.route('**/api/settings/logging', route => json(route, {
+    level: { value: 'Normal', source: 'Default', variable: '', variableInvalid: false },
+    folder: { value: '/config/logs', source: 'Default', variable: '', variableInvalid: false },
+    keepDays: { value: 90, source: 'Default', variable: '', variableInvalid: false },
+    maxMegabytes: { value: 500, source: 'Default', variable: '', variableInvalid: false },
+    defaultFolder: '/config/logs',
+    storage: { folder: '/config/logs', usingFallback: false, unavailable: false, usedBytes: 1024 },
+  }))
+  await page.route('**/api/workers/1/log/entries*', route => json(route, {
+    state: 'Available',
+    entries: [
+      { time: '2026-09-25T10:00:00Z', attempt: 0, source: 'session', level: 'Info', kind: 'Step', code: 'worker.sidecar.start', text: 'Proved hevc_nvenc on RTX 4080', values: null },
+    ],
+    start: '0',
+    end: '1',
+    hasEarlier: false,
+    restarted: false,
+    problems: 0,
+    attempts: 0,
+  }))
+
+  await page.goto('/#/settings/workers')
+  await page.locator('[data-testid="worker-card"] [data-worker-log]').click()
+  const dialog = page.locator('[data-log-dialog]')
+  await expect(dialog).toBeVisible()
+  await expect(dialog).toContainText('Worker log')
+  await expect(dialog).toContainText(workers[0].name)
+  await expect(dialog).toContainText('Proved hevc_nvenc on RTX 4080')
+  await dialog.getByRole('button', { name: 'Close' }).click()
+
+  await page.goto('/#/settings/system')
+  await page.locator('[data-worker-log-buttons]').getByRole('button', { name: workers[0].name }).click()
+  await expect(dialog).toBeVisible()
+  await expect(dialog).toContainText('Proved hevc_nvenc on RTX 4080')
+})
+
+test('a revoked sidecar can be removed from the list once it holds no leases', async ({ page }) => {
+  let rows = [
+    { ...workers[1], id: 9, name: 'Old MacBook', online: false, revokedAt: iso(60_000), heldLeases: 0, activeJobs: [] },
+    { ...workers[0], id: 10, name: 'Busy Revoked', online: false, revokedAt: iso(30_000), heldLeases: 1 },
+  ]
+  const forgotten: number[] = []
+  await mockWorkers(page, rows)
+  await page.route((url) => url.pathname === '/api/workers', (route) => json(route, rows))
+  await page.route((url) => /^\/api\/workers\/\d+\/forget$/.test(url.pathname), (route) => {
+    const id = Number(route.request().url().match(/\/api\/workers\/(\d+)\/forget$/)![1])
+    forgotten.push(id)
+    rows = rows.filter((w) => w.id !== id)
+    return route.fulfill({ status: 204 })
+  })
+  page.on('dialog', (d) => void d.accept())
+
+  await page.goto('/#/settings/workers')
+  const cards = page.locator('[data-testid="worker-card"]')
+  await expect(cards).toHaveCount(2)
+
+  // Revoked worker still holding a lease shows Remove disabled.
+  await expect(cards.nth(1).getByRole('button', { name: 'Remove' })).toBeDisabled()
+
+  // Revoked worker with zero leases can be removed.
+  await cards.nth(0).getByRole('button', { name: 'Remove' }).click()
+  await expect(cards).toHaveCount(1)
+  expect(forgotten).toEqual([9])
+  await expect(cards.nth(0)).toContainText('Busy Revoked')
 })

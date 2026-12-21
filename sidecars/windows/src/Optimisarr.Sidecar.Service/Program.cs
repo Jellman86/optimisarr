@@ -59,7 +59,7 @@ public static class Program
 
     public static async Task PairForTrayAsync(string address, string pin, CancellationToken token)
     {
-        var session = Build(ScratchLocation, OpenWorkFolder(ScratchLocation, mayChange: false, notice: null), out _);
+        var session = Build(ScratchLocation, OpenWorkFolder(ScratchLocation, mayChange: false, notice: null), out _, concurrencyChoice: Concurrency);
         try
         {
             await session.PairAsync(address, pin, token);
@@ -89,7 +89,11 @@ public static class Program
         builder.Services.AddWindowsService(options => options.ServiceName = ServiceControl.ServiceName);
 
         ConfigureEventLogging(builder.Logging);
+        var deviceLog = new DeviceLogSpool(Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "Optimisarr", "Sidecar", "device-logs"));
+        builder.Logging.AddProvider(new WorkerDeviceLoggerProvider(deviceLog));
 
+        builder.Services.AddSingleton(deviceLog);
         builder.Services.AddSingleton<WorkerMonitor>();
         builder.Services.AddSingleton<HostShutdown>();
         builder.Services.AddHostedService(services => services.GetRequiredService<HostShutdown>());
@@ -114,7 +118,9 @@ public static class Program
                 monitor: services.GetRequiredService<WorkerMonitor>(),
                 warn: warn,
                 // Named by the start-up line just below: logged there once, not again at the first check-in.
-                reportedWorkFolderProblem: _workRoot?.Problem);
+                reportedWorkFolderProblem: _workRoot?.Problem,
+                concurrencyChoice: Concurrency,
+                deviceLog: services.GetRequiredService<DeviceLogSpool>());
             var (line, sound) = DescribeScratchLocationAtStart();
             logger.Log(sound ? LogLevel.Information : LogLevel.Warning, "{Line}", line);
             return session;
@@ -171,7 +177,7 @@ public static class Program
             return 2;
         }
 
-        var session = Build(ScratchLocation, OpenWorkFolder(ScratchLocation, mayChange: false, notice: Console.Error.WriteLine), out var probe);
+        var session = Build(ScratchLocation, OpenWorkFolder(ScratchLocation, mayChange: false, notice: Console.Error.WriteLine), out var probe, concurrencyChoice: Concurrency);
         try
         {
             var pairing = await session.PairAsync(serverAddress, pin, cancellationToken);
@@ -255,6 +261,36 @@ public static class Program
     /// <summary>The override file's one line, or why it must not be used: see <see cref="WindowsWorkLocationFile.Read"/>.</summary>
     internal static (string? Configured, string? Problem) ReadOverrideFile(string path) => WindowsWorkLocationFile.Read(path);
 
+    /// <summary>The concurrency override file's one line, or why it must not be used: see <see cref="WindowsConcurrencyFile.Read"/>.</summary>
+    internal static (string? Configured, string? Problem) ReadConcurrencyOverrideFile(string path) => WindowsConcurrencyFile.Read(path);
+
+    /// <summary>
+    /// How many jobs this machine takes at once: read once per start from the administrator-controlled
+    /// <c>concurrency</c> override file, then machine-wide <c>OPTIMISARR_SIDECAR_CONCURRENCY</c>,
+    /// then one job. See <see cref="SidecarConcurrency.Resolve"/>.
+    /// </summary>
+    internal static ConcurrencyChoice Concurrency => StartConcurrency.Value;
+
+    private static readonly Lazy<ConcurrencyChoice> StartConcurrency = new(() =>
+    {
+        var (configured, problem) = ReadConcurrencyOverrideFile(Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
+            "Optimisarr", "Sidecar", SidecarConcurrency.OverrideFileName));
+        return SidecarConcurrency.Resolve(configured,
+            Environment.GetEnvironmentVariable(SidecarConcurrency.Variable, EnvironmentVariableTarget.Machine), problem);
+    });
+
+    /// <summary>What the running service actually chose for its work folder, or why it was refused.</summary>
+    internal static (string? Path, string? Problem) CurrentWorkLocationStatus()
+    {
+        var location = ScratchLocation;
+        return (location.Path, location.Problem ?? _workRoot?.Problem);
+    }
+
+    /// <summary>What the running service actually chose for concurrent jobs, or why it fell back to one.</summary>
+    internal static (int Jobs, string? Problem) CurrentConcurrencyStatus() =>
+        (Concurrency.Jobs, Concurrency.Problem);
+
     /// <summary>The tray's free-space figure: none when there is no usable work location or folder.</summary>
     internal static long FreeScratchBytesNow() =>
         ScratchLocation.Path is { } scratch && _workRoot is { Problem: null } ? FreeScratchBytes(scratch) : 0;
@@ -273,12 +309,11 @@ public static class Program
     }
 
     /// <summary>
-    /// How many jobs this machine takes at once: one unless the machine-wide
-    /// <c>OPTIMISARR_SIDECAR_CONCURRENCY</c> says otherwise, for a machine with the accelerators
-    /// and working space to run several. See <see cref="SidecarConcurrency.Parse"/>.
+    /// How many jobs this machine takes at once: one unless the <c>concurrency</c> override file or
+    /// machine-wide <c>OPTIMISARR_SIDECAR_CONCURRENCY</c> says otherwise. See <see cref="SidecarConcurrency.Resolve"/>.
     /// </summary>
     internal static (int Jobs, string? Problem) ConfiguredConcurrency() =>
-        SidecarConcurrency.Parse(Environment.GetEnvironmentVariable(SidecarConcurrency.Variable));
+        (Concurrency.Jobs, Concurrency.Problem);
 
     /// <summary>
     /// Free space where the work would actually happen, not on the system drive. The server uses
@@ -415,7 +450,9 @@ public static class Program
         WorkerMonitor? monitor = null,
         Action<string>? warn = null,
         BuildSeams? seams = null,
-        string? reportedWorkFolderProblem = null)
+        string? reportedWorkFolderProblem = null,
+        ConcurrencyChoice? concurrencyChoice = null,
+        DeviceLogSpool? deviceLog = null)
     {
         warn ??= Console.Error.WriteLine;
         var prober = new CapabilityProber(new ProcessCommandRunner());
@@ -423,7 +460,8 @@ public static class Program
         // space and no slots, and claims nothing, rather than working somewhere nobody chose.
         var scratch = location.Path;
         // Read once: the number offered to the server and the admission guarding it must agree.
-        var (concurrency, concurrencyProblem) = ConfiguredConcurrency();
+        var chosenConcurrency = concurrencyChoice ?? new ConcurrencyChoice(1, ConcurrencySource.Default, null);
+        var (concurrency, concurrencyProblem) = (chosenConcurrency.Jobs, chosenConcurrency.Problem);
         if (concurrencyProblem is not null)
         {
             warn(concurrencyProblem);
@@ -477,8 +515,10 @@ public static class Program
         // behind the same 30-second timeout as a check-in, and a check-in must not queue behind a
         // 40 GB download on a connection-limited handler.
         var bulk = new HttpClient { Timeout = Timeout.InfiniteTimeSpan };
-        var client = seams?.Client ?? new SidecarClient(new HttpClient { Timeout = TimeSpan.FromSeconds(30) }, new DiagnosticJournal(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
-            "Optimisarr", "Sidecar"), FindFfmpeg(), Path.Combine(Path.GetDirectoryName(FindFfmpeg() ?? "") ?? "", "ffprobe.exe")));
+        var client = seams?.Client ?? new SidecarClient(new HttpClient { Timeout = TimeSpan.FromSeconds(30) }, new JobLogSpool(Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "Optimisarr", "Sidecar", "job-logs")),
+            deviceLog ?? new DeviceLogSpool(Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "Optimisarr", "Sidecar", "device-logs")));
         var store = seams?.Store ?? new DpapiCredentialStore();
         Func<MachineLoad?> load = seams?.Load ?? new MachineLoadSampler().Sample;
         Func<TimeSpan, CancellationToken, Task> delay = seams?.Delay ?? Task.Delay;
@@ -497,7 +537,7 @@ public static class Program
 
         var runner = new JobRunner(
             client,
-            new JobTransfer(bulk, client.Diagnostics),
+            new JobTransfer(bulk),
             new ProcessTranscoder(),
             FindFfmpeg() ?? "ffmpeg.exe",
             scratch,
@@ -505,7 +545,8 @@ public static class Program
             reportJob,
             observe: monitor is null ? null : monitor.Observe,
             wantsPreview: monitor is null ? null : () => monitor.WantsPreviews,
-            publishPreview: monitor is null ? null : (jobId, jpeg) => monitor.PublishPreview(jobId, jpeg));
+            publishPreview: monitor is null ? null : (jobId, jpeg) => monitor.PublishPreview(jobId, jpeg),
+            publishArtwork: monitor is null ? null : (jobId, bytes) => monitor.PublishArtwork(jobId, bytes));
 
         Func<StoredPairing, Assignment, CancellationToken, Task<JobOutcome>> runAssignment = async (pairing, assignment, token) =>
         {

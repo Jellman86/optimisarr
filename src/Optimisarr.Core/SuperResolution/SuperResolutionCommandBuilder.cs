@@ -85,7 +85,8 @@ public static class SuperResolutionCommandBuilder
         }
 
         args.AddRange(["-map", "0:v:0", "-c:v:0", resolvedEncoder]);
-        FfmpegCommandBuilder.AppendQualityArguments(args, resolvedEncoder, spec.Crf);
+        FfmpegCommandBuilder.AppendQualityArguments(args, resolvedEncoder, spec.Crf,
+            hasExplicitMaxBitrate: spec.Tuning?.MaxBitrateKbps is > 0);
         // The pictures arrive as RGB: convert back with the source's matrix and range to its own
         // 4:2:0 layout and bit depth, and restore the colour tags it carried.
         var nvenc = resolvedEncoder.EndsWith("_nvenc", StringComparison.OrdinalIgnoreCase);

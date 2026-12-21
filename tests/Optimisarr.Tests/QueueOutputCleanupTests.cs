@@ -38,7 +38,7 @@ public sealed class QueueOutputCleanupTests : IAsyncLifetime
     public async Task Cleanup_waits_for_an_independent_writer_and_keeps_its_committed_reservation()
     {
         await using var writer = new OptimisarrDbContext(_options);
-        await using var transaction = await writer.BeginDiagnosticWriteAsync();
+        await using var transaction = await writer.BeginWriteAsync();
         Reserve(writer);
         await writer.SaveChangesAsync();
         var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -61,7 +61,7 @@ public sealed class QueueOutputCleanupTests : IAsyncLifetime
         {
             await using var db = new OptimisarrDbContext(_options);
             started.SetResult();
-            await using var write = await db.BeginDiagnosticWriteAsync();
+            await using var write = await db.BeginWriteAsync();
             Reserve(db);
             await db.SaveChangesAsync();
             await write.CommitAsync();
@@ -133,11 +133,279 @@ public sealed class QueueOutputCleanupTests : IAsyncLifetime
         Assert.True(await CleanAsync());
     }
 
+    [Theory]
+    [InlineData(JobStatus.ReadyToReplace)]
+    [InlineData(JobStatus.Failed)]
+    [InlineData(JobStatus.Cancelled)]
+    public async Task Missing_shared_work_output_does_not_block_cleanup_when_another_job_references_it(JobStatus siblingStatus)
+    {
+        File.Delete(Output);
+        await using (var db = new OptimisarrDbContext(_options))
+        {
+            db.Jobs.Add(new()
+            {
+                Id = 2,
+                MediaFileId = 1,
+                LibraryId = 1,
+                Status = siblingStatus,
+                WorkOutputPath = Output
+            });
+            await db.SaveChangesAsync();
+        }
+
+        Assert.True(await CleanAsync());
+        Assert.True(Directory.Exists(Path.GetDirectoryName(Output)));
+        await using var verify = new OptimisarrDbContext(_options);
+        Assert.Null((await verify.Jobs.AsNoTracking().SingleAsync(j => j.Id == 1)).WorkOutputPath);
+        Assert.Equal(Output, (await verify.Jobs.AsNoTracking().SingleAsync(j => j.Id == 2)).WorkOutputPath);
+    }
+
+    [Theory]
+    [InlineData(JobStatus.Cancelled)]
+    [InlineData(JobStatus.Completed)]
+    public async Task Cancelled_or_completed_sibling_job_does_not_deadlock_cleanup_of_existing_work_output(JobStatus siblingStatus)
+    {
+        await using (var db = new OptimisarrDbContext(_options))
+        {
+            db.Jobs.Add(new()
+            {
+                Id = 2,
+                MediaFileId = 1,
+                LibraryId = 1,
+                Status = siblingStatus,
+                WorkOutputPath = Output
+            });
+            await db.SaveChangesAsync();
+        }
+
+        Assert.True(await CleanAsync());
+        Assert.False(File.Exists(Output));
+        Assert.True(Directory.Exists(Path.GetDirectoryName(Output)));
+        await using var verify = new OptimisarrDbContext(_options);
+        Assert.Null((await verify.Jobs.AsNoTracking().SingleAsync(j => j.Id == 1)).WorkOutputPath);
+    }
+
+    [Fact]
+    public async Task Cancelled_sibling_job_that_is_still_running_protects_existing_work_output()
+    {
+        await using (var db = new OptimisarrDbContext(_options))
+        {
+            db.Jobs.Add(new()
+            {
+                Id = 2,
+                MediaFileId = 1,
+                LibraryId = 1,
+                Status = JobStatus.Cancelled,
+                WorkOutputPath = Output
+            });
+            await db.SaveChangesAsync();
+        }
+
+        await using (var db = new OptimisarrDbContext(_options))
+        await using (var write = await db.BeginWriteAsync())
+        {
+            var job = await db.Jobs.SingleAsync(j => j.Id == 1);
+            Assert.False(await QueueOutputCleanup.TryDiscardAsync(
+                db, _claims, job, WorkRoot, _ => false, default, isJobRunning: id => id == 2));
+        }
+        await AssertRetainedAsync();
+    }
+
+    [Theory]
+    [InlineData(JobType.Preview)]
+    [InlineData(JobType.Calibration)]
+    public async Task Completed_non_normal_sibling_job_still_protects_existing_work_output(JobType siblingType)
+    {
+        await using (var db = new OptimisarrDbContext(_options))
+        {
+            db.Jobs.Add(new()
+            {
+                Id = 2,
+                MediaFileId = 1,
+                LibraryId = 1,
+                Type = siblingType,
+                Status = JobStatus.Completed,
+                WorkOutputPath = Output
+            });
+            await db.SaveChangesAsync();
+        }
+
+        Assert.False(await CleanAsync());
+        await AssertRetainedAsync();
+    }
+
+    [Fact]
+    public async Task Missing_shared_work_output_is_still_blocked_when_work_directory_is_reserved()
+    {
+        File.Delete(Output);
+        await using (var db = new OptimisarrDbContext(_options))
+        {
+            db.Jobs.Add(new()
+            {
+                Id = 2,
+                MediaFileId = 1,
+                LibraryId = 1,
+                Status = JobStatus.Transcoding,
+                WorkOutputPath = Output
+            });
+            await db.SaveChangesAsync();
+        }
+
+        await using var verifyDb = new OptimisarrDbContext(_options);
+        await using var write = await verifyDb.BeginWriteAsync();
+        var job = await verifyDb.Jobs.SingleAsync(j => j.Id == 1);
+        Assert.False(await QueueOutputCleanup.TryDiscardAsync(verifyDb, _claims, job, WorkRoot, _ => true, default));
+    }
+
+    [Fact]
+    public async Task Dangling_symlink_at_work_output_is_rejected_by_cleanup()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        File.Delete(Output);
+        File.CreateSymbolicLink(Output, Path.Combine(_root, "library", "missing-target.mkv"));
+        Assert.False(await CleanAsync());
+        Assert.NotNull(new FileInfo(Output).LinkTarget);
+    }
+
+    [Fact]
+    public async Task Unrelated_media_file_claim_does_not_block_queue_output_cleanup()
+    {
+        var unrelated = Path.Combine(_root, "library", "other.mkv");
+        await File.WriteAllTextAsync(unrelated, "other file being replaced");
+        using var held = _claims.TryAcquire(FileOperationClaims.Keys(999, unrelated));
+        Assert.NotNull(held);
+
+        Assert.True(await CleanAsync());
+        Assert.False(File.Exists(Output));
+    }
+
+    [Theory]
+    [InlineData("same-media")]
+    [InlineData("recursive-cleanup")]
+    public async Task Same_media_or_recursive_claim_still_blocks_queue_output_cleanup(string kind)
+    {
+        using var held = kind == "same-media"
+            ? _claims.TryAcquire(FileOperationClaims.Keys(1, Output))
+            : _claims.TryAcquireRecursiveCleanup();
+        Assert.NotNull(held);
+
+        Assert.False(await CleanAsync());
+        await AssertRetainedAsync();
+    }
+
+    [PosixFact]
+    public async Task Resting_quarantined_duplicate_in_same_library_allows_unrelated_cleanup_and_blocks_reserved_source()
+    {
+        var libraryDir = Path.Combine(_root, "library");
+        var source = Path.Combine(libraryDir, "source.mkv");
+        var keeper = Path.Combine(libraryDir, "other-keeper.mkv");
+        var quarantined = Path.Combine(_root, "trash", "other-copy.mkv");
+        Directory.CreateDirectory(Path.GetDirectoryName(quarantined)!);
+        await File.WriteAllTextAsync(source, "source");
+        await File.WriteAllTextAsync(keeper, "keeper");
+        await File.WriteAllTextAsync(quarantined, "quarantined");
+
+        var actionId = Guid.NewGuid();
+        await using (var db = new OptimisarrDbContext(_options))
+        {
+            db.DedupeActions.Add(new()
+            {
+                Id = actionId,
+                State = DedupeActionState.Quarantined,
+                ReviewKey = new('a', 64),
+                ScopeKey = new('b', 64),
+                PlanHash = new('c', 64)
+            });
+            db.DedupeActionFiles.Add(new()
+            {
+                ActionId = actionId,
+                MediaFileId = 999,
+                LibraryId = 1,
+                IsKeeper = false,
+                Root = libraryDir,
+                Path = keeper,
+                QuarantinePath = quarantined,
+                Identity = Optimisarr.Api.Library.ExactFileIdentity.Read(quarantined)!
+            });
+            db.DedupeFileClaims.Add(new() { ActionId = actionId, Key = FileClaimKeys.Media(999) });
+            await db.SaveChangesAsync();
+        }
+
+        Assert.True(await CleanAsync());
+        Assert.False(File.Exists(Output));
+
+        // Recreate output and reserve this file's own physical identity -> blocked.
+        Directory.CreateDirectory(Path.GetDirectoryName(Output)!);
+        await File.WriteAllTextAsync(Output, "candidate evidence");
+        await using (var db = new OptimisarrDbContext(_options))
+        {
+            (await db.Jobs.SingleAsync(j => j.Id == 1)).WorkOutputPath = Output;
+            db.DedupeFileClaims.Add(new() { ActionId = actionId, Key = FileClaimKeys.Identity(Optimisarr.Api.Library.ExactFileIdentity.Read(source)!) });
+            await db.SaveChangesAsync();
+        }
+        Assert.False(await CleanAsync());
+        await AssertRetainedAsync();
+    }
+
+    [Fact]
+    public async Task Same_output_path_claim_under_different_media_id_still_blocks_queue_output_cleanup()
+    {
+        using var held = _claims.TryAcquire(FileOperationClaims.Keys(999, Output));
+        Assert.NotNull(held);
+        Assert.False(await CleanAsync());
+        await AssertRetainedAsync();
+    }
+
+    [Fact]
+    public async Task Cancelled_sibling_job_with_held_lease_still_protects_existing_work_output()
+    {
+        await using (var db = new OptimisarrDbContext(_options))
+        {
+            db.Workers.Add(new() { Id = 1, Name = "Fixture" });
+            db.Jobs.Add(new()
+            {
+                Id = 2,
+                MediaFileId = 1,
+                LibraryId = 1,
+                Status = JobStatus.Cancelled,
+                WorkOutputPath = Output
+            });
+            db.JobLeases.Add(new() { Id = Guid.NewGuid(), JobId = 2, WorkerId = 1, State = LeaseState.Held });
+            await db.SaveChangesAsync();
+        }
+
+        Assert.False(await CleanAsync());
+        await AssertRetainedAsync();
+    }
+
+    [Theory]
+    [InlineData(JobStatus.ReadyToReplace)]
+    [InlineData(JobStatus.Failed)]
+    [InlineData(JobStatus.Transcoding)]
+    public async Task Live_or_failed_sibling_job_still_protects_existing_work_output(JobStatus siblingStatus)
+    {
+        await using (var db = new OptimisarrDbContext(_options))
+        {
+            db.Jobs.Add(new()
+            {
+                Id = 2,
+                MediaFileId = 1,
+                LibraryId = 1,
+                Status = siblingStatus,
+                WorkOutputPath = Output
+            });
+            await db.SaveChangesAsync();
+        }
+
+        Assert.False(await CleanAsync());
+        await AssertRetainedAsync();
+    }
+
     [Fact]
     public async Task A_running_encode_directory_prevents_output_deletion()
     {
         await using var db = new OptimisarrDbContext(_options);
-        await using var write = await db.BeginDiagnosticWriteAsync();
+        await using var write = await db.BeginWriteAsync();
         var job = await db.Jobs.SingleAsync();
         Assert.False(await QueueOutputCleanup.TryDiscardAsync(db, _claims, job, WorkRoot, _ => true, default));
         await AssertRetainedAsync();
@@ -177,7 +445,7 @@ public sealed class QueueOutputCleanupTests : IAsyncLifetime
     {
         await PrepareRuntimeAsync();
         await using var writer = new OptimisarrDbContext(_options);
-        await using var write = await writer.BeginDiagnosticWriteAsync();
+        await using var write = await writer.BeginWriteAsync();
         Reserve(writer);
         await writer.SaveChangesAsync();
         var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -208,7 +476,7 @@ public sealed class QueueOutputCleanupTests : IAsyncLifetime
         {
             await using var db = new OptimisarrDbContext(_options);
             started.SetResult();
-            await using var write = await db.BeginDiagnosticWriteAsync();
+            await using var write = await db.BeginWriteAsync();
             Reserve(db);
             await db.SaveChangesAsync();
             await write.CommitAsync();
@@ -265,7 +533,7 @@ public sealed class QueueOutputCleanupTests : IAsyncLifetime
         await using var db = new OptimisarrDbContext(_options);
         Reserve(db);
         await db.SaveChangesAsync();
-        await using var write = await db.BeginDiagnosticWriteAsync();
+        await using var write = await db.BeginWriteAsync();
         var called = false;
         var result = await RuntimeOutputCleanup.TryRetryAsync(db, _claims, 1, 2, Output, WorkRoot, _ => false,
             job =>
@@ -273,12 +541,12 @@ public sealed class QueueOutputCleanupTests : IAsyncLifetime
                 called = true;
                 if (retryKind == "decoder") QueueDispatcher.ResetForSoftwareDecode(job, DateTimeOffset.UtcNow);
                 else JobAttemptHistory.RequeueAfterRejectedCandidate(job, "Fixture worker", "cuda", DateTimeOffset.UtcNow);
-            }, default, rejectedProcessLog: "hardware setup log", rejectedError: "hardware setup failure");
+            }, default, rejectedError: "hardware setup failure");
         await write.CommitAsync();
         Assert.Equal(RuntimeCleanupResult.Deferred, result);
         Assert.False(called);
         var job = await db.Jobs.AsNoTracking().SingleAsync();
-        Assert.Equal("hardware setup log", job.ProcessLog);
+        Assert.Null(job.ProcessLog);
         Assert.Contains("hardware setup failure", job.ErrorMessage);
         Assert.Equal("diagnostic report", job.VerificationReportJson);
         Assert.Null(job.AttemptHistoryJson);
@@ -301,7 +569,7 @@ public sealed class QueueOutputCleanupTests : IAsyncLifetime
         before.VerifiedAt = DateTimeOffset.UtcNow;
         await db.SaveChangesAsync();
         db.ChangeTracker.Clear();
-        await using var write = await db.BeginDiagnosticWriteAsync();
+        await using var write = await db.BeginWriteAsync();
         var result = await RuntimeOutputCleanup.TryRetryAsync(db, _claims, 1, 2, Output, WorkRoot, _ => false,
             job =>
             {
@@ -340,7 +608,7 @@ public sealed class QueueOutputCleanupTests : IAsyncLifetime
     {
         var options = new DbContextOptionsBuilder<OptimisarrDbContext>(_options).AddInterceptors(_pause).Options;
         await using var db = new OptimisarrDbContext(options);
-        await using var write = await db.BeginDiagnosticWriteAsync(token);
+        await using var write = await db.BeginWriteAsync(token);
         var result = await RuntimeOutputCleanup.TryRetryAsync(db, _claims, 1, 2, Output, WorkRoot,
             _ => directoryReserved, job => { job.Status = JobStatus.Queued; job.QualityRetryCount++; }, token);
         await write.CommitAsync(token);
@@ -351,8 +619,8 @@ public sealed class QueueOutputCleanupTests : IAsyncLifetime
     {
         var options = new DbContextOptionsBuilder<OptimisarrDbContext>(_options).AddInterceptors(_pause).Options;
         await using var db = new OptimisarrDbContext(options);
-        await using var write = await db.BeginDiagnosticWriteAsync(token);
-        var job = await db.Jobs.SingleAsync(token);
+        await using var write = await db.BeginWriteAsync(token);
+        var job = await db.Jobs.SingleAsync(j => j.Id == 1, token);
         if (!await QueueOutputCleanup.TryDiscardAsync(db, _claims, job, WorkRoot, _ => false, token)) return false;
         job.WorkOutputPath = null;
         await db.SaveChangesAsync(token);
@@ -364,7 +632,7 @@ public sealed class QueueOutputCleanupTests : IAsyncLifetime
     {
         Assert.Equal("candidate evidence", await File.ReadAllTextAsync(Output));
         await using var db = new OptimisarrDbContext(_options);
-        var job = await db.Jobs.AsNoTracking().SingleAsync();
+        var job = await db.Jobs.AsNoTracking().SingleAsync(j => j.Id == 1);
         Assert.Equal(Output, job.WorkOutputPath);
         Assert.Equal("diagnostic evidence", job.ErrorMessage);
         Assert.Equal(JobStatus.Failed, job.Status);

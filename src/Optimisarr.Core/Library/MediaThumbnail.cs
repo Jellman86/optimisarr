@@ -1,3 +1,5 @@
+using System.Globalization;
+
 namespace Optimisarr.Core.Library;
 
 /// <summary>
@@ -28,13 +30,67 @@ public static class MediaThumbnail
     /// <paramref name="height"/> pixels tall with an even, aspect-preserving width. One frame, so an
     /// animated source yields its first frame rather than a stream.
     /// </summary>
-    public static IReadOnlyList<string> ImageThumbnailArguments(string sourcePath, int height) =>
+    public static IReadOnlyList<string> ImageThumbnailArguments(
+        string sourcePath, int height, int? tileGridGroupIndex = null) =>
+        tileGridGroupIndex is { } groupIndex
+            ? [
+                "-hide_banner", "-loglevel", "error",
+                "-i", sourcePath,
+                "-filter_complex", $"[0:g:{groupIndex}]scale=-2:{height}[outv]",
+                "-map", "[outv]",
+                "-frames:v", "1",
+                "-q:v", "5",
+                "-f", "image2pipe", "-vcodec", "mjpeg", "pipe:1"
+            ]
+            : [
+                "-hide_banner", "-loglevel", "error",
+                "-i", sourcePath,
+                "-frames:v", "1",
+                "-vf", $"scale=-2:{height}",
+                "-q:v", "5",
+                "-f", "image2pipe", "-vcodec", "mjpeg", "pipe:1"
+            ];
+
+    /// <summary>
+    /// Scales an image supplied on stdin to at most <paramref name="maxHeight"/> pixels tall while
+    /// keeping aspect ratio and never upscaling smaller artwork. Emits a single JPEG frame on stdout.
+    /// </summary>
+    public static IReadOnlyList<string> DownscaleArguments(int maxHeight) =>
     [
         "-hide_banner", "-loglevel", "error",
-        "-i", sourcePath,
+        "-i", "pipe:0",
         "-frames:v", "1",
-        "-vf", $"scale=-2:{height}",
+        "-vf", $"scale=-2:'min(ih,{maxHeight})'",
         "-q:v", "5",
+        "-f", "image2pipe", "-vcodec", "mjpeg", "pipe:1"
+    ];
+
+    /// <summary>How many stills stand for a whole film: one for each tenth of it.</summary>
+    public const int FrameSteps = 10;
+
+    /// <summary>
+    /// Where in the film a still is taken: the middle of its tenth, so neither the first frame nor
+    /// the last is ever used. Null when there is no such step or the length is not known.
+    /// </summary>
+    public static TimeSpan? FramePosition(int step, double? durationSeconds) =>
+        step is >= 0 and < FrameSteps && durationSeconds is { } duration && double.IsFinite(duration) && duration > 0
+            ? TimeSpan.FromSeconds(duration * (2 * step + 1) / (2 * FrameSteps))
+            : null;
+
+    /// <summary>
+    /// Reads one small JPEG still of a video to stdout. It seeks before opening the input and
+    /// decodes only keyframes, on one thread, so it costs next to nothing beside a running encode;
+    /// the still is the nearest keyframe rather than the exact moment.
+    /// </summary>
+    public static IReadOnlyList<string> FrameArguments(string sourcePath, TimeSpan position) =>
+    [
+        "-hide_banner", "-loglevel", "error", "-nostdin",
+        "-threads", "1", "-skip_frame", "nokey", "-noaccurate_seek",
+        "-ss", position.TotalSeconds.ToString("0.000", CultureInfo.InvariantCulture),
+        "-i", sourcePath,
+        "-map", "0:V:0", "-frames:v", "1",
+        "-vf", "scale=640:-2",
+        "-q:v", "6",
         "-f", "image2pipe", "-vcodec", "mjpeg", "pipe:1"
     ];
 

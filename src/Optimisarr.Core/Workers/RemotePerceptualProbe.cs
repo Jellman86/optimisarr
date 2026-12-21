@@ -175,7 +175,7 @@ public static class RemotePerceptualProbeValidator
         return contract.Kind == MediaKind.Image
             ? contract.Policy.ImagePerceptualGateEnabled && ImagePerceptualQualityGate.ValidLimit(contract.Policy.MinimumImagePerceptualScore)
                 && contract.SourceImage is { ReferenceWidth: >= 8 and <= 16384, ReferenceHeight: >= 8 and <= 16384 } image
-                && (long)image.ReferenceWidth * image.ReferenceHeight <= 16000000 && contract.SourceAudio is null && contract.AudioWindows.Count == 0
+                && (long)image.ReferenceWidth * image.ReferenceHeight <= ImagePerceptualResultParser.MaximumPixels && contract.SourceAudio is null && contract.AudioWindows.Count == 0
                 && (!contract.Policy.ImageQualityGateEnabled || double.IsFinite(contract.Policy.MinimumImageSsim) && contract.Policy.MinimumImageSsim is >= 0 and <= 1)
             : contract.Kind == MediaKind.Audio && contract.Policy.AudioQualityGateEnabled && AudioQualityGate.ValidLimit(contract.Policy.MaximumAudioQualityDistance)
                 && contract.SourceImage is null && contract.SourceAudio is { Channels: 1 or 2, SampleRate: >= 8000 and <= 384000 } audio

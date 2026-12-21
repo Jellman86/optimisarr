@@ -434,3 +434,40 @@ test('recent replacements read relative and older ones as a date to the minute',
   await expect(reviewTime).toHaveAttribute('datetime', older.toISOString())
   await expect(reviewTime).not.toContainText(':47')
 })
+
+test('quarantine review opens the job log dialog and links to the job details page', async ({ page }) => {
+  await mockQuarantine(page)
+  await page.route('**/api/jobs/10/log/entries*', route => json(route, {
+    state: 'Available',
+    start: '1',
+    end: '1',
+    hasEarlier: false,
+    restarted: false,
+    problems: 0,
+    attempts: 2,
+    earlierText: null,
+    entries: [
+      {
+        time: '2026-09-16T03:18:00Z',
+        attempt: 2,
+        source: 'Server',
+        level: 'Info',
+        kind: 'Step',
+        code: 'replacement.verified',
+        text: 'Replacement verified cleanly.',
+        values: null,
+      },
+    ],
+  }))
+
+  await page.goto('/#/quarantine/1')
+  const logSection = page.locator('[data-job-log]')
+  await expect(logSection).toBeVisible()
+  await expect(logSection).toContainText('2 attempts')
+  await expect(page.locator('[data-view-job-details]')).toHaveAttribute('href', '#/queue/10')
+
+  await logSection.getByRole('button', { name: 'Open log' }).click()
+  const dialog = page.locator('dialog[open]')
+  await expect(dialog).toBeVisible()
+  await expect(dialog).toContainText('Replacement verified cleanly.')
+})

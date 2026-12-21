@@ -25,6 +25,7 @@ export function pickLeadJob<T extends LeadCandidate>(jobs: readonly T[]): T | nu
 
 export type LeadPhase =
   | 'encoding'
+  | 'measuring'
   | 'sending'
   | 'returning'
   | 'starting'
@@ -50,6 +51,8 @@ export function leadActivity(job: LeadCandidate): LeadActivity {
   const from = job.workerName
   if (job.status === 'Leased') {
     switch (job.remoteStage) {
+      case 'Measuring':
+        return { phase: 'measuring', place: 'worker', from }
       case 'Encoding':
         return { phase: 'encoding', place: 'worker', from }
       case 'FetchingSource':

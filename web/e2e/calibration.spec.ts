@@ -749,7 +749,7 @@ test('the next unrated shortcut hands focus to the new sample rating', async ({ 
 
 test('a completed background preparation does not steal navigation focus', async ({ page }) => {
   await openLab(page, 'Image', false, true)
-  const back = page.getByRole('button', { name: 'Back to library' })
+  const back = page.getByRole('navigation', { name: 'Breadcrumb' }).getByRole('link', { name: 'Libraries' })
   await back.focus()
   await page.route(`**/api/calibration/${id}`, route => json(route, comparingSession('Image')))
   await expect(page.getByRole('heading', { name: 'Original', exact: true })).toBeVisible()
@@ -765,7 +765,7 @@ test('waiting for a worker describes the wait without pretending preparation has
   await page.getByRole('button', { name: 'Prepare blind samples' }).click()
   await expect(page.getByRole('heading', { name: 'Waiting for an available worker' })).toBeVisible()
   await expect(page.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '0')
-  await expect(page.getByRole('button', { name: 'Back to library' })).toBeEnabled()
+  await expect(page.getByRole('navigation', { name: 'Breadcrumb' }).getByRole('link', { name: 'Libraries' })).toBeVisible()
 })
 
 test('an empty source list explains how to populate it and cannot start a check', async ({ page }) => {
@@ -774,7 +774,7 @@ test('an empty source list explains how to populate it and cannot start a check'
   await page.goto('/#/libraries/1/quality-check')
   await expect(page.getByText('No suitable file is ready', { exact: true })).toBeVisible()
   await expect(page.getByRole('button', { name: 'Prepare blind samples' })).toHaveCount(0)
-  await expect(page.getByRole('button', { name: 'Back to library' })).toBeEnabled()
+  await expect(page.getByRole('navigation', { name: 'Breadcrumb' }).getByRole('link', { name: 'Libraries' })).toBeVisible()
 })
 
 test('unplayable media announces the failure and offers another check', async ({ page }) => {

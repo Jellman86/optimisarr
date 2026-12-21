@@ -1,10 +1,6 @@
-export type BrandStyle = 'stellar' | 'precession'
+import type { ColourScheme } from './theme'
 
-export function parseBrandStyle(value: string | null): BrandStyle {
-  return value === 'stellar' ? 'stellar' : 'precession'
-}
-
-export function brandAsset(style: BrandStyle, dark: boolean, working: boolean, favicon = false) {
-  const directory = style === 'stellar' ? '/brand/stellar' : '/brand'
-  return `${directory}/${favicon ? 'favicon-' : ''}${dark ? 'dark' : 'light'}-${working ? 'excited' : 'steady'}.${favicon ? 'png' : 'webp'}`
+export function brandAsset(dark: boolean, working: boolean, favicon = false, scheme: ColourScheme = 'pulse') {
+  const folder = scheme === 'pulse' ? '/brand/pulse' : `/brand/pulse/${scheme}`
+  return `${folder}/${favicon ? 'favicon-' : ''}${dark ? 'dark' : 'light'}-${working ? 'excited' : 'steady'}.${favicon ? 'png' : 'webp'}`
 }

@@ -253,7 +253,7 @@ const heading = (page: Page) => page.locator('#setup-content h1')
 const next = (page: Page) => page.getByRole('button', { name: 'Continue', exact: true })
 const check = (page: Page, key: string) => page.locator(`[data-setup-check="${key}"]`)
 
-for (const locale of ['en', 'de', 'es', 'fr', 'it', 'ja', 'pt', 'ru', 'zh']) {
+for (const locale of ['en', 'de', 'es', 'fr', 'it', 'ja', 'pl', 'pt', 'ru', 'zh']) {
   test(`${locale} last step fits a 390px viewport with usable controls`, async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 })
     await page.addInitScript(({ locale, dark }) => {
@@ -547,7 +547,7 @@ test('an app’s existing settings form opens inside the step, and connected app
   await expect(arr.locator('[data-setup-app-form]')).toContainText('Sonarr')
   // The Settings frame stays out: no second page title, no way out of setup.
   await expect(page.getByRole('heading', { level: 1 })).toHaveCount(1)
-  await expect(page.getByRole('button', { name: 'All settings' })).toHaveCount(0)
+  await expect(page.getByRole('navigation', { name: 'Breadcrumb' })).toHaveCount(0)
   await arr.getByRole('button', { name: 'Hide the form' }).click()
   await expect(arr.locator('[data-setup-app-form]')).toHaveCount(0)
 })

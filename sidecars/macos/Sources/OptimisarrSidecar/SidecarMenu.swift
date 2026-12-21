@@ -10,6 +10,8 @@ import SwiftUI
 /// own cannot tell a working Mac from a stuck one.
 struct SidecarMenu: View {
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.snapshotRendering) private var snapshotRendering
     @ObservedObject var session: SidecarSession
 
     private let machineName: String
@@ -44,7 +46,12 @@ struct SidecarMenu: View {
                             Label("Back to activity", systemImage: "chevron.left")
                         }.buttonStyle(.borderless)
                         Text("Preferences").font(.title3.weight(.semibold))
-                        OptionsView(settings: previewSettings ?? AppState.shared.settings, embedded: true)
+                        OptionsView(
+                            settings: previewSettings ?? AppState.shared.settings,
+                            jobConcurrency: Binding(
+                                get: { session.jobConcurrency },
+                                set: { session.setJobConcurrency($0) }),
+                            embedded: true)
                         loginControl
                     } else if page == "diagnostics" {
                         Button { page = "activity" } label: {
@@ -72,6 +79,7 @@ struct SidecarMenu: View {
         }
         .frame(width: 390)
         .foregroundStyle(Instrument.ink)
+        .environment(\.sidecarColourScheme, session.colourScheme)
         .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
         .fixedSize(horizontal: false, vertical: true)
         .confirmationDialog("Unpair this Mac? Any current jobs will be handed back.", isPresented: $showUnpairConfirmation) {
@@ -94,22 +102,30 @@ struct SidecarMenu: View {
     private var statusBar: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 12) {
-                Image(nsImage: colorScheme == .dark ? MenuBarIcon.artwork : MenuBarIcon.lightArtwork)
+                Image(nsImage: MenuBarIcon.headerArtwork(
+                    for: session.status,
+                    spin: session.spin,
+                    dark: colorScheme == .dark,
+                    scheme: session.colourScheme,
+                    reduceMotion: reduceMotion || snapshotRendering))
                     .resizable().scaledToFit().frame(width: 30, height: 30)
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Optimisarr").font(.system(size: 17, weight: .semibold))
-                    Text(machineName)
-                        .font(.system(size: 12)).foregroundStyle(Instrument.ink3).lineLimit(1)
+                    HStack(spacing: 7) {
+                        ConnectionDot(connected: session.status.isConnected)
+                        Text(machineName)
+                            .font(.system(size: 12)).foregroundStyle(Instrument.ink3).lineLimit(1)
+                    }
                 }
                 Spacer()
-                StatusChip(text: chipText, tone: chipTone)
+                StatusChip(text: chipText, tone: Self.chipTone(session))
                 Button { page = page == "preferences" ? "activity" : "preferences" } label: {
                     Image(systemName: "gearshape").font(.system(size: 14)).frame(width: 18, height: 18)
                 }.buttonStyle(.borderless).help("Preferences").accessibilityLabel("Preferences")
             }
             if let detail = session.status.detail {
-                Text(detail).font(.system(size: 12)).foregroundStyle(session.status.tone.ink)
+                Text(detail).font(.system(size: 12)).foregroundStyle(session.status.tone.ink(for: session.colourScheme))
                     .fixedSize(horizontal: false, vertical: true)
             }
         }.padding(.horizontal, 20).padding(.vertical, 16)
@@ -126,10 +142,10 @@ struct SidecarMenu: View {
         return session.status.readout
     }
 
-    private var chipTone: Tone {
-        if session.shutdown.armed || session.workReadinessNotice != nil { return .warn }
-        if session.isPaused { return .info }
-        if session.workCapacityNotice != nil { return .warn }
+    /// Anything holding new work back is gold, whoever asked for it.
+    static func chipTone(_ session: SidecarSession) -> Tone {
+        if session.shutdown.armed || session.workReadinessNotice != nil || session.isPaused
+            || session.workCapacityNotice != nil { return .warn }
         return session.status.tone
     }
 
@@ -183,7 +199,8 @@ struct SidecarMenu: View {
             } else {
                 ForEach(session.activeJobs.keys.sorted(), id: \.self) { jobId in
                     if let progress = session.activeJobs[jobId] {
-                        jobHead(jobId: jobId, progress: progress).monitorCard()
+                        jobHead(jobId: jobId, progress: progress)
+                            .monitorCard(backdrop: session.jobArtwork[jobId] ?? session.filmStrips[jobId]?.frames.last)
                     }
                 }
             }
@@ -216,17 +233,6 @@ struct SidecarMenu: View {
                 Label("New assignments stopped", systemImage: "checkmark.shield")
                     .font(.system(size: 12, weight: .semibold)).foregroundStyle(Instrument.warn)
             } else {
-                HStack {
-                    Text("Jobs at once").font(.system(size: 12, weight: .medium)).foregroundStyle(Instrument.ink2)
-                    Spacer()
-                    Picker("Jobs at once", selection: Binding(
-                        get: { session.jobConcurrency }, set: { session.setJobConcurrency($0) })) {
-                        ForEach(Array(SidecarSession.concurrencyRange), id: \.self) { count in
-                            Text("\(count)").tag(count)
-                                .accessibilityLabel("\(count) job\(count == 1 ? "" : "s") at once")
-                        }
-                    }.pickerStyle(.segmented).labelsHidden().fixedSize()
-                }
                 Button { session.setPaused(!session.isPaused) } label: {
                     Label(session.isPaused ? "Resume accepting jobs" : session.workReadinessNotice != nil ? "New jobs paused" : session.activeJobs.isEmpty ? "Pause new jobs" : "Pause after current jobs",
                           systemImage: session.isPaused ? "play.fill" : "pause.fill")
@@ -333,8 +339,9 @@ struct SidecarMenu: View {
                     .font(.system(size: 12))
                     .monospacedDigit()
                     .foregroundStyle(Instrument.ink3)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
+                    .lineLimit(2)
+                    .truncationMode(.tail)
+                    .fixedSize(horizontal: false, vertical: true)
             }
 
             }
@@ -349,11 +356,8 @@ struct SidecarMenu: View {
                     }
                 }.foregroundStyle(Instrument.ink3).help(storage.path)
             }
-            Group {
-                if let fraction = progress.fraction { ProgressView(value: fraction) } else { ProgressView() }
-            }
-            .progressViewStyle(.linear).controlSize(.small).padding(.top, 4)
-            .accessibilityValue(progress.fraction.map { "\(Int(($0 * 100).rounded())) percent" } ?? "in progress")
+            PulseProgressBar(paint: ProgressPaint(progress), fraction: progress.fraction)
+                .padding(.top, 4)
 
             HStack(spacing: 8) {
                 Text(Self.progressLine(jobId: jobId, progress: progress, session: session))
@@ -412,10 +416,12 @@ struct SidecarMenu: View {
     /// is why the note under them stays even when the panel is otherwise terse.
     private var cells: some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 0) {
-                ReadoutCell(figure: session.cpu.map(Self.percent) ?? "—", unit: "CPU load")
+            HStack(alignment: .top, spacing: 0) {
+                ReadoutCell(figure: session.cpu.map(Self.percent) ?? "—", unit: "CPU load",
+                            meter: LoadMeter(resource: .cpu, load: session.cpu))
                 Rectangle().fill(Instrument.separator).frame(width: 1, height: 34).padding(.horizontal, 12)
-                ReadoutCell(figure: session.gpu.map { Self.percent($0.device) } ?? "—", unit: "GPU load")
+                ReadoutCell(figure: session.gpu.map { Self.percent($0.device) } ?? "—", unit: "GPU load",
+                            meter: LoadMeter(resource: .gpu, load: session.gpu?.device))
                 Rectangle().fill(Instrument.separator).frame(width: 1, height: 34).padding(.horizontal, 12)
                 ReadoutCell(figure: session.freeScratchBytes.map(Self.gigabytes) ?? "—", unit: "Work capacity")
             }.monitorCard()
@@ -472,7 +478,7 @@ struct SidecarMenu: View {
         VStack(alignment: .leading, spacing: 6) {
             Label("Update available", systemImage: "arrow.down.circle.fill")
                 .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(Instrument.accent)
+                .foregroundStyle(Instrument.pulse(for: session.colourScheme))
             Text("The server is on \(update.version) and this sidecar is older. Older sidecars can fail good encodes.")
                 .font(.system(size: 12)).foregroundStyle(Instrument.ink3)
                 .fixedSize(horizontal: false, vertical: true)
@@ -510,15 +516,6 @@ struct SidecarMenu: View {
             Spacer()
             Menu {
                 if let url = serverURL { Button("Open Optimisarr") { NSWorkspace.shared.open(url) } }
-                Button("Export local diagnostics…") {
-                    let panel = NSSavePanel(); panel.nameFieldStringValue = "optimisarr-sidecar-diagnostics.json"
-                    if panel.runModal() == .OK, let file = panel.url {
-                        Task {
-                            do { try await DiagnosticJournal.shared.export().write(to: file, options: .atomic) }
-                            catch { let alert = NSAlert(); alert.messageText = "Could not export diagnostics"; alert.informativeText = error.localizedDescription; alert.runModal() }
-                        }
-                    }
-                }
                 Button("Quit sidecar") { NSApplication.shared.terminate(nil) }
             } label: { Image(systemName: "ellipsis").frame(width: 28, height: 24) }
                 .menuStyle(.borderlessButton).menuIndicator(.hidden).frame(width: 32).help("More actions")
@@ -603,14 +600,22 @@ private extension JobOutcome {
     }
 }
 
-private extension SidecarStatus {
+extension SidecarStatus {
+    /// Whether the server is in touch and giving this Mac work.
+    var isConnected: Bool {
+        switch self {
+        case .connected, .working: return true
+        default: return false
+        }
+    }
+
     /// What the state means, as one of the web interface's tones, used by the chip and by fault
-    /// text. Blue means the machine is doing what it should, gold that something may pass on its
+    /// text. Violet means the machine is doing what it should, gold that something may pass on its
     /// own, raspberry that somebody has to act, and graphite a fact rather than a verdict. The
     /// table is shared with the Windows tray (`docs/design/windows-sidecar/README.md`).
     var tone: Tone {
         switch self {
-        case .working, .connected: return .ok
+        case .working, .connected: return .live
         case .unreachable, .disabledOnServer: return .warn
         case .pairingFailed, .revoked: return .bad
         case .unpaired, .pairing: return .info

@@ -1,3 +1,4 @@
+using Optimisarr.Core.Tools;
 using System.Diagnostics;
 using Optimisarr.Api.Library;
 using Optimisarr.Core.Domain;
@@ -234,10 +235,13 @@ public sealed class VerificationService(
             // kept one, and must not demand 8 channels the output was never meant to have).
             var keptAudioTracks = KeptAudioTracks(originalProbe, reference.RemovedAudioStreamIndexes);
             var requirePictureRetention = clip is null && reference.Kind == MediaKind.Video && reference.FrameRate is null;
-            var sourceDecodedFrames = remoteEvidence?.SourceDecodedFrameCount ?? (requirePictureRetention && inspectFullFile
-                ? await timestamps.CountDecodedFramesAsync(reference.Path, cancellationToken) : null);
-            var candidateDecodedFrames = remoteEvidence?.CandidateDecodedFrameCount ?? (requirePictureRetention && inspectFullFile
-                ? await timestamps.CountDecodedFramesAsync(outputPath, cancellationToken) : null);
+            int? sourceDecodedFrames = remoteEvidence?.SourceDecodedFrameCount;
+            int? candidateDecodedFrames = remoteEvidence?.CandidateDecodedFrameCount;
+            if (remoteEvidence is null && requirePictureRetention && inspectFullFile)
+            {
+                (sourceDecodedFrames, candidateDecodedFrames) = await timestamps.CountSourceAndCandidateAsync(
+                    reference.Path, outputPath, vmafAcceleration, cancellationToken);
+            }
 
             // VMAF is expensive (a second full decode of both files), so run it only for
             // video that was actually re-encoded. Remuxes preserve the encoded frames, while
@@ -318,7 +322,8 @@ public sealed class VerificationService(
                     new ImageQualityMeasurementContext(
                         originalProbe.Width ?? 0,
                         originalProbe.Height ?? 0,
-                        Optimisarr.Core.Rules.ImageSafety.MayContainAlpha(originalProbe.PixelFormat)),
+                        Optimisarr.Core.Rules.ImageSafety.MayContainAlpha(originalProbe.PixelFormat),
+                        originalProbe.TileGridStreamGroupIndex),
                     cancellationToken)
                 : null;
 
@@ -834,6 +839,7 @@ public sealed class VerificationService(
             process.StartInfo.ArgumentList.Add(argument);
         }
 
+        using var trace = ToolTrace.Start(process.StartInfo);
         process.Start();
         var stdoutTask = process.StandardOutput.ReadToEndAsync(cancellationToken);
         var stderrTask = process.StandardError.ReadToEndAsync(cancellationToken);
@@ -854,6 +860,7 @@ public sealed class VerificationService(
 
         await stdoutTask;
         var error = await stderrTask;
+        trace.Completed(process.ExitCode, error);
         return (process.ExitCode, process.ExitCode == 0 ? null : LastLines(error, 8));
     }
 

@@ -32,7 +32,7 @@ internal static class WorkerPerceptualSearchEndpoints
             if (Encoding.UTF8.GetByteCount(json) > 48 * 1024)
                 return ApiErrors.BadRequest("worker.perceptual.tooLarge", "Perceptual sample evidence exceeds its report budget.");
             var digest = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(json)));
-            await using var write = await db.BeginDiagnosticWriteAsync(token);
+            await using var write = await db.BeginWriteAsync(token);
             await db.Entry(worker).ReloadAsync(token);
             if (worker.CredentialFingerprint is null) return WorkerGate.Unauthenticated();
             if (worker.ProtocolVersion < WorkerProtocol.PerceptualQualityVersion)

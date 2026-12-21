@@ -3,28 +3,60 @@ from pathlib import Path
 import sys
 import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from acceptance.diagnostics import validate_bundle
+from acceptance.diagnostics import validate_job_logs
 
 
-class DiagnosticAcceptanceTests(unittest.TestCase):
-    def bundle(self):
-        return {'manifest': {'schemaVersion': 4, 'pathsIncluded': False, 'manifestId': 'test', 'participants': [{'state': 'Collected', 'operatingSystem': 'linux'}]},
-                'jobs': [{'job': {'path': None}}],
-                'events': [{'source': 'Server', 'reasonCode': 'Replacement.Replaced', 'details': {'report': {'passed': True}}},
-                           {'source': 'Sidecar', 'reasonCode': 'Worker.ToolsIdentified', 'details': {'ffmpegSha256': 'a' * 64}, 'leaseId': 'lease', 'workerId': 1, 'attempt': 1, 'instanceId': 'instance', 'sourceSequence': 1},
-                           {'source': 'Sidecar', 'reasonCode': 'Worker.TransferAcknowledged', 'leaseId': 'lease', 'workerId': 1, 'attempt': 1, 'instanceId': 'instance', 'sourceSequence': 2}]}
+class JobLogAcceptanceTests(unittest.TestCase):
+    def sample(self):
+        job_pages = [{
+            'jobId': 1,
+            'relativePath': 'Holiday Film (2026).mkv',
+            'page': {
+                'state': 'Available',
+                'entries': [
+                    {'source': 'Server', 'text': 'Queued: Eligible for optimisation'},
+                    {'source': 'acceptance-linux-libx265', 'text': 'Encoding with libx265'},
+                ],
+            },
+        }]
+        hidden_pages = [{
+            'jobId': 1,
+            'relativePath': 'Holiday Film (2026).mkv',
+            'page': {
+                'state': 'Available',
+                'entries': [
+                    {'source': 'Server', 'text': 'Queued [file].mkv'},
+                    {'source': 'acceptance-linux-libx265', 'text': 'Encoding [file].mkv'},
+                ],
+            },
+        }]
+        server_page = {'state': 'Available', 'entries': [{'source': 'Server', 'text': 'Ready'}]}
+        return job_pages, hidden_pages, server_page
 
-    def test_valid_correlated_collection_is_accepted(self):
-        self.assertEqual(2, validate_bundle(self.bundle(), require_sidecar=True)['sidecarEvents'])
+    def test_valid_job_and_sidecar_logs_are_accepted(self):
+        job_pages, hidden_pages, server_page = self.sample()
+        summary = validate_job_logs(job_pages, hidden_pages, server_page, require_sidecar=True, token='secret-token-value')
+        self.assertEqual(1, summary['sidecarEntries'])
+        self.assertEqual(1, summary['serverEntries'])
 
-    def test_absent_sidecar_replay_unacknowledged_collection_or_path_is_a_failure(self):
-        original = self.bundle()
-        mutations = [lambda b: b['events'].__delitem__(slice(1, None)),
-                     lambda b: b['events'].append(copy.deepcopy(b['events'][1])),
-                     lambda b: b['manifest']['participants'][0].update(state='OfflineLocalEvidenceUnavailable'),
-                     lambda b: b['jobs'][0]['job'].update(path='/private/media.mkv')]
-        for mutate in mutations:
-            bundle = copy.deepcopy(original); mutate(bundle)
-            with self.assertRaises(AssertionError): validate_bundle(bundle, require_sidecar=True)
+    def test_missing_sidecar_lines_leaked_name_or_leaked_token_fails(self):
+        job_pages, hidden_pages, server_page = self.sample()
 
-if __name__ == '__main__': unittest.main()
+        no_sidecar = copy.deepcopy(job_pages)
+        no_sidecar[0]['page']['entries'] = [no_sidecar[0]['page']['entries'][0]]
+        with self.assertRaises(AssertionError):
+            validate_job_logs(no_sidecar, hidden_pages, server_page, require_sidecar=True)
+
+        leaked_name = copy.deepcopy(hidden_pages)
+        leaked_name[0]['page']['entries'][0]['text'] = 'Queued Holiday Film (2026).mkv'
+        with self.assertRaises(AssertionError):
+            validate_job_logs(job_pages, leaked_name, server_page, require_sidecar=True)
+
+        leaked_token = copy.deepcopy(job_pages)
+        leaked_token[0]['page']['entries'][0]['text'] = 'Using secret-token-value'
+        with self.assertRaises(AssertionError):
+            validate_job_logs(leaked_token, hidden_pages, server_page, require_sidecar=True, token='secret-token-value')
+
+
+if __name__ == '__main__':
+    unittest.main()

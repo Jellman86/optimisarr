@@ -182,7 +182,8 @@ public sealed class DedupeDisposableCleanupTests(AdminTokenAuthEndpointTests.Tok
         Directory.CreateDirectory(Path.GetDirectoryName(output)!);
         await File.WriteAllTextAsync(output, "candidate evidence");
         await fixture.SetOutputAsync(jobId, output);
-        using var held = busy ? api.Services.GetRequiredService<FileOperationClaims>().TryAcquire(["concurrent operation"]) : null;
+        using var held = busy ? api.Services.GetRequiredService<FileOperationClaims>()
+            .TryAcquire(FileOperationClaims.Keys(fixture.MediaId, output)) : null;
         // An unrelated intent still fences ancestor pruning, including absent destinations.
         if (!busy) await fixture.ReserveAsync(FileClaimKeys.Media(int.MaxValue), unknown: true);
         using (var blocked = await SendAsync())
@@ -283,7 +284,8 @@ public sealed class DedupeDisposableCleanupTests(AdminTokenAuthEndpointTests.Tok
             job.ExecutionAttempt = 2;
             await db.SaveChangesAsync();
         }
-        using var held = busy ? api.Services.GetRequiredService<FileOperationClaims>().TryAcquire(["concurrent operation"]) : null;
+        using var held = busy ? api.Services.GetRequiredService<FileOperationClaims>()
+            .TryAcquire(FileOperationClaims.Keys(fixture.MediaId, output)) : null;
         if (!busy) await fixture.ReserveAsync(FileClaimKeys.Media(int.MaxValue), unknown: true);
         await api.Services.GetRequiredService<QueueDispatcher>().QueueHigherQualityRetryAsync(jobId, 2, output);
         Assert.Equal("rejected evidence", await File.ReadAllTextAsync(output));
@@ -327,7 +329,7 @@ public sealed class DedupeDisposableCleanupTests(AdminTokenAuthEndpointTests.Tok
         if (reserved) await fixture.ReserveAsync(FileClaimKeys.Media(int.MaxValue), unknown: true);
         var dispatcher = api.Services.GetRequiredService<QueueDispatcher>();
         if (action == "cancel") await dispatcher.HandleCancelledAsync(jobId, 2);
-        else await dispatcher.FailStoppedOutputAsync(jobId, 2, output, "actual encoder failure", "actual encoder log", false);
+        else await dispatcher.FailStoppedOutputAsync(jobId, 2, output, "actual encoder failure", false);
         Assert.Equal(reserved, File.Exists(output));
         using var verifyScope = api.Services.CreateScope();
         var verify = verifyScope.ServiceProvider.GetRequiredService<OptimisarrDbContext>();
@@ -335,7 +337,7 @@ public sealed class DedupeDisposableCleanupTests(AdminTokenAuthEndpointTests.Tok
         Assert.Equal(action == "cancel" ? JobStatus.Cancelled : JobStatus.Failed, jobAfter.Status);
         Assert.Equal(reserved ? output : null, jobAfter.WorkOutputPath);
         Assert.Equal("retained report", jobAfter.VerificationReportJson);
-        Assert.Equal(action == "cancel" ? "retained log" : "actual encoder log", jobAfter.ProcessLog);
+        Assert.Equal("retained log", jobAfter.ProcessLog);
         Assert.Equal(action == "cancel" ? "diagnostic evidence" : "actual encoder failure", jobAfter.ErrorMessage);
         Assert.NotNull(jobAfter.FinishedAt);
         Assert.Equal(action == "cancel" ? 0 : 1,
@@ -408,9 +410,9 @@ public sealed class DedupeDisposableCleanupTests(AdminTokenAuthEndpointTests.Tok
         if (change is "attempt" or "completed")
         {
             await dispatcher.HandleCancelledAsync(jobId, 2);
-            Assert.False(await dispatcher.FailStoppedOutputAsync(jobId, 2, output, "old failure", "old log", false));
+            Assert.False(await dispatcher.FailStoppedOutputAsync(jobId, 2, output, "old failure", false));
         }
-        if (change is "path" or "cancel") Assert.False(await dispatcher.FailStoppedOutputAsync(jobId, 2, output, "old failure", "old log", false));
+        if (change is "path" or "cancel") Assert.False(await dispatcher.FailStoppedOutputAsync(jobId, 2, output, "old failure", false));
         Assert.Equal("old candidate", await File.ReadAllTextAsync(output));
         Assert.Equal("new candidate", await File.ReadAllTextAsync(next));
         using var verifyScope = api.Services.CreateScope();

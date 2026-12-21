@@ -24,6 +24,11 @@
 
   let wrapper: HTMLSpanElement
   let tip: HTMLSpanElement
+  // A blank line in the text starts a new paragraph, so a longer explanation reads in steps.
+  const paragraphs = $derived(text.split(/\n\s*\n/))
+  // Whether the help was already showing when this press began: a second tap on a touch screen
+  // closes it again, where a mouse keeps hover to open and close it.
+  let openAtPress = false
 
   // Below this width the help is a sheet along the bottom of the screen (the classes below); at
   // and above it, the help hangs beside its own button.
@@ -102,10 +107,18 @@
     aria-describedby={tooltipId}
     onpointerenter={place}
     onfocus={place}
+    onpointerdown={(e) => {
+      openAtPress = e.pointerType !== 'mouse' && document.activeElement === e.currentTarget
+    }}
     onclick={(e) => {
       // Never let the icon toggle a surrounding label/row or submit a form.
       e.preventDefault()
       e.stopPropagation()
+      if (openAtPress) {
+        openAtPress = false
+        e.currentTarget.blur()
+        return
+      }
       // Mobile Safari does not consistently focus a button after a tap. Explicit focus keeps the
       // same focus-within disclosure contract reliable for touch without a second open-state path.
       e.currentTarget.focus()
@@ -120,8 +133,8 @@
     bind:this={tip}
     id={tooltipId}
     role="tooltip"
-    class="tooltip pointer-events-none fixed inset-x-4 bottom-safe-4 z-50 max-h-[calc(100dvh_-_2rem_-_env(safe-area-inset-bottom,0px))] w-auto max-w-none overflow-y-auto overscroll-contain break-words opacity-0 transition-opacity group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100 sm:inset-x-auto sm:right-4 sm:w-max sm:max-w-80"
+    class="tooltip pointer-events-none fixed inset-x-4 bottom-safe-4 z-50 max-h-[calc(100dvh_-_2rem_-_env(safe-area-inset-bottom,0px))] w-auto max-w-none overflow-y-auto overscroll-contain break-words invisible opacity-0 transition-[opacity,visibility] group-hover:pointer-events-auto group-hover:visible group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:visible group-focus-within:opacity-100 sm:inset-x-auto sm:right-4 sm:w-max sm:max-w-80"
   >
-    {text}
+    {#each paragraphs as paragraph, index (index)}{#if index > 0}{' '}{/if}<span class="block {index > 0 ? 'mt-1.5' : ''}">{paragraph}</span>{/each}
   </span>
 </span>

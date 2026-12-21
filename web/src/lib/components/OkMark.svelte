@@ -1,7 +1,6 @@
 <script lang="ts">
-  // The glyph that says passed, verified, healthy or saved: a solid ok disc with the check
-  // knocked out of it. The words beside it stay in ink, because blue text alone means "you can
-  // press this". Decorative, so the sentence it sits beside must say the state in words.
+  // Checks identify a result independently of colour. The surrounding words convey
+  // the state to screen readers, so the SVG itself is decorative.
   let { class: className = '' }: { class?: string } = $props()
 </script>
 

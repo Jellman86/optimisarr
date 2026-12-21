@@ -27,9 +27,9 @@
   // names for notification-target, connection, and watcher records.
   import { i18n, plural, t as tr } from '../i18n/i18n.svelte'
   import { counts } from '../stores/counts.svelte'
-  import { brand } from '../stores/brand.svelte'
-  import { parseBrandStyle } from '../brand-style'
-  import { router } from '../stores/ui.svelte'
+  import { brandAsset } from '../brand-style'
+  import { colourSchemes } from '../theme'
+  import { router, theme } from '../stores/ui.svelte'
   import { SETTINGS_ROOM_PATHS, settingsRoomFromPath, type SettingsRoomKey } from '../route-meta'
   import { setup } from '../stores/setup.svelte'
   import Toggle from '../components/Toggle.svelte'
@@ -37,11 +37,12 @@
   import Icon from '../components/Icon.svelte'
   import OkMark from '../components/OkMark.svelte'
   import Banner from '../components/Banner.svelte'
+  import Breadcrumbs from '../components/Breadcrumbs.svelte'
   import PageHeader from '../components/PageHeader.svelte'
   import ConfigSection from '../components/ConfigSection.svelte'
   import ToolsPanel from '../components/ToolsPanel.svelte'
   import WorkersPanel from '../components/WorkersPanel.svelte'
-  import DiagnosticCapturePanel from '../components/DiagnosticCapturePanel.svelte'
+  import LoggingPanel from '../components/LoggingPanel.svelte'
   import ArrWebhookPanel from '../components/ArrWebhookPanel.svelte'
 
   // Settings is a set of rooms rather than a strip of tabs. The landing page is a grouped list,
@@ -86,7 +87,7 @@
     const previousRoom = lastShownRoom
     lastShownRoom = room
     message = null
-    const hasAnchor = room === 'system' && router.path.includes('#diagnostic-capture')
+    const hasAnchor = room === 'system' && router.path.includes('#logging')
     if (room && !hasAnchor) document.querySelector('main')?.scrollTo({ top: 0 })
     void tick().then(() => {
       if (room !== openRoom) return
@@ -102,10 +103,6 @@
 
   function openRoomAt(key: RoomKey) {
     router.go(`/settings/${SETTINGS_ROOM_PATHS[key]}`)
-  }
-
-  function closeRoom() {
-    router.go('/settings')
   }
 
   const notificationTypes: NotificationType[] = ['Webhook', 'Discord', 'Telegram', 'Ntfy', 'Apprise']
@@ -787,8 +784,8 @@ let settings = $state<Settings>({
   $effect(() => router.guardLeave(confirmLeavingUnsaved))
 
   $effect(() => {
-    if (!loading && openRoom === 'system' && router.path.endsWith('#diagnostic-capture')) {
-      void tick().then(() => document.getElementById('diagnostic-capture')?.scrollIntoView({ block: 'start' }))
+    if (!loading && openRoom === 'system' && router.path.endsWith('#logging')) {
+      void tick().then(() => document.getElementById('logging')?.scrollIntoView({ block: 'start' }))
     }
   })
 
@@ -1016,13 +1013,7 @@ let settings = $state<Settings>({
     <!-- Inside a room the room is the page: one heading, with the way back above it. -->
     <PageHeader title={currentRoom?.title ?? i18n.m.nav.settings} subtitle={currentRoom?.description ?? ''} headingProps={{ id: 'room-heading' }}>
       {#snippet eyebrow()}
-        <nav class="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-ink-3" aria-label={i18n.m.libraryWorkflow.breadcrumb}>
-          <button type="button" class="focus-ring hit-target-square inline-flex items-center gap-1 rounded px-1 hover:text-accent" onclick={closeRoom}>
-            <Icon name="arrow-left" class="h-3.5 w-3.5" />{i18n.m.settings.all_settings}
-          </button>
-          <span aria-hidden="true">/</span>
-          <span aria-current="page" class="break-words text-ink">{currentRoom?.title ?? i18n.m.nav.settings}</span>
-        </nav>
+        <Breadcrumbs trail={[{ label: i18n.m.nav.settings, href: '#/settings' }]} current={currentRoom?.title ?? i18n.m.nav.settings} />
       {/snippet}
     </PageHeader>
   {/if}
@@ -1053,7 +1044,7 @@ let settings = $state<Settings>({
                     data-settings-room={room.key}
                     onclick={() => openRoomAt(room.key)}
                   >
-                    <span class="mt-0.5 flex h-8 w-8 flex-none items-center justify-center rounded-lg bg-raised text-ink-2 @2xl:mt-0" aria-hidden="true">
+                    <span class="mt-0.5 flex h-8 w-8 flex-none items-center justify-center rounded-lg bg-accent-soft text-accent-strong @2xl:mt-0" aria-hidden="true">
                       <Icon name={ROOM_ICONS[room.key]} class="h-4 w-4" />
                     </span>
                     <span class="flex min-w-0 flex-1 flex-col gap-1.5 @2xl:flex-row @2xl:items-center @2xl:gap-8">
@@ -1350,8 +1341,11 @@ let settings = $state<Settings>({
         <Toggle bind:checked={settings.dryRunMode} label={i18n.m.settings.dry_run} bare />
         {@render wasChanged('dryRunMode', savedSettings?.dryRunMode ? i18n.m.settings.enabled : i18n.m.common.off)}
       </SettingRow>
-      {#if settings.remoteWorkersAvailable}
-        <!-- Groundwork, not a feature: the server shows this only under the experimental flag. -->
+      {#if !settings.remoteWorkersAvailable}
+        <SettingRow label={i18n.m.settings.remote_workers} sentence={i18n.m.settings.remote_workers_hint} disabledReason={tr(i18n.m.settings.set_by_variable, { variable: 'OPTIMISARR_EXPERIMENTAL_REMOTE_WORKERS' })}>
+          <Toggle checked={false} label={i18n.m.settings.remote_workers} bare disabled />
+        </SettingRow>
+      {:else}
         <SettingRow label={i18n.m.settings.remote_workers} sentence={i18n.m.settings.remote_workers_hint} changed={isChanged('remoteWorkersEnabled')}>
           <Toggle bind:checked={settings.remoteWorkersEnabled} label={i18n.m.settings.remote_workers} bare />
           {@render wasChanged('remoteWorkersEnabled', savedSettings?.remoteWorkersEnabled ? i18n.m.settings.enabled : i18n.m.common.off)}
@@ -1456,7 +1450,7 @@ let settings = $state<Settings>({
               </div>
               <div class="flex flex-wrap items-center gap-2">
                 {#if !w.enabled}<span class="badge tone-muted">{i18n.m.settings.disabled}</span>{/if}
-                {#if w.refreshOnReplace}{@render explainedBadge('tone-ok', i18n.m.settings.badge_refresh, i18n.m.settings.badge_refresh_title)}{/if}
+                {#if w.refreshOnReplace}{@render explainedBadge('tone-accent', i18n.m.settings.badge_refresh, i18n.m.settings.badge_refresh_title)}{/if}
                 {#if !w.showViewerNames}{@render explainedBadge('tone-neutral', i18n.m.settings.badge_viewers_hidden, i18n.m.settings.badge_viewers_hidden_title)}{/if}
                 {#if !w.hasToken}{@render explainedBadge('tone-warn', i18n.m.settings.badge_no_token, i18n.m.settings.badge_no_token_title)}{/if}
                 <button class="btn btn-sm btn-ghost" onclick={() => startEdit(w)}>{i18n.m.settings.edit}</button>
@@ -1532,7 +1526,7 @@ let settings = $state<Settings>({
                         <span class="font-medium text-ink-2">{server.name}</span>
                         <span class="block truncate font-mono text-caption text-ink-4">{server.uri}</span>
                       </span>
-                      <span class="badge flex-shrink-0 {server.local ? 'tone-ok' : 'tone-muted'}">
+                      <span class="badge flex-shrink-0 {server.local ? 'tone-accent' : 'tone-muted'}">
                         {server.local ? i18n.m.settings.badge_local : i18n.m.settings.badge_remote}
                       </span>
                     </button>
@@ -1731,7 +1725,7 @@ let settings = $state<Settings>({
             <div class="flex flex-wrap items-center gap-2">
               {#if !t.enabled}<span class="badge tone-muted">{i18n.m.settings.disabled}</span>{/if}
               {#if t.type === 'Telegram' && !t.hasToken}<span class="badge tone-warn">{i18n.m.settings.badge_no_token}</span>{/if}
-              {#if t.notifyOnReplacement}<span class="badge tone-ok">{i18n.m.settings.badge_replaced}</span>{/if}
+              {#if t.notifyOnReplacement}<span class="badge tone-accent">{i18n.m.settings.badge_replaced}</span>{/if}
               {#if t.notifyOnFailure}<span class="badge tone-warn">{i18n.m.settings.badge_failed}</span>{/if}
               <button class="btn btn-sm btn-ghost" onclick={() => testTarget(t)} disabled={testingTargetId !== null}>
                 {testingTargetId === t.id ? i18n.m.settings.testing : i18n.m.settings.send_test}
@@ -1814,16 +1808,24 @@ let settings = $state<Settings>({
 
   {#if openRoom === 'system'}
     <ConfigSection id="appearance" title={i18n.m.settings.appearance_title} description={i18n.m.settings.appearance_desc}>
-      <div class="max-w-sm">
-        <label for="brand-style" class="label">{i18n.m.settings.brand_style}</label>
-        <select id="brand-style" class="input" value={brand.style} aria-describedby={brand.saveFailed ? 'brand-style-error' : undefined} onchange={(event) => void brand.set(parseBrandStyle(event.currentTarget.value))}>
-          <option value="precession">{i18n.m.settings.brand_precession}</option>
-          <option value="stellar">{i18n.m.settings.brand_stellar}</option>
-        </select>
-        {#if brand.saveFailed}<p id="brand-style-error" class="callout tone-bad mt-2" role="alert">{i18n.m.settings.brand_save_failed}</p>{/if}
+      <fieldset class="mb-4 min-w-0">
+        <legend class="mb-2 text-sm font-medium text-ink-2">{i18n.m.settings.colour_scheme}</legend>
+        <div class="grid max-w-md gap-2 sm:grid-cols-3">
+          {#each colourSchemes as scheme (scheme)}
+            <label class="choice flex min-h-(--control-lg) items-center gap-2 rounded-field px-3 py-2" class:choice-selected={theme.scheme === scheme}>
+              <input type="radio" name="colour-scheme" class="radio" value={scheme} checked={theme.scheme === scheme} onchange={() => { theme.scheme = scheme; void api.saveAppearance(scheme).catch(() => {}) }} />
+              <img src={brandAsset(theme.isDark, false, true, scheme)} width="28" height="28" alt="" />
+              <span class="min-w-0 text-sm font-medium wrap-anywhere">{i18n.m.settings[`scheme_${scheme}`]}</span>
+            </label>
+          {/each}
+        </div>
+      </fieldset>
+      <div class="max-w-md">
+        <Toggle bind:checked={theme.enhanced} label={i18n.m.settings.colour_blind_mode} describedBy="colour-blind-description" />
+        <p id="colour-blind-description" class="text-caption text-ink-3">{i18n.m.settings.colour_blind_desc}</p>
       </div>
     </ConfigSection>
-    <DiagnosticCapturePanel />
+    <LoggingPanel />
     <div
         class="min-w-0"
     >

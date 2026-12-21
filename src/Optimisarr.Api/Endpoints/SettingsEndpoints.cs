@@ -4,6 +4,7 @@ using Microsoft.AspNetCore.StaticFiles;
 using Microsoft.EntityFrameworkCore;
 using Optimisarr.Api.Diagnostics;
 using Optimisarr.Api.Library;
+using Optimisarr.Api.Logging;
 using Optimisarr.Api.Metrics;
 using Optimisarr.Api.Queue;
 using Optimisarr.Api.Realtime;
@@ -81,9 +82,8 @@ internal static class SettingsEndpoints
         })
         .WithName("UpdateSettings");
 
-        // Server-wide so every browser, and every paired sidecar's own page, shows the same mark.
         app.MapGet("/api/settings/appearance", async (SettingsStore settings, CancellationToken cancellationToken) =>
-            Results.Ok(new AppearanceDto(BrandStyles.WireName(await settings.GetBrandStyleAsync(cancellationToken)))))
+            Results.Ok(new AppearanceDto(BrandStyles.Current, await settings.GetColourSchemeAsync(cancellationToken))))
         .WithName("GetAppearance")
         .Produces<AppearanceDto>();
 
@@ -92,13 +92,21 @@ internal static class SettingsEndpoints
             SettingsStore settings,
             CancellationToken cancellationToken) =>
         {
-            if (!BrandStyles.TryParse(request.BrandStyle, out var style))
+            if (!BrandStyles.IsKnown(request.BrandStyle))
             {
-                return ApiErrors.BadRequest("settings.brandStyle.invalid", "Brand style must be precession or stellar.");
+                return ApiErrors.BadRequest("settings.brandStyle.invalid", "Unknown application icon.");
+            }
+            if (request.ColourScheme is not null && !ColourSchemes.IsKnown(request.ColourScheme))
+            {
+                return ApiErrors.BadRequest("settings.colourScheme.invalid", "Unknown colour scheme.");
             }
 
-            await settings.SetBrandStyleAsync(style, cancellationToken);
-            return Results.Ok(new AppearanceDto(BrandStyles.WireName(style)));
+            await settings.SaveCurrentBrandAsync(cancellationToken);
+            if (request.ColourScheme is not null)
+            {
+                await settings.SetColourSchemeAsync(request.ColourScheme, cancellationToken);
+            }
+            return Results.Ok(new AppearanceDto(BrandStyles.Current, await settings.GetColourSchemeAsync(cancellationToken)));
         })
         .WithName("UpdateAppearance")
         .Produces<AppearanceDto>()
@@ -179,11 +187,18 @@ internal static class SettingsEndpoints
             ConfigSnapshot snapshot,
             ConfigPortabilityService portability,
             ActivityMonitor activity,
+            LogHousekeeping logHousekeeping,
+            LogSecrets logSecrets,
             CancellationToken cancellationToken) =>
         {
             var result = await portability.ImportAsync(snapshot, cancellationToken);
-            // An import can change watchers, their viewer setting included.
+            // An import can change watchers, logging level/retention/folder, and stored credentials.
             activity.Invalidate();
+            if (result.Applied)
+            {
+                await logHousekeeping.ApplySettingsAsync(CancellationToken.None);
+                await logSecrets.ReloadAsync(CancellationToken.None);
+            }
             return result.Applied
                 ? Results.Ok(result)
                 : ApiErrors.BadRequest("settings.import.invalid", "The config file is invalid.", details: result.Errors);
@@ -229,4 +244,4 @@ internal static class SettingsEndpoints
     }
 }
 
-internal sealed record AppearanceDto(string BrandStyle);
+internal sealed record AppearanceDto(string BrandStyle, string? ColourScheme = null);

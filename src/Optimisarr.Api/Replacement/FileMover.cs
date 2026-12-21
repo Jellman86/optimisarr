@@ -21,8 +21,9 @@ public static class FileMover
         Directory.CreateDirectory(sourceDirectory);
         Directory.CreateDirectory(destinationDirectory);
 
-        var source = Path.Combine(sourceDirectory, $".optimisarr-move-probe-{Guid.NewGuid():N}.tmp");
-        var destination = Path.Combine(destinationDirectory, Path.GetFileName(source));
+        var probe = Guid.NewGuid().ToString("N");
+        var source = Path.Combine(sourceDirectory, $".optimisarr-move-probe-{probe}.src.tmp");
+        var destination = Path.Combine(destinationDirectory, $".optimisarr-move-probe-{probe}.dst.tmp");
 
         try
         {

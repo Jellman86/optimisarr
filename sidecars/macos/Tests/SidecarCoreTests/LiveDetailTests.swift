@@ -67,7 +67,25 @@ struct FramePreviewTests {
         #expect(arguments[seek + 1] == "61.50")
         #expect(arguments[input + 1] == "/scratch/source")
         #expect(arguments.contains("mjpeg"))
+        #expect(arguments.contains("-q:v"))
         #expect(arguments.last == "-")
+    }
+
+    @Test("realistic 1080p video preview JPEGs above 8 KiB are kept, while runaway output is still capped")
+    func videoPreviewSizeBounds() async {
+        let twelveKb = Data([0xFF, 0xD8, 0xFF]) + Data(repeating: 0xAA, count: 12_000)
+        let kept = FramePreviewSampler(
+            ffmpeg: URL(fileURLWithPath: "/usr/bin/true"),
+            runner: CountingBinaryRunner(output: twelveKb),
+            interval: 0)
+        #expect(await kept.frame(from: URL(fileURLWithPath: "/scratch/source"), atSeconds: 120) == twelveKb)
+
+        let oversized = Data(repeating: 0xAA, count: FramePreviewCommand.maximumFrameBytes + 1)
+        let dropped = FramePreviewSampler(
+            ffmpeg: URL(fileURLWithPath: "/usr/bin/true"),
+            runner: CountingBinaryRunner(output: oversized),
+            interval: 0)
+        #expect(await dropped.frame(from: URL(fileURLWithPath: "/scratch/source"), atSeconds: 120) == nil)
     }
 
     @Test("a negative position is clamped rather than passed to ffmpeg")

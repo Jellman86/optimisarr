@@ -33,6 +33,9 @@ test('sidecar shows focused RAM and GPU status without server navigation', async
   await expect(page.getByText('Ready for work')).toBeVisible()
   await expect(page.getByRole('region', { name: 'Worker state' })).toContainText('37%')
   await expect(page.getByRole('region', { name: 'Worker state' })).toContainText('62%')
+  await expect(page.locator('.fleet-online')).toBeVisible()
+  await expect(page.locator('.load-meter .bg-accent')).toHaveAttribute('style', /37%/)
+  await expect(page.locator('.load-gpu')).toHaveAttribute('style', /62%/)
   // Which engine the GPU figure reads is on screen, not in a hover title.
   await expect(page.locator('[data-gpu-engine]')).toHaveText('Video engine')
   await page.setViewportSize({ width: 375, height: 812 })
@@ -58,12 +61,23 @@ test('a running job keeps the page from reading as idle', async ({ page }) => {
   await expect(page.getByRole('region', { name: 'Worker state' })).toContainText('Working')
 })
 
-test('the page uses the mark the server chose', async ({ page }) => {
-  await serve(page, { ...status, brandStyle: 'stellar' })
-  await page.goto('/sidecar.html')
-  await expect(page.locator('header canvas')).toHaveAttribute('data-brand-style', 'stellar')
-  await expect(page.locator('link[rel~="icon"]').first()).toHaveAttribute('href', /\/brand\/stellar\/favicon-/)
-})
+for (const style of ['stellar', 'pulse', 'frame-stack']) {
+  test(`the worker page shows Pulse regardless of the server's ${style} icon and favicon`, async ({ page }) => {
+    await serve(page, { ...status, brandStyle: style })
+    await page.goto('/sidecar.html')
+    await expect(page.locator('header canvas')).toHaveAttribute('data-brand-style', 'pulse')
+    await expect(page.locator('link[rel~="icon"]').first()).toHaveAttribute('href', new RegExp('/brand/pulse/favicon-'))
+  })
+}
+
+for (const scheme of ['green', 'blue'] as const) {
+  test(`the worker page follows the server's ${scheme} colour scheme and favicon`, async ({ page }) => {
+    await serve(page, { ...status, colourScheme: scheme })
+    await page.goto('/sidecar.html')
+    await expect(page.locator('html')).toHaveAttribute('data-scheme', scheme)
+    await expect(page.locator('link[rel~="icon"]').first()).toHaveAttribute('href', new RegExp(`/brand/pulse/${scheme}/favicon-`))
+  })
+}
 
 test('an update from the server is offered with its release notes', async ({ page }) => {
   await serve(page, { ...status, update: { version: '0.2.17', releaseUrl: 'https://github.com/Jellman86/optimisarr/releases/tag/v0.2.17' } })
@@ -87,6 +101,7 @@ test('unavailable load readings stay explicit on a narrow screen', async ({ page
   await page.goto('/sidecar.html')
   const strip = page.getByRole('region', { name: 'Worker state' })
   await expect(strip).toContainText('CPU')
+  await expect(strip.locator('.load-meter')).toHaveCount(0)
   await expect(strip).toContainText('—')
   await noHorizontalScroll(page)
 })
@@ -145,21 +160,11 @@ test('audio work shows a source spectrogram with an honest verification label', 
   const card = page.getByRole('article', { name: 'Audio fixture' })
   await expect(card.getByRole('img', { name: 'Source audio spectrogram of Audio fixture' })).toBeVisible()
   await expect(card.getByText('Source spectrum', { exact: true })).toBeVisible()
+  await expect(card.locator('figcaption .live-marker')).toHaveCSS('background-color', 'rgb(195, 166, 255)')
+  await expect(card.locator('figcaption .live-marker')).toHaveCSS('animation-name', 'none')
   await expect(card.getByText(/verification runs separately/)).toBeVisible()
   await page.setViewportSize({ width: 375, height: 812 })
   await noHorizontalScroll(page)
-})
-
-test('local diagnostics can be exported without a server connection', async ({ page }) => {
-  await serve(page, { ...status, state: 'Disconnected' })
-  await page.route('**/api/sidecar/diagnostics', route => route.fulfill({
-    contentType: 'application/json', headers: { 'content-disposition': 'attachment; filename="optimisarr-sidecar-diagnostics.json"' },
-    body: '{"schemaVersion":1,"entries":[]}',
-  }))
-  await page.goto('/sidecar.html')
-  const download = page.waitForEvent('download')
-  await page.getByRole('link', { name: 'Export local diagnostics', exact: true }).click()
-  expect((await download).suggestedFilename()).toBe('optimisarr-sidecar-diagnostics.json')
 })
 
 test('the sidecar shares the app strip, panel headers, stages and ok marks', async ({ page }) => {
@@ -200,4 +205,38 @@ test('the sidecar shares the app strip, panel headers, stages and ok marks', asy
     await expect(recent.locator('li').filter({ hasText: 'Stopped clip' }).locator('[data-ok-mark]')).toHaveCount(0)
     await noHorizontalScroll(page)
   }
+})
+
+test('the worker has its own persistent colour-blind setting', async ({ page }) => {
+  await serve(page, status)
+  await page.goto('/sidecar.html')
+  const control = page.getByRole('checkbox', { name: 'Colour-blind mode' })
+  await control.check()
+  await page.reload()
+  await expect(control).toBeChecked()
+  await expect(page.locator('.load-gpu')).toHaveCSS('background-image', /repeating-linear-gradient/)
+  await expect(page.locator('html')).toHaveClass(/enhanced/)
+})
+
+test('an unreachable server has a hollow warning marker and a readable state', async ({ page }) => {
+  await serve(page, { ...status, state: 'Unreachable' })
+  await page.goto('/sidecar.html')
+  const strip = page.getByRole('region', { name: 'Worker state' })
+  await expect(strip).toContainText('Unreachable')
+  await expect(strip.locator('.fleet-dot')).toBeVisible()
+  await expect(strip.locator('.fleet-online')).toHaveCount(0)
+})
+
+test('the worker remembers its own colour scheme for the active mark and tab', async ({ page }) => {
+  await serve(page, { ...status, jobs: [job] })
+  await page.setViewportSize({ width: 320, height: 720 })
+  await page.emulateMedia({ colorScheme: 'dark', reducedMotion: 'reduce' })
+  await page.goto('/sidecar.html')
+  const picker = page.getByRole('combobox', { name: 'Colour scheme' })
+  await picker.selectOption('green')
+  await page.reload()
+  await expect(picker).toHaveValue('green')
+  await expect(page.locator('html')).toHaveAttribute('data-scheme', 'green')
+  await expect(page.locator('link[rel~="icon"]').first()).toHaveAttribute('href', '/brand/pulse/green/favicon-dark-excited.png')
+  await noHorizontalScroll(page)
 })

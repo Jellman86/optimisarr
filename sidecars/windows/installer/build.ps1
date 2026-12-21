@@ -15,8 +15,8 @@ $output = [IO.Path]::GetFullPath($OutputDirectory)
 $work = Join-Path ([IO.Path]::GetTempPath()) ('optimisarr-msi-' + [guid]::NewGuid().ToString('N'))
 $payload = Join-Path $work 'payload'
 New-Item -ItemType Directory -Force -Path $payload, $output | Out-Null
-$runtimeUrl = 'https://builds.dotnet.microsoft.com/dotnet/Runtime/10.0.12/dotnet-runtime-10.0.12-win-x64.zip'
-$runtimeHash = '844fa99e16fd6f44e0a7c29def7a82d7846902334d6a955248a9519a4dddb3f5acceb9c9223bef69f8c83b8ae2417537e5b76dddf79fb7117dc85b5039bc1297'
+$runtimeUrl = 'https://builds.dotnet.microsoft.com/dotnet/Runtime/10.0.16/dotnet-runtime-10.0.16-win-x64.zip'
+$runtimeHash = '49d59abed15d08c1369a9b8b4441dc472ef95a915d38c0c1090d0b2d6b5fa9e430cf4e6a410629afeab54dac4b3b0d102ebcdc07ae3930f5954dcf8fe0c30858'
 $wixVersion = '4.0.6'
 function Assert-Exit([string] $Operation) {
     if ($LASTEXITCODE -ne 0) { throw "$Operation failed with exit code $LASTEXITCODE" }
@@ -62,10 +62,10 @@ try {
     # self-contained build matches the ExifTool revision pinned for the Mac and server packages.
     $exifZip = Join-Path $work 'exiftool.zip'
     $ProgressPreference = 'SilentlyContinue'
-    Invoke-WebRequest 'https://downloads.sourceforge.net/project/exiftool/exiftool-13.55_64.zip' -OutFile $exifZip -TimeoutSec 600 -UserAgent 'Wget'
-    if ((Get-FileHash $exifZip -Algorithm SHA256).Hash -ne '9FADAF5221DCB07A5D018E21C8529E257917D2FAD1FDFC8E64855C4FB73293DF') { throw 'ExifTool checksum mismatch' }
+    Invoke-WebRequest 'https://downloads.sourceforge.net/project/exiftool/exiftool-13.69_64.zip' -OutFile $exifZip -TimeoutSec 600 -UserAgent 'Wget'
+    if ((Get-FileHash $exifZip -Algorithm SHA256).Hash -ne '76A88A7BC13B0235B2D01F633CFB7964536EA9FE0DBAFC2382A382B7D52D1C04') { throw 'ExifTool checksum mismatch' }
     Expand-Archive $exifZip (Join-Path $work 'exiftool')
-    $exifRoot = Join-Path $work 'exiftool\exiftool-13.55_64'
+    $exifRoot = Join-Path $work 'exiftool\exiftool-13.69_64'
     # Renaming drops the "(-k)" suffix, which would otherwise wait for a keypress on exit.
     Copy-Item -LiteralPath (Join-Path $exifRoot 'exiftool(-k).exe') (Join-Path $payload 'exiftool.exe')
     Copy-Item (Join-Path $exifRoot 'exiftool_files') $payload -Recurse
@@ -77,8 +77,8 @@ try {
     if ((Get-FileHash $zip -Algorithm SHA512).Hash -ne $runtimeHash) { throw 'Runtime checksum mismatch' }
     Expand-Archive $zip (Join-Path $payload 'runtime')
     $desktopZip = Join-Path $work 'desktop-runtime.zip'
-    Invoke-WebRequest 'https://builds.dotnet.microsoft.com/dotnet/WindowsDesktop/10.0.12/windowsdesktop-runtime-10.0.12-win-x64.zip' -OutFile $desktopZip -TimeoutSec 600
-    if ((Get-FileHash $desktopZip -Algorithm SHA512).Hash -ne '8b79f679c348aa08a10ee4e1ca75be54b135ae951b7328400fea8499f9eb8450ccb18f9f708af6182b2bcd88fcca719aa282939e907b017422f519de8dd42534') { throw 'Desktop runtime checksum mismatch' }
+    Invoke-WebRequest 'https://builds.dotnet.microsoft.com/dotnet/WindowsDesktop/10.0.16/windowsdesktop-runtime-10.0.16-win-x64.zip' -OutFile $desktopZip -TimeoutSec 600
+    if ((Get-FileHash $desktopZip -Algorithm SHA512).Hash -ne '081637c3a6da892d79d44b7590bbfb5d773788999b91b56dc3a944bc292f5c52a158861b3d71f685037702604aec89e48b2d938407d44b582eb80513de361a76') { throw 'Desktop runtime checksum mismatch' }
     Expand-Archive $desktopZip (Join-Path $payload 'runtime') -Force
     & (Join-Path $payload 'runtime\dotnet.exe') --list-runtimes
     Assert-Exit 'Private runtime validation'
@@ -92,15 +92,15 @@ Pinned source and wrapper build: https://github.com/Jellman86/optimisarr/tree/ma
 libjxl, WebP and their pinned dependencies: licences are in licenses/image-quality.
 Pinned source and wrapper build: https://github.com/Jellman86/optimisarr/tree/main/tools/image-quality-native
 FFmpeg: GPL build pinned in BUILD-INFO.txt. Copyright the FFmpeg contributors.
-ExifTool 13.55: Phil Harvey, Perl Artistic Licence or GPL. The official Windows build
+ExifTool 13.69: Phil Harvey, Perl Artistic Licence or GPL. The official Windows build
 bundles a Perl runtime; its licence is in exiftool_files/LICENSE. https://exiftool.org
 Build scripts and corresponding upstream build-source release:
 https://github.com/BtbN/FFmpeg-Builds/releases/tag/autobuild-2026-09-30-13-08
 https://github.com/BtbN/FFmpeg-Builds
 https://ffmpeg.org/legal.html
-.NET runtime 10.0.12: Microsoft and contributors. MIT and third-party licences
+.NET runtime 10.0.16: Microsoft and contributors. MIT and third-party licences
 are included inside runtime/LICENSE.txt and runtime/ThirdPartyNotices.txt.
-Runtime source: https://github.com/dotnet/runtime/tree/v10.0.12
+Runtime source: https://github.com/dotnet/runtime/tree/v10.0.16
 This Windows preview MSI is unsigned. Upstream licences are in media-notices.
 The matching release supplies checksums and exact corresponding media sources:
 https://github.com/Jellman86/optimisarr/releases/tag/v${Version}

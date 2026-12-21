@@ -31,6 +31,66 @@ public static class FramePairing
     ];
 
     /// <summary>
+    /// What to ask ffmpeg for, to count an output's pictures on the GPU the encode already used; never a
+    /// source's (see <see cref="TimestampIntegrityCheck.CountSourceAndCandidateAsync"/>). A 30-minute 1080p
+    /// file took 57 seconds on the GPU, where four CPU threads took 2 minutes 50.
+    /// Passthrough timing with demux timebase keeps ffmpeg from duplicating or dropping frames to fit a
+    /// rate, so every decoded picture is counted once, as ffprobe counts them. <c>-xerror</c> aborts
+    /// immediately on decode errors so the caller falls back to ffprobe. Null without a hardware path.
+    /// </summary>
+    public static IReadOnlyList<string>? HardwareCountArguments(string file, VmafAcceleration acceleration) =>
+        acceleration switch
+        {
+            VmafAcceleration.Cuda => HardwareCount(file,
+            [
+                "-hwaccel", "cuda",
+                "-hwaccel_output_format", "cuda",
+            ]),
+            VmafAcceleration.Qsv => HardwareCount(file,
+            [
+                "-init_hw_device", "qsv=hw",
+                "-hwaccel", "qsv",
+                "-hwaccel_output_format", "qsv",
+                "-hwaccel_device", "hw",
+                "-extra_hw_frames", "16",
+            ]),
+            VmafAcceleration.Vaapi => HardwareCount(file,
+            [
+                "-vaapi_device", QualityScoreCommandBuilder.DefaultRenderDevice,
+                "-hwaccel", "vaapi",
+                "-hwaccel_output_format", "vaapi",
+                "-hwaccel_device", QualityScoreCommandBuilder.DefaultRenderDevice,
+                "-extra_hw_frames", "16",
+            ]),
+            _ => null,
+        };
+
+    private static IReadOnlyList<string> HardwareCount(string file, string[] decode) =>
+    [
+        "-nostdin", "-v", "error", "-xerror", .. decode, "-i", file,
+        "-map", "0:" + TimestampIntegrityCheck.MovingPictureStreamSpecifier,
+        "-fps_mode:v", "passthrough", "-enc_time_base:v", "demux",
+        "-f", "null", "-progress", "pipe:1", "-nostats", "-",
+    ];
+
+    /// <summary>
+    /// The final positive frame total from ffmpeg's progress report; null unless the run reported
+    /// <c>progress=end</c> with a positive final frame count and no dropped or duplicated frames.
+    /// </summary>
+    public static int? ParseProgressCount(string output)
+    {
+        var tracker = new HardwareCountProgressTracker();
+        using var reader = new StringReader(output);
+        string? line;
+        while ((line = reader.ReadLine()) is not null)
+        {
+            tracker.Observe(line);
+        }
+
+        return tracker.FinalCount;
+    }
+
+    /// <summary>
     /// Whether every frame window in a measurement command holds pictures and ends within a file of this many.
     /// The server places frame windows before anyone has counted the source, at the rate the file
     /// reports, and a variable-frame-rate file holds fewer pictures than that rate implies. A
@@ -51,4 +111,129 @@ public static class FramePairing
         int.TryParse(output.Trim().TrimEnd(','), NumberStyles.None, CultureInfo.InvariantCulture, out var count)
             ? count
             : null;
+}
+
+/// <summary>
+/// Streams FFmpeg <c>-progress pipe:1</c> lines for hardware frame counting without retaining the
+/// full report in memory. Reports whether each line advanced decode progress (to feed a stall
+/// watchdog) and exposes the final frame total only when the stream reached <c>progress=end</c>
+/// cleanly with a positive frame count and no dropped or duplicated frames.
+/// </summary>
+internal sealed class HardwareCountProgressTracker
+{
+    private bool _ended;
+    private bool _hasDroppedOrDuplicatedFrames;
+    private int? _lastFrame;
+    private int? _highestFrame;
+    private TimeSpan? _lastOutTime;
+    private long? _lastOutTimeUs;
+    private long? _lastOutTimeMs;
+
+    public int? FinalCount =>
+        _ended && !_hasDroppedOrDuplicatedFrames && _lastFrame is > 0
+            ? _lastFrame
+            : null;
+
+    public bool Observe(string line)
+    {
+        var trimmed = line.AsSpan().Trim();
+        if (trimmed.IsEmpty)
+        {
+            return false;
+        }
+
+        if (trimmed.SequenceEqual("progress=end"))
+        {
+            _ended = true;
+            return false;
+        }
+
+        if (trimmed.StartsWith("frame=", StringComparison.Ordinal))
+        {
+            var value = trimmed["frame=".Length..].Trim();
+            if (int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out var frame))
+            {
+                _lastFrame = frame;
+                if (frame > 0 && (_highestFrame is not { } previous || frame > previous))
+                {
+                    _highestFrame = frame;
+                    return true;
+                }
+            }
+            else
+            {
+                _lastFrame = null;
+            }
+
+            return false;
+        }
+
+        if (trimmed.StartsWith("out_time=", StringComparison.Ordinal))
+        {
+            var value = trimmed["out_time=".Length..].Trim();
+            if (TimeSpan.TryParse(value, CultureInfo.InvariantCulture, out var mediaTime)
+                && mediaTime > TimeSpan.Zero
+                && (_lastOutTime is not { } previous || mediaTime > previous))
+            {
+                _lastOutTime = mediaTime;
+                return true;
+            }
+
+            return false;
+        }
+
+        if (trimmed.StartsWith("out_time_us=", StringComparison.Ordinal))
+        {
+            var value = trimmed["out_time_us=".Length..].Trim();
+            if (long.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var microseconds)
+                && microseconds > 0
+                && (_lastOutTimeUs is not { } previous || microseconds > previous))
+            {
+                _lastOutTimeUs = microseconds;
+                return true;
+            }
+
+            return false;
+        }
+
+        if (trimmed.StartsWith("out_time_ms=", StringComparison.Ordinal))
+        {
+            var value = trimmed["out_time_ms=".Length..].Trim();
+            if (long.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var milliseconds)
+                && milliseconds > 0
+                && (_lastOutTimeMs is not { } previous || milliseconds > previous))
+            {
+                _lastOutTimeMs = milliseconds;
+                return true;
+            }
+
+            return false;
+        }
+
+        if (trimmed.StartsWith("drop_frames=", StringComparison.Ordinal))
+        {
+            var value = trimmed["drop_frames=".Length..].Trim();
+            if (!long.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var dropped)
+                || dropped != 0)
+            {
+                _hasDroppedOrDuplicatedFrames = true;
+            }
+
+            return false;
+        }
+
+        if (trimmed.StartsWith("dup_frames=", StringComparison.Ordinal))
+        {
+            var value = trimmed["dup_frames=".Length..].Trim();
+            if (!long.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var duplicated)
+                || duplicated != 0)
+            {
+                _hasDroppedOrDuplicatedFrames = true;
+            }
+
+            return false;
+        }
+
+        return false;
+    }
 }

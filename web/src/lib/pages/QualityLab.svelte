@@ -16,6 +16,7 @@
   import { activity } from '../stores/activity.svelte'
   import { router } from '../stores/ui.svelte'
   import Banner from '../components/Banner.svelte'
+  import Breadcrumbs from '../components/Breadcrumbs.svelte'
   import PageHeader from '../components/PageHeader.svelte'
   import Icon from '../components/Icon.svelte'
   import OkMark from '../components/OkMark.svelte'
@@ -657,15 +658,15 @@
        so the page it lands on says the same. A separate eyebrow would only repeat it. -->
   <PageHeader
     title={i18n.m.calibration.eyebrow}
-    subtitle={`${library?.name ? `${library.name} · ` : ''}${i18n.m.calibration.lab_intro}`}
+    subtitle={i18n.m.calibration.lab_intro}
     actionsAlign="end"
     actions={session?.status === 'Comparing' ? sortedProgress : undefined}
   >
     {#snippet eyebrow()}
-      <button class="btn btn-ghost -ml-3" onclick={() => router.go(`/libraries/${libraryId}/configure`)}>
-        <Icon name="arrow-left" class="h-4 w-4" />
-        {i18n.m.calibration.back_to_library}
-      </button>
+      <Breadcrumbs current={i18n.m.calibration.eyebrow} trail={[
+        { label: i18n.m.nav.libraries, href: '#/libraries' },
+        { label: library?.name ?? i18n.m.inventory.library_label, href: `#/libraries/${libraryId}/configure` },
+      ]} />
     {/snippet}
   </PageHeader>
   {#snippet sortedProgress()}
@@ -688,9 +689,9 @@
     </ol>
   {/if}
 
-  {#if error}<div role="alert"><Banner kind="error" class="mb-5">{error}</Banner></div>{/if}
+  {#if error}<Banner kind="error" class="mb-5">{error}</Banner>{/if}
   {#if playbackError}
-    <div role="alert"><Banner kind="error" class="mb-5">{i18n.m.calibration.playback_error}</Banner></div>
+    <Banner kind="error" class="mb-5">{i18n.m.calibration.playback_error}</Banner>
     {#if !revealed}<button class="btn mb-5" onclick={checkAnother}>{i18n.m.calibration.check_another}</button>{/if}
   {/if}
 
@@ -769,7 +770,7 @@
             label="GPU"
             data={activity.gpuHistory}
             current={activity.metrics?.gpuPercent ?? null}
-            color="var(--ink-3)"
+            color="var(--pulse-orchid)"
             unavailable={gpuUnavailable}
             detail={activity.metrics?.gpuEngine}
           />
@@ -780,7 +781,7 @@
     </section>
   {:else if session.status === 'Failed'}
     <section class="card mx-auto max-w-2xl space-y-4 p-6 sm:p-8">
-      <div role="alert" tabindex="-1" data-quality-focus="failed"><Banner kind="error">{session.error ?? i18n.m.calibration.failed}</Banner></div>
+      <div tabindex="-1" data-quality-focus="failed"><Banner kind="error">{session.error ?? i18n.m.calibration.failed}</Banner></div>
       <button class="btn" onclick={checkAnother}>{i18n.m.calibration.check_another}</button>
     </section>
   {:else}
@@ -847,7 +848,7 @@
             {#if session.mediaKind === 'Image'}
               {@render zoomControls(i18n.m.calibration.image_zoom_controls, i18n.m.calibration.fit_view_label, i18n.m.calibration.pan_hint)}
             {:else if activeSample && !(session.mediaKind === 'Video' && diagnosticsEnabled)}
-              <div class="flex items-center gap-3"><button class="hit-target-square rounded-full bg-accent-fill text-accent-on hover:brightness-110" aria-label={playing ? i18n.m.calibration.pause_sample : i18n.m.calibration.play_sample} onclick={togglePlayback}><Icon name={playing ? 'pause' : 'play'} class="h-5 w-5" /></button><input class="hit-target min-w-0 flex-1 accent-accent" type="range" min="0" max={activeSample.durationSeconds} step="0.05" value={playbackPosition} aria-label={i18n.m.calibration.sample_position} oninput={(event) => seek(Number(event.currentTarget.value))} /><span class="w-20 text-right font-mono text-xs text-ink-4">{playbackPosition.toFixed(1)} / {activeSample.durationSeconds}s</span></div>
+              <div class="flex items-center gap-3"><button class="hit-target-square rounded-full bg-accent-fill text-accent-on hover:brightness-110" aria-label={playing ? i18n.m.calibration.pause_sample : i18n.m.calibration.play_sample} onclick={togglePlayback}><Icon name={playing ? 'pause' : 'play'} class="h-5 w-5" /></button><input class="range hit-target min-w-0 flex-1" type="range" min="0" max={activeSample.durationSeconds} step="0.05" value={playbackPosition} aria-label={i18n.m.calibration.sample_position} oninput={(event) => seek(Number(event.currentTarget.value))} /><span class="w-20 text-right font-mono text-xs text-ink-4">{playbackPosition.toFixed(1)} / {activeSample.durationSeconds}s</span></div>
               {#if session.mediaKind === 'Video'}
                 {@render zoomControls(i18n.m.calibration.video_zoom_controls, i18n.m.calibration.fit_picture_label, i18n.m.calibration.video_pan_hint)}
               {/if}
@@ -901,7 +902,7 @@
                 {:else if ratings[variant.name]}<span class="mt-1 flex items-center gap-1 truncate text-micro font-semibold text-ink-2"><OkMark class="h-3 w-3 shrink-0" />{ratingLabel(ratings[variant.name]!)}</span>
                 {:else if !revealed}<span class="mt-1 block truncate text-micro text-ink-4">{i18n.m.calibration.not_rated}</span>{/if}
                 {#if revealed}<span class="mt-1 block text-xs text-ink-3">{revealedLabel(variant.name)}</span>{/if}
-                {#if resultVariant?.recommended}<span class="absolute right-2 top-2 h-2.5 w-2.5 rounded-full bg-ok" title={i18n.m.calibration.recommended_sample}></span>{/if}
+                {#if resultVariant?.recommended}<span class="absolute right-2 top-2 text-warn" title={i18n.m.calibration.recommended_sample}><Icon name="star" class="h-4 w-4 fill-current" /></span>{/if}
               </button>
             {/each}
           </div>
@@ -960,8 +961,8 @@
             {/if}
             <div class="divide-y divide-line-soft">
               {#each session.result.variants as variant}
-                <div class="px-5 py-3" class:bg-ok-soft={variant.recommended}>
-                  <div class="flex items-center gap-3"><strong class="w-16 text-ink">{variant.isOriginal ? i18n.m.calibration.original : variant.name}</strong><span class="min-w-0 flex-1 text-sm text-ink-2">{revealedLabel(variant.name)}</span>{#if !variant.isOriginal}<span class="text-xs text-ink-3">{ratingLabel(variant.classification)}</span>{/if}</div>
+                <div class="px-5 py-3" class:bg-accent-soft={variant.recommended}>
+                  <div class="flex items-center gap-3"><strong class="flex w-16 items-center gap-1 text-ink">{#if variant.recommended}<Icon name="star" class="h-3.5 w-3.5 shrink-0 fill-current text-warn" /><span class="sr-only">{i18n.m.calibration.recommended_sample}</span>{/if}{variant.isOriginal ? i18n.m.calibration.original : variant.name}</strong><span class="min-w-0 flex-1 text-sm text-ink-2">{revealedLabel(variant.name)}</span>{#if !variant.isOriginal}<span class="text-xs text-ink-3">{ratingLabel(variant.classification)}</span>{/if}</div>
                   {#if variant.vmaf}
                     <div class="surface-sunken mt-2 grid grid-cols-3 gap-px overflow-hidden text-micro tabular-nums" title={[variant.vmaf.modelVersion, variant.vmaf.preprocessing, `${variant.vmaf.measuredSamples}/${variant.vmaf.totalSamples} scenes measured`].filter(Boolean).join(' · ')}>
                       <span class="px-2 py-1.5 font-semibold text-ink">VMAF H {vmafScore(variant.vmaf.harmonicMean)}</span>

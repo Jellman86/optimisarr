@@ -1,22 +1,29 @@
 namespace Optimisarr.Core.Settings;
 
-/// <summary>The animated mark the web UI, favicons and paired sidecars show for this server.</summary>
-public enum BrandStyle
-{
-    Precession,
-    Stellar,
-}
-
+/// <summary>Keep the appearance wire contract for old clients and paired workers.</summary>
 public static class BrandStyles
 {
-    /// <summary>Only the two names the UI knows; numbers and anything else are refused.</summary>
-    public static bool TryParse(string? value, out BrandStyle style)
-    {
-        style = BrandStyle.Precession;
-        if (string.Equals(value, "stellar", StringComparison.OrdinalIgnoreCase)) style = BrandStyle.Stellar;
-        else if (!string.Equals(value, "precession", StringComparison.OrdinalIgnoreCase)) return false;
-        return true;
-    }
+    public const string Current = "pulse";
 
-    public static string WireName(BrandStyle style) => style == BrandStyle.Stellar ? "stellar" : "precession";
+    public static bool IsKnown(string? value) =>
+        value?.Trim().ToLowerInvariant() is Current or "precession" or "stellar" or "frame-stack";
+}
+
+/// <summary>Supported web and sidecar colour schemes, shared from the main server to paired workers.</summary>
+public static class ColourSchemes
+{
+    public const string Default = "pulse";
+    public const string Green = "green";
+    public const string Blue = "blue";
+
+    public static bool IsKnown(string? value) =>
+        value?.Trim().ToLowerInvariant() is Default or Green or Blue;
+
+    public static string Normalise(string? value) =>
+        value?.Trim().ToLowerInvariant() switch
+        {
+            Green => Green,
+            Blue => Blue,
+            _ => Default,
+        };
 }

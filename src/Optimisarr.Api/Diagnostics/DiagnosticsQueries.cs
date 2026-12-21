@@ -1,7 +1,9 @@
 using Microsoft.EntityFrameworkCore;
 using Optimisarr.Api.Library;
+using Optimisarr.Api.Logging;
 using Optimisarr.Api.Queue;
 using Optimisarr.Api.Stats;
+using Optimisarr.Core.Logging;
 using Optimisarr.Core.Tools;
 using Optimisarr.Data;
 
@@ -24,7 +26,8 @@ internal static class DiagnosticsQueries
         HardwareCapabilityResult hardwareCapability,
         DiagnosticsEnvironment environment,
         string? version,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        JobLogStore? logStore = null)
     {
         var queue = await settings.GetQueueSettingsAsync(cancellationToken);
         var lifetime = await lifetimeStats.GetAsync(cancellationToken);
@@ -59,24 +62,47 @@ internal static class DiagnosticsQueries
 
         var failures = await JobQueries.SummariseFailuresAsync(db, cancellationToken);
 
-        // A few most-recent captured ffmpeg logs. The log is ffmpeg's own stderr (no provider
-        // secrets); ordering is in memory because SQLite cannot ORDER BY the DateTimeOffset column.
-        var recentLogs = (await db.Jobs
+        // A few most-recent failed job logs. New jobs read from their job log file (already filtered
+        // for secrets); older jobs that predate job logs fall back to their legacy ProcessLog.
+        var recentFailed = (await db.Jobs
                 .AsNoTracking()
-                .Where(job => job.Status == JobStatus.Failed
-                    && job.ProcessLog != null)
+                .Where(job => job.Status == JobStatus.Failed)
                 .Select(job => new
                 {
                     job.Id,
                     RelativePath = job.MediaFile != null ? job.MediaFile.RelativePath : null,
+                    job.EnqueuedAt,
                     job.ProcessLog,
                     job.FinishedAt
                 })
                 .ToListAsync(cancellationToken))
             .OrderByDescending(job => job.FinishedAt)
-            .Take(RecentLogCount)
-            .Select(job => new DiagnosticsLog(job.Id, job.RelativePath, job.ProcessLog!))
             .ToList();
+
+        if (logStore is not null && recentFailed.Count > 0)
+        {
+            await logStore.FlushAsync(TimeSpan.FromSeconds(2));
+        }
+
+        var recentLogs = new List<DiagnosticsLog>(RecentLogCount);
+        foreach (var job in recentFailed)
+        {
+            if (recentLogs.Count >= RecentLogCount) break;
+            string? text = null;
+            if (logStore?.FindJobFile(job.Id, job.EnqueuedAt) is { } file)
+            {
+                var page = LogReader.Read([file], new LogQuery(Limit: 200));
+                if (page.Entries.Count > 0)
+                {
+                    text = JobLogFormat.ToText(page.Entries);
+                }
+            }
+            text ??= string.IsNullOrWhiteSpace(job.ProcessLog) ? null : job.ProcessLog;
+            if (text is not null)
+            {
+                recentLogs.Add(new DiagnosticsLog(job.Id, job.RelativePath, text));
+            }
+        }
 
         return new DiagnosticsBundle(
             "optimisarr",

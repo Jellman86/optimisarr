@@ -90,7 +90,6 @@ test('the queue picks rows, retries them in one request, and reports what happen
   await page.route('**/api/**', async (route: Route) => {
     const url = new URL(route.request().url())
     const path = url.pathname
-    if (path === '/api/diagnostics/captures') return json(route, [])
     if (path === '/api/auth/status') return json(route, { required: false })
     if (path === '/api/setup') return json(route, { version: 1, completedStep: 5, currentStep: 5, stepCount: 5, completed: true })
     if (path === '/api/jobs' && route.request().method() === 'GET') {
@@ -137,7 +136,6 @@ test('dismissing the confirmation sends nothing and leaves the rows picked', asy
   const requests: unknown[] = []
   await page.route('**/api/**', async (route: Route) => {
     const path = new URL(route.request().url()).pathname
-    if (path === '/api/diagnostics/captures') return json(route, [])
     if (path === '/api/auth/status') return json(route, { required: false })
     if (path === '/api/setup') return json(route, { version: 1, completedStep: 5, currentStep: 5, stepCount: 5, completed: true })
     if (path === '/api/jobs' && route.request().method() === 'GET') {
@@ -181,7 +179,6 @@ test('a retry says how many of the picked jobs it will actually retry', async ({
   const requests: unknown[] = []
   await page.route('**/api/**', async (route: Route) => {
     const path = new URL(route.request().url()).pathname
-    if (path === '/api/diagnostics/captures') return json(route, [])
     if (path === '/api/auth/status') return json(route, { required: false })
     if (path === '/api/setup') return json(route, { version: 1, completedStep: 5, currentStep: 5, stepCount: 5, completed: true })
     if (path === '/api/jobs' && route.request().method() === 'GET') {
@@ -219,7 +216,6 @@ test('a shift-click picks the rows between the two clicks', async ({ page }) => 
   const requests: unknown[] = []
   await page.route('**/api/**', async (route: Route) => {
     const path = new URL(route.request().url()).pathname
-    if (path === '/api/diagnostics/captures') return json(route, [])
     if (path === '/api/auth/status') return json(route, { required: false })
     if (path === '/api/setup') return json(route, { version: 1, completedStep: 5, currentStep: 5, stepCount: 5, completed: true })
     if (path === '/api/jobs' && route.request().method() === 'GET') {
@@ -254,7 +250,6 @@ test('the header checkbox picks every row of the list at once', async ({ page })
   const requests: unknown[] = []
   await page.route('**/api/**', async (route: Route) => {
     const path = new URL(route.request().url()).pathname
-    if (path === '/api/diagnostics/captures') return json(route, [])
     if (path === '/api/auth/status') return json(route, { required: false })
     if (path === '/api/setup') return json(route, { version: 1, completedStep: 5, currentStep: 5, stepCount: 5, completed: true })
     if (path === '/api/jobs' && route.request().method() === 'GET') {
@@ -283,7 +278,6 @@ test('a running job is stopped only when the confirmation says it will be', asyn
   const requests: unknown[] = []
   await page.route('**/api/**', async (route: Route) => {
     const path = new URL(route.request().url()).pathname
-    if (path === '/api/diagnostics/captures') return json(route, [])
     if (path === '/api/auth/status') return json(route, { required: false })
     if (path === '/api/setup') return json(route, { version: 1, completedStep: 5, currentStep: 5, stepCount: 5, completed: true })
     if (path === '/api/jobs' && route.request().method() === 'GET') {

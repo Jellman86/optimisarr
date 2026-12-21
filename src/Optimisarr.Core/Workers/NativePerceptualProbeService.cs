@@ -180,7 +180,7 @@ public sealed class NativePerceptualProbeService
 
     private static PerceptualProbeOperations NativeOperations(PerceptualNativeTools tools) => new(
         HashAsync,
-        new ImagePerceptualQualityService(tools.ImageMetric).MeasureAsync,
+        new ImagePerceptualQualityService(tools.ImageMetric, tools.Ffmpeg, new Library.MediaProbeService(tools.Ffprobe), tools.ExifTool).MeasureAsync,
         new ImageMetadataService(tools.ExifTool).ReadAsync,
         async (path, token) =>
         {

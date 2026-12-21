@@ -243,22 +243,20 @@ test('adaptive preparation names its real work instead of appearing stuck at zer
   await expect(page.getByText('Selecting quality… 1%', { exact: true })).toBeVisible()
 })
 
-test('Escape minimises the preview, restores file browsing, and closing returns to details', async ({ page }) => {
+test('Escape minimises the preview, leaves the rest of the app usable, and closing discards it', async ({ page }) => {
   await openCompletedPreview(page)
   await expect(page.getByRole('dialog', { name: /Preview optimisation/ })).toBeVisible()
   await page.keyboard.press('Escape')
   await expect(page.getByRole('dialog')).toHaveCount(0)
   await expect(page.getByText('Preview · Ready')).toBeVisible()
-  await page.getByRole('button', { name: /Example Film.mkv/ }).click()
-  await expect(page.getByRole('dialog', { name: 'Example Film' })).toBeVisible()
-  await page.keyboard.press('Escape')
+  await expect(page.locator('[data-file-details]')).toBeVisible()
+  await page.getByRole('navigation', { name: 'Breadcrumb' }).getByRole('link', { name: 'Inventory' }).click()
+  await expect(page.getByRole('link', { name: /Example Film.mkv/ })).toBeFocused()
   await page.getByRole('button', { name: 'Expand', exact: true }).click()
   const deleted = page.waitForRequest(r => r.method() === 'DELETE' && r.url().endsWith('/api/preview/41'))
   await page.getByRole('dialog').getByRole('button', { name: 'Close and discard the preview', exact: true }).click()
   await deleted
-  await expect(page.getByRole('dialog', { name: 'Example Film' })).toBeVisible()
-  await page.keyboard.press('Escape')
-  await expect(page.getByRole('button', { name: /Example Film.mkv/ })).toBeFocused()
+  await expect(page.getByRole('dialog')).toHaveCount(0)
 })
 
 test('closing before preview creation finishes deletes the late job exactly once', async ({ page }) => {
@@ -297,11 +295,12 @@ test('previewing another file while minimised replaces the old comparison and di
   await page.route('**/api/media/8/preview', route => json(route, { jobId: 42 }))
   await page.route('**/api/preview/42', route => route.request().method() === 'DELETE' ? route.fulfill({ status: 204 }) : json(route, { ...completedPreview, jobId: 42, mediaFileId: 8 }))
   await page.goto('/#/inventory')
-  await page.getByRole('button', { name: /Example Film.mkv/ }).click()
+  await page.getByRole('link', { name: /Example Film.mkv/ }).click()
   await page.getByRole('button', { name: 'Preview', exact: true }).click()
   await expect(page.getByText('Encoded (sample)', { exact: true })).toBeVisible()
   await page.getByRole('button', { name: 'Minimise — keep running in the background', exact: true }).click()
-  await page.getByRole('button', { name: /Second Film.mkv/ }).click()
+  await page.getByRole('navigation', { name: 'Breadcrumb' }).getByRole('link', { name: 'Inventory' }).click()
+  await page.getByRole('link', { name: /Second Film.mkv/ }).click()
   const discarded = page.waitForRequest(r => r.method() === 'DELETE' && r.url().endsWith('/api/preview/41'))
   const created = page.waitForRequest(r => r.method() === 'POST' && r.url().endsWith('/api/media/8/preview'))
   await page.getByRole('button', { name: 'Preview', exact: true }).click()
@@ -347,7 +346,7 @@ test('a preview of an interlaced source says a real job would leave it untouched
   await expect(page.getByTestId('preview-interlaced')).toContainText('a real job would leave it untouched')
 })
 
-for (const [savingPercent, text, tone] of [[2.8, '−2.8%', 'tone-ok'], [0, '0%', 'tone-neutral'], [-5, '+5%', 'tone-warn']] as const) {
+for (const [savingPercent, text, tone] of [[2.8, '−2.8%', 'tone-accent'], [0, '0%', 'tone-neutral'], [-5, '+5%', 'tone-warn']] as const) {
   test(`a preview size change of ${savingPercent}% reads ${text} in ${tone}`, async ({ page }) => {
     await mockPreview(page, { ...completedPreview, savingPercent })
     await page.goto('/#/inventory')

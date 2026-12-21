@@ -1,5 +1,4 @@
-using Optimisarr.Api.Diagnostics;
-using Optimisarr.Core.Diagnostics;
+using Optimisarr.Api.Logging;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Optimisarr.Api.Library;
@@ -155,9 +154,12 @@ internal sealed record HeartbeatResponse(
     /// </summary>
     string? UpdateVersion = null,
     string? UpdateUrl = null,
-    /// <summary>The server's brand mark, so a sidecar's own page shows what the operator chose.</summary>
+    /// <summary>The application mark for compatible sidecar pages.</summary>
     string? BrandStyle = null,
-    SidecarDiagnosticConsent? DiagnosticCapture = null);
+    /// <summary>Normal or Verbose: how much to send for a job's log. A worker told neither sends nothing.</summary>
+    string? LogLevel = null,
+    /// <summary>The server's active colour scheme ("pulse", "green", or "blue") for sidecar themes and icons.</summary>
+    string? ColourScheme = null);
 
 internal static class WorkerEndpoints
 {
@@ -290,7 +292,7 @@ internal static class WorkerEndpoints
         app.MapPost("/api/workers/heartbeat", async (
             HeartbeatRequest request,
             HttpRequest http,
-            DiagnosticCaptureStore diagnostics,
+            LoggingSettings logging,
             SettingsStore settings,
             OptimisarrDbContext db,
             CancellationToken cancellationToken) =>
@@ -359,11 +361,8 @@ internal static class WorkerEndpoints
 
             await db.SaveChangesAsync(cancellationToken);
 
-            var capture = await diagnostics.GetActiveAsync(DateTimeOffset.UtcNow, cancellationToken);
-            capture ??= await diagnostics.GetLatestAsync(cancellationToken);
-            if (capture is not null && !DiagnosticCapturePolicy.IsRunning(capture.StartedAt, capture.ExpiresAt, capture.StoppedAt, DateTimeOffset.UtcNow)
-                && (capture.StoppedAt ?? capture.ExpiresAt) < DateTimeOffset.UtcNow.AddSeconds(-90)) capture = null;
             var update = SidecarUpdateCheck.Assess(ServerVersion, worker.SidecarVersion);
+            var colourScheme = await settings.GetColourSchemeAsync(cancellationToken);
             return Results.Ok(new HeartbeatResponse(
                 worker.Id,
                 worker.ProtocolVersion,
@@ -372,9 +371,9 @@ internal static class WorkerEndpoints
                 worker.DrainRequestedAt is not null,
                 update.ReleaseUrl is null ? null : update.LatestVersion,
                 update.ReleaseUrl,
-                BrandStyles.WireName(await settings.GetBrandStyleAsync(cancellationToken)),
-                capture is null || worker.ProtocolVersion < 10 ? null : new SidecarDiagnosticConsent(capture.Id, DateTimeOffset.UtcNow, capture.ExpiresAt, capture.ScopedJobId,
-                    !capture.EventLimitReached && DiagnosticCapturePolicy.IsRunning(capture.StartedAt, capture.ExpiresAt, capture.StoppedAt, DateTimeOffset.UtcNow))));
+                BrandStyles.Current,
+                logging.Current.Level.Value.ToString(),
+                colourScheme));
         })
         .WithName("WorkerHeartbeat")
         .Produces<HeartbeatResponse>()
@@ -478,6 +477,7 @@ internal static class WorkerEndpoints
         app.MapPost("/api/workers/{id:int}/forget", async (
             int id,
             OptimisarrDbContext db,
+            Optimisarr.Api.Logging.JobLogStore logStore,
             CancellationToken cancellationToken) =>
         {
             var worker = await db.Workers.FirstOrDefaultAsync(w => w.Id == id, cancellationToken);
@@ -506,6 +506,7 @@ internal static class WorkerEndpoints
             db.JobLeases.RemoveRange(leases);
             db.Workers.Remove(worker);
             await db.SaveChangesAsync(cancellationToken);
+            logStore.ForgetWorker(id);
 
             return Results.NoContent();
         })

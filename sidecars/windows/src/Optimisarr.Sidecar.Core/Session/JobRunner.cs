@@ -1,5 +1,7 @@
+using System.Diagnostics;
 using Optimisarr.Core.Verification;
 using Optimisarr.Core.Domain;
+using Optimisarr.Core.Logging;
 using Optimisarr.Core.Workers;
 
 namespace Optimisarr.Sidecar.Core.Session;
@@ -30,9 +32,65 @@ public sealed class JobRunner(
     IFramePreviewExtractor? previewExtractor = null,
     string? measurementFfmpegPath = null, bool allowLinuxDevices = false,
     PerceptualJobRuntime? perceptual = null, Guid? accountedOwner = null,
-    Action<bool, bool>? reportNativeRetirement = null, NativeScratchScope? accountingScope = null)
+    Action<bool, bool>? reportNativeRetirement = null, NativeScratchScope? accountingScope = null,
+    Action<int, byte[]>? publishArtwork = null)
 {
+    /// <summary>How often new log lines go to the server, so a job can be followed as it runs.</summary>
+    private static readonly TimeSpan LogInterval = TimeSpan.FromSeconds(3);
+
     public async Task<JobOutcome> RunAsync(
+        StoredPairing pairing, Assignment assignment, CancellationToken cancellationToken)
+    {
+        using var finished = new CancellationTokenSource();
+        var log = client.Log.Open(assignment.LeaseId, pairing.Credential);
+        var sending = SendLogWhileRunningAsync(pairing, assignment.LeaseId, finished.Token);
+        try
+        {
+            var outcome = await RunJobAsync(pairing, assignment, cancellationToken);
+            if (!outcome.Delivered) JobLogWriter.Say("stopped", outcome.Detail, JobLogLevel.Warning);
+            return outcome;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            JobLogWriter.Say("stopped", "This worker was told to stop, so the job was left unfinished", JobLogLevel.Warning);
+            throw;
+        }
+        catch (Exception problem)
+        {
+            JobLogWriter.Say("stopped", problem.Message, JobLogLevel.Error);
+            throw;
+        }
+        finally
+        {
+            log.Dispose();
+            await finished.CancelAsync();
+            await sending;
+            // What is left goes now if the server is there, and at a later check-in if it is not.
+            await client.SendLogAsync(pairing, LogInterval, cancellationToken, assignment.LeaseId);
+        }
+    }
+
+    private async Task SendLogWhileRunningAsync(StoredPairing pairing, Guid leaseId, CancellationToken finished)
+    {
+        try
+        {
+            while (true)
+            {
+                await Task.Delay(LogInterval, finished);
+                await client.SendLogAsync(pairing, TimeSpan.FromSeconds(10), finished, leaseId);
+            }
+        }
+        catch (OperationCanceledException) { }
+    }
+
+    /// <summary>Says what this job is doing, on this worker's own console or page and in the job's log.</summary>
+    private void Say(Assignment assignment, string code, string text, JobLogLevel level = JobLogLevel.Info)
+    {
+        report?.Invoke($"Job {assignment.JobId}: {text}");
+        JobLogWriter.Say(code, char.ToUpperInvariant(text[0]) + text[1..], level);
+    }
+
+    private async Task<JobOutcome> RunJobAsync(
         StoredPairing pairing, Assignment assignment, CancellationToken cancellationToken)
     {
         // Its own directory, named for the job, so two jobs cannot tread on each other and a
@@ -52,6 +110,7 @@ public sealed class JobRunner(
             ? new JobPreviewSampler(ffmpegPath, previewExtractor ?? new FfmpegFramePreviewExtractor(assignment.Kind == MediaKind.Audio),
                 wantsPreview, jpeg => publishPreview(assignment.JobId, jpeg))
             : null;
+        Task? artworkFetch = null;
 
         try
         {
@@ -91,13 +150,21 @@ public sealed class JobRunner(
                 ownsScratch = true;
             }
             var candidate = CandidatePath.For(candidatePrefix, assignment.OutputExtension);
-            report?.Invoke($"Job {assignment.JobId}: fetching {assignment.Title}");
+            observe?.Invoke(new MonitorJob(assignment.JobId, assignment.Title, assignment.Encoder, RemoteStage.FetchingSource, null, Kind: assignment.Kind));
+            if (publishArtwork is not null)
+            {
+                artworkFetch = FetchArtworkAsync(pairing, assignment, publishArtwork, previewLifetime.Token);
+            }
+            Say(assignment, "transfer", $"fetching {assignment.Title}");
+            var stageStarted = Stopwatch.GetTimestamp();
             var declaredHash = await WhileRenewing(
                 pairing, assignment, RemoteStage.FetchingSource, null, cancellationToken,
                 token => transfer.FetchSourceAsync(pairing, assignment.LeaseId, source, null, token,
                     expectedBytes: nativeSearch ? assignment.SourceBytes : null));
             if (nativeSearch && (declaredHash is not { Length: 64 } || !declaredHash.All(Uri.IsHexDigit)))
                 throw new SidecarException("Quality-first work requires the transferred original's SHA-256 identity.", false);
+
+            Say(assignment, "transfer", $"received the original, {LogText.Size(new FileInfo(source).Length)} in {LogText.Duration(Stopwatch.GetElapsedTime(stageStarted))}");
 
             // Verified before a single frame is encoded. A corrupted source would otherwise cost a
             // full encode before the server rejected the result for the wrong source hash.
@@ -124,7 +191,7 @@ public sealed class JobRunner(
                     token => PerceptualSearchSession.RunAsync(firstNativeStep, assignment.Arguments, declaredHash!,
                         async (step, probeToken) =>
                         {
-                            report?.Invoke($"Job {assignment.JobId}: measuring {assignment.Encoder} setting {step.Value}");
+                            Say(assignment, "measure", $"measuring {assignment.Encoder} setting {step.Value}");
                             var raw = await native!.Tools.MeasureAsync(step, source, declaredHash!, scratch, probeToken);
                             measuredEncoderHash = raw.EncoderSha256;
                             return raw;
@@ -136,6 +203,7 @@ public sealed class JobRunner(
             }
             else if (assignment.Search is { } firstStep)
             {
+                using var searchPreviews = StartMeasuringPreviewLoop(previews, source, previewLifetime.Token);
                 var settled = await SearchAsync(
                     pairing, assignment, firstStep, scratch, source, cancellationToken);
                 if (settled.Arguments is not { Count: > 0 } chosen)
@@ -159,7 +227,8 @@ public sealed class JobRunner(
             // Only the successfully qualified native original may reach a preview decoder.
             if (nativeSearch && previews is not null) _ = previews.TrySampleAsync(source, 0, previewLifetime.Token);
 
-            report?.Invoke($"Job {assignment.JobId}: encoding with {assignment.Encoder}");
+            Say(assignment, "encode", $"encoding with {assignment.Encoder}");
+            stageStarted = Stopwatch.GetTimestamp();
             var arguments = AssignmentPlaceholders.Resolve(encodeArguments, source, candidatePrefix);
 
             var encoded = 0d;
@@ -197,6 +266,7 @@ public sealed class JobRunner(
                 return new JobOutcome(assignment.JobId, false,
                     "FFmpeg reported success but produced no candidate file.");
             }
+            Say(assignment, "encode", $"encoded {LogText.Size(new FileInfo(candidate).Length)} in {LogText.Duration(Stopwatch.GetElapsedTime(stageStarted))}");
             if (nativeSearch) await ConfirmNativeIdentityAsync(source, declaredHash!, measuredEncoderHash, cancellationToken);
             if (assignment.Kind == MediaKind.Image)
             {
@@ -209,7 +279,7 @@ public sealed class JobRunner(
                     token => native!.Tools.PrepareImageAsync(source, candidate, marker, token));
                 if (!prepared.MetadataCopied && assignment.FullVerification!.Image!.MeasureMetadata)
                     throw new SidecarException("Required image metadata could not be copied; the candidate was not delivered.", false);
-                if (!prepared.MarkerWritten) report?.Invoke($"Job {assignment.JobId}: the portable image optimisation marker could not be saved.");
+                if (!prepared.MarkerWritten) Say(assignment, "encode", "the portable image optimisation marker could not be saved.", JobLogLevel.Warning);
             }
 
             // The last mux write may happen after the monitor's final poll. Reject before hashing,
@@ -244,6 +314,7 @@ public sealed class JobRunner(
                 && assignment.Quality.Commands.Count > 0
                 && declaredHash is { Length: > 0 } boundTo)
             {
+                using var measurePreviews = StartMeasuringPreviewLoop(previews, source, previewLifetime.Token);
                 var logs = await WhileRenewing(
                     pairing, assignment, RemoteStage.Measuring, null, cancellationToken,
                     token => MeasureCandidateForVerificationAsync(assignment, scratch, source, candidate, token));
@@ -253,18 +324,20 @@ public sealed class JobRunner(
                     candidateHash = await JobTransfer.HashAsync(candidate, cancellationToken);
                     var offered = await client.ReportQualityAsync(
                         pairing, assignment.LeaseId, boundTo, candidateHash, logs, cancellationToken);
-                    report?.Invoke(offered
-                        ? $"Job {assignment.JobId}: quality evidence accepted, so the server need not measure"
+                    Say(assignment, "measure", offered
+                        ? "quality evidence accepted, so the server need not measure"
                         : assignment.FullVerification is null
-                            ? $"Job {assignment.JobId}: quality evidence was not accepted; the server will measure"
-                            : $"Job {assignment.JobId}: quality evidence was not accepted; strict verification will fail this job");
+                            ? "quality evidence was not accepted; the server will measure"
+                            : "quality evidence was not accepted; strict verification will fail this job",
+                        offered ? JobLogLevel.Info : JobLogLevel.Warning);
                 }
             }
 
             if (assignment.FullVerification is { } verification)
             {
-                report?.Invoke($"Job {assignment.JobId}: full verification on this worker");
+                Say(assignment, "measure", "full verification on this worker");
                 candidateHash ??= await JobTransfer.HashAsync(candidate, cancellationToken);
+                using var verifyPreviews = StartMeasuringPreviewLoop(previews, source, previewLifetime.Token);
                 var evidence = await WhileRenewing(pairing, assignment, RemoteStage.Measuring, null,
                     cancellationToken, token => native is not null
                         ? native.Tools.VerifyAsync(source, candidate, verification, declaredHash!, candidateHash, token)
@@ -278,7 +351,8 @@ public sealed class JobRunner(
                 await client.ReportVerificationAsync(pairing, assignment.LeaseId, evidence, cancellationToken);
             }
 
-            report?.Invoke($"Job {assignment.JobId}: delivering");
+            Say(assignment, "transfer", "delivering");
+            stageStarted = Stopwatch.GetTimestamp();
             await WhileRenewing(
                 pairing, assignment, RemoteStage.Delivering, null, cancellationToken,
                 async token =>
@@ -291,6 +365,7 @@ public sealed class JobRunner(
                     return true;
                 });
 
+            Say(assignment, "transfer", $"delivered in {LogText.Duration(Stopwatch.GetElapsedTime(stageStarted))}");
             return new JobOutcome(assignment.JobId, true, "Delivered");
         }
         catch (OperationCanceledException) when (nativeSearch && cancellationToken.IsCancellationRequested)
@@ -315,12 +390,17 @@ public sealed class JobRunner(
         finally
         {
             previewLifetime.Cancel();
+            if (artworkFetch is not null)
+            {
+                try { await artworkFetch.WaitAsync(TimeSpan.FromSeconds(1)); }
+                catch (Exception) { }
+            }
             if (previews is not null) await previews.WaitForIdleAsync();
             if (nativeWorkspace is not null)
             {
                 var retired = nativeWorkspace.Cleanup();
                 reportNativeRetirement?.Invoke(true, retired);
-                if (!retired) report?.Invoke($"Job {assignment.JobId}: native working files are retained for a later ownership-qualified cleanup.");
+                if (!retired) Say(assignment, "cleanup", "native working files are retained for a later ownership-qualified cleanup.", JobLogLevel.Warning);
                 nativeWorkspace.Dispose();
             }
             else if (nativeSearch) reportNativeRetirement?.Invoke(false, false);
@@ -380,7 +460,7 @@ public sealed class JobRunner(
                     $"The search did not settle after {MaximumCandidates} candidates.");
             }
 
-            report?.Invoke($"Job {assignment.JobId}: measuring quality {step.Quality}");
+            Say(assignment, "measure", $"measuring quality {step.Quality}");
 
             var measured = await WhileRenewing(
                 pairing, assignment, RemoteStage.Measuring, null, cancellationToken,
@@ -409,8 +489,7 @@ public sealed class JobRunner(
                 continue;
             }
 
-            report?.Invoke(
-                $"Job {assignment.JobId}: search chose quality {direction.SelectedQuality?.ToString() ?? "?"}");
+            Say(assignment, "measure", $"search chose quality {direction.SelectedQuality?.ToString() ?? "?"}");
 
             // The arguments that come back name the chosen quality. Without them there is nothing
             // safe to encode: the assignment's own were fixed before the search ran, so using them
@@ -474,20 +553,19 @@ public sealed class JobRunner(
                     scratch, cancellationToken);
                 if (distortedShift is null)
                 {
-                    report?.Invoke($"Job {assignment.JobId}: window {index} could not be aligned; "
+                    Say(assignment, "measure", $"window {index} could not be aligned; "
                         + (assignment.FullVerification is null
                             ? "the server will score this itself"
-                            : "strict verification will fail without server fallback"));
+                            : "strict verification will fail without server fallback"), JobLogLevel.Warning);
                     return null;
                 }
             }
 
-            report?.Invoke($"Job {assignment.JobId}: measuring window {index + 1}/{commands.Count}, "
+            Say(assignment, "measure", $"measuring window {index + 1}/{commands.Count}, "
                 + $"distorted shift {distortedShift ?? "none"}");
             if (MeasurementCommand.Refuse(commands[index]) is { } refused)
             {
-                report?.Invoke(
-                    $"Job {assignment.JobId}: the command to measure window {index} was refused. {refused.Reason}");
+                Say(assignment, "measure", $"the command to measure window {index} was refused. {refused.Reason}", JobLogLevel.Warning);
                 return null;
             }
 
@@ -501,16 +579,15 @@ public sealed class JobRunner(
 
             if (!scored.Succeeded || !File.Exists(log))
             {
-                report?.Invoke(
-                    $"Job {assignment.JobId}: window {index} could not be measured "
-                    + $"(FFmpeg exit {scored.ExitCode}): {scored.ErrorTail}");
+                Say(assignment, "measure", $"window {index} could not be measured "
+                    + $"(FFmpeg exit {scored.ExitCode}): {scored.ErrorTail}", JobLogLevel.Warning);
                 return null;
             }
 
             var contents = await File.ReadAllTextAsync(log, cancellationToken);
             if (contents.Length == 0)
             {
-                report?.Invoke($"Job {assignment.JobId}: window {index} produced an empty libvmaf log");
+                Say(assignment, "measure", $"window {index} produced an empty libvmaf log", JobLogLevel.Warning);
                 return null;
             }
 
@@ -521,7 +598,7 @@ public sealed class JobRunner(
             // misaligned rather than of a bad encode, and knowing which window is the diagnosis.
             if (VmafLogSummary.Of(contents) is { } summary)
             {
-                report?.Invoke($"Job {assignment.JobId}: window {index} {summary}");
+                Say(assignment, "measure", $"window {index} {summary}");
             }
 
             logs.Add(contents);
@@ -549,7 +626,7 @@ public sealed class JobRunner(
         var sourceFrames = await CountFramesAsync(source, cancellationToken);
         var candidateFrames = await CountFramesAsync(candidate, cancellationToken);
         var paired = FramePairing.Applies(sourceFrames, candidateFrames);
-        report?.Invoke($"Job {assignment.JobId}: {candidateFrames?.ToString() ?? "unknown"} candidate frames, "
+        Say(assignment, "measure", $"{candidateFrames?.ToString() ?? "unknown"} candidate frames, "
             + $"{sourceFrames?.ToString() ?? "unknown"} source frames; pairing "
             + (paired ? "frames by number" : "by timestamp"));
         if (!paired)
@@ -568,7 +645,7 @@ public sealed class JobRunner(
         var outside = chosen.Where((command, index) => !ReferenceEquals(command, framePaired[index])).Count();
         if (outside > 0)
         {
-            report?.Invoke($"Job {assignment.JobId}: {outside} frame window(s) reach past the source's "
+            Say(assignment, "measure", $"{outside} frame window(s) reach past the source's "
                 + $"{sourceFrames} frames; measuring them by timestamp");
         }
         return chosen;
@@ -733,8 +810,7 @@ public sealed class JobRunner(
             // final measurement, so the two can be compared.
             if (VmafLogSummary.Of(sampleLog) is { } summary)
             {
-                report?.Invoke(
-                    $"Job {assignment.JobId}: quality {step.Quality} window {index} {summary}");
+                Say(assignment, "measure", $"quality {step.Quality} window {index} {summary}");
             }
 
             logs.Add(sampleLog);
@@ -755,7 +831,12 @@ public sealed class JobRunner(
         if (MeasurementCommand.Refuse(command) is not null || FfprobeBeside(ffmpegPath) is not { } probe) return null;
         var result = await transcoder.ProbeAsync(probe, CandidateVideoFormat.ProbeArguments(candidate), cancellationToken);
         var prepared = result.ExitCode == 0 ? CandidateVideoFormat.Resolve(command, result.Output) : null;
-        if (prepared is null) report?.Invoke("VMAF v1 requires a valid candidate width, height and 8/10-bit format; measurement stopped.");
+        if (prepared is null)
+        {
+            const string problem = "VMAF v1 requires a valid candidate width, height and 8/10-bit format; measurement stopped.";
+            report?.Invoke(problem);
+            JobLogWriter.Say("measure", problem, JobLogLevel.Warning);
+        }
         return prepared;
     }
 
@@ -799,6 +880,7 @@ public sealed class JobRunner(
         var renewing = Task.Run(async () =>
         {
             var lastRenewed = DateTimeOffset.UtcNow;
+            var outOfTouch = false;
             while (!stageCancelled.IsCancellationRequested)
             {
                 try
@@ -809,6 +891,8 @@ public sealed class JobRunner(
                         pairing, assignment.LeaseId, stage, encodedSeconds?.Invoke(), load(),
                         stageCancelled.Token);
                     lastRenewed = DateTimeOffset.UtcNow;
+                    if (outOfTouch) JobLogWriter.Say("connection", "Back in touch with the server");
+                    outOfTouch = false;
                     continue;
                 }
                 catch (OperationCanceledException)
@@ -819,11 +903,15 @@ public sealed class JobRunner(
                 {
                     // The lease is no longer ours. Stop the work rather than finish an encode
                     // nobody will accept.
+                    JobLogWriter.Say("connection", problem.Message, JobLogLevel.Warning);
                     await stageCancelled.CancelAsync();
                     return;
                 }
-                catch (Exception)
+                catch (Exception problem)
                 {
+                    if (!outOfTouch)
+                        JobLogWriter.Say("connection", $"Lost touch with the server. Carrying on for up to {LogText.Duration(window)}: {problem.Message}", JobLogLevel.Warning);
+                    outOfTouch = true;
                     // Every other reason is the same reason: a renewal that did not happen. What
                     // stopped it says nothing about whether the lease survives; only how long it
                     // has now been since one landed does.
@@ -871,6 +959,57 @@ public sealed class JobRunner(
     }
     // Progress<T> queues callbacks after a short encode can already have finished. Keeping this
     // small observer inline prevents stale encoding state arriving after verification or cleanup.
+    private async Task FetchArtworkAsync(
+        StoredPairing pairing,
+        Assignment assignment,
+        Action<int, byte[]> publish,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            var artwork = await client.ArtworkAsync(pairing, assignment.LeaseId, cancellationToken);
+            if (artwork is { Bytes.Length: > 0 and <= MonitorProtocol.MaximumArtworkBytes }
+                && !cancellationToken.IsCancellationRequested)
+            {
+                publish(assignment.JobId, artwork.Bytes);
+            }
+        }
+        catch (Exception)
+        {
+            // Artwork is optional decoration for the local tray card; never disrupt the job.
+        }
+    }
+
+    private static IDisposable? StartMeasuringPreviewLoop(
+        JobPreviewSampler? previews, string source, CancellationToken parentToken)
+    {
+        if (previews is null) return null;
+        var cts = CancellationTokenSource.CreateLinkedTokenSource(parentToken);
+        var token = cts.Token;
+        _ = Task.Run(async () =>
+        {
+            double[] offsets = [0, 10, 20, 30, 45];
+            var step = 0;
+            while (!token.IsCancellationRequested)
+            {
+                await previews.TrySampleAsync(source, offsets[step % offsets.Length], token);
+                step++;
+                try { await Task.Delay(TimeSpan.FromSeconds(2), token); }
+                catch (OperationCanceledException) { return; }
+            }
+        }, CancellationToken.None);
+        return new CancelOnDispose(cts);
+    }
+
+    private sealed class CancelOnDispose(CancellationTokenSource cts) : IDisposable
+    {
+        public void Dispose()
+        {
+            cts.Cancel();
+            cts.Dispose();
+        }
+    }
+
     private sealed class InlineProgress(Action<double> report) : IProgress<double>
     {
         public void Report(double value) => report(value);

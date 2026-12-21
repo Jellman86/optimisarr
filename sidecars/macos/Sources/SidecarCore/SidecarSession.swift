@@ -37,7 +37,10 @@ public enum SidecarStatus: Equatable, Sendable {
 /// reason for this to be concurrent; the work it does is network I/O, not computation.
 @MainActor
 public final class SidecarSession: ObservableObject {
-    @Published public internal(set) var status: SidecarStatus = .unpaired
+    @Published public internal(set) var status: SidecarStatus = .unpaired {
+        didSet { log(status) }
+    }
+    private var lastLoggedStatusKey: String?
     @Published public internal(set) var serverAddress: String = ""
 
     /// How the last job ended, kept so the menu can say what this machine last did for the server.
@@ -66,6 +69,9 @@ public final class SidecarSession: ObservableObject {
     /// open, and dropped as soon as the job ends.
     @Published public internal(set) var filmStrips: [Int: FilmStrip] = [:]
 
+    /// Optional title poster or cover art fetched from the server for each active job card.
+    @Published public internal(set) var jobArtwork: [Int: Data] = [:]
+
     /// The GPU reading taken alongside the last preview, when this Mac publishes one.
     @Published public internal(set) var gpu: GpuUsage?
 
@@ -76,8 +82,11 @@ public final class SidecarSession: ObservableObject {
     /// which they were in every shipped build.
     @Published public internal(set) var cpu: Double?
 
-    /// Phase of the production Precession frame sequence, advanced only while a job is running.
+    /// Phase of the production Pulse frame sequence, advanced only while a job is running.
     @Published public internal(set) var spin: Double = 0
+
+    /// The colour scheme reported by the paired server ("pulse", "green", or "blue").
+    @Published public internal(set) var colourScheme: SidecarColourScheme = .pulse
 
     /// How many jobs this Mac takes at once. Chosen by the operator, reported to the server on
     /// every check-in, and the ceiling the claim loop fills up to.
@@ -227,6 +236,7 @@ public final class SidecarSession: ObservableObject {
     private var pairing: StoredPairing?
     private var heartbeatTask: Task<Void, Never>?
     private var jobTasks: [Int: Task<Void, Never>] = [:]
+    private var artworkTasks: [Int: Task<Void, Never>] = [:]
     /// Held while a job runs so macOS neither naps the app nor idles the machine to sleep under
     /// an encode. A lid close still sleeps the Mac; that path hands the job back first.
     private var activity: NSObjectProtocol?
@@ -312,8 +322,9 @@ public final class SidecarSession: ObservableObject {
         // written to, in case another copy of the app is mid-job. See `OrphanedScratch`.
         let reclaimed = OrphanedScratch.sweep(in: JobRunner.defaultScratchRoot())
         if reclaimed > 0 {
-            SidecarLog.storage.notice(
-                "Removed \(reclaimed) working director\(reclaimed == 1 ? "y" : "ies") left by an earlier run")
+            let notice = "Removed \(reclaimed) working director\(reclaimed == 1 ? "y" : "ies") left by an earlier run"
+            SidecarLog.storage.notice("\(notice, privacy: .public)")
+            client.deviceLog.write(level: .info, category: "storage", code: "sidecar.scratchReclaimed", text: notice)
         }
 
         // The menu calls this every time it opens, and the load below is now asynchronous — without
@@ -367,6 +378,12 @@ public final class SidecarSession: ObservableObject {
         pairing = stored
         serverAddress = stored.serverAddress
         SidecarLog.session.info("Restored pairing with worker \(stored.workerId, privacy: .public)")
+        client.deviceLog.write(
+            level: .info,
+            category: "session",
+            code: "sidecar.restored",
+            text: "macOS sidecar \(SidecarBuild.version) restored pairing as worker \(stored.workerId)"
+        )
         probeThenHeartbeat()
     }
 
@@ -377,6 +394,12 @@ public final class SidecarSession: ObservableObject {
             guard let proved = await self.proveCapabilities(),
                   self.connectionGeneration == generation, self.pairing != nil else { return }
             self.capabilities = proved
+            self.client.deviceLog.write(
+                level: .info,
+                category: "capability",
+                code: "sidecar.capabilities",
+                text: "Proved video encoders [\(proved.videoEncoders.joined(separator: ", "))], audio encoders [\(proved.audioEncoders.joined(separator: ", "))], VMAF \(proved.vmaf.rawValue), max concurrency \(proved.maxConcurrency)."
+            )
             self.startHeartbeat()
         }
     }
@@ -520,6 +543,9 @@ public final class SidecarSession: ObservableObject {
         transferRates = [:]
         rateMeters = [:]
         filmStrips = [:]
+        for task in artworkTasks.values { task.cancel() }
+        artworkTasks = [:]
+        jobArtwork = [:]
         endActivity()
         try? store.clear()
         pairing = nil
@@ -621,6 +647,7 @@ public final class SidecarSession: ObservableObject {
 
                 interval = beat.heartbeatInterval
                 availableUpdate = beat.update
+                if let scheme = beat.colourScheme { colourScheme = scheme }
                 if reportingDrain && shutdown.armed { lastDrainedHeartbeat = Date() }
                 if jobTasks.isEmpty {
                     status = unconfirmedClaim ? Self.describe(.unconfirmedClaim)
@@ -723,6 +750,18 @@ public final class SidecarSession: ObservableObject {
             if assignment.isImage { imageJobs.insert(jobId) }
             refreshWorkingStatus()
             beginActivity()
+            let leaseId = assignment.leaseId
+            artworkTasks[jobId] = Task { [weak self] in
+                guard let self else { return }
+                let artwork = await self.client.fetchArtwork(
+                    serverAddress: pairing.serverAddress,
+                    credential: pairing.credential,
+                    leaseId: leaseId)
+                guard !Task.isCancelled, self.jobTasks[jobId] != nil else { return }
+                if let artwork {
+                    self.jobArtwork[jobId] = artwork
+                }
+            }
             // The task holds the session for the job's duration, which is intended: a job is
             // stopped by cancelling this task (see unpair), never by the session quietly going
             // away under it.
@@ -771,11 +810,29 @@ public final class SidecarSession: ObservableObject {
     }
 
     private func log(_ status: SidecarStatus) {
+        guard !isPosed else { return }
+        let detail: String
+        switch status {
+        case .unreachable(let reason), .pairingFailed(let reason), .disabledOnServer(let reason):
+            detail = reason.isEmpty ? status.summary : "\(status.summary): \(reason)"
+        default:
+            detail = status.summary
+        }
+        let key: String
+        switch status {
+        case .connected: key = "connected"
+        case .working: key = "working"
+        default: key = detail
+        }
+        guard key != lastLoggedStatusKey else { return }
+        lastLoggedStatusKey = key
         switch status {
         case .revoked, .pairingFailed, .unreachable, .disabledOnServer:
-            SidecarLog.session.error("Status: \(status.summary, privacy: .public)")
+            SidecarLog.session.error("Status: \(detail, privacy: .public)")
+            client.deviceLog.write(level: .error, category: "session", code: "sidecar.status", text: "Status: \(detail)")
         default:
-            SidecarLog.session.info("Status: \(status.summary, privacy: .public)")
+            SidecarLog.session.info("Status: \(detail, privacy: .public)")
+            client.deviceLog.write(level: .info, category: "session", code: "sidecar.status", text: "Status: \(detail)")
         }
     }
 
@@ -885,6 +942,9 @@ public final class SidecarSession: ObservableObject {
         transferRates[jobId] = nil
         rateMeters[jobId] = nil
         filmStrips[jobId] = nil
+        artworkTasks[jobId]?.cancel()
+        artworkTasks[jobId] = nil
+        jobArtwork[jobId] = nil
         if jobTasks.isEmpty {
             endActivity()
         } else {
@@ -970,6 +1030,7 @@ public extension SidecarSession {
         jobStorage: [Int: WorkStorage] = [:],
         transferRates: [Int: Double] = [:],
         filmStrips: [Int: FilmStrip] = [:],
+        jobArtwork: [Int: Data] = [:],
         audioJobs: Set<Int> = [],
         imageJobs: Set<Int> = [],
         gpu: GpuUsage? = nil,
@@ -999,6 +1060,7 @@ public extension SidecarSession {
         session.jobStorage = jobStorage
         session.transferRates = transferRates
         session.filmStrips = filmStrips
+        session.jobArtwork = jobArtwork
         session.audioJobs = audioJobs
         session.imageJobs = imageJobs
         session.gpu = gpu

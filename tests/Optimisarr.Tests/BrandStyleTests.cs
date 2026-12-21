@@ -24,44 +24,32 @@ public sealed class BrandStyleTests : IDisposable
         db.Database.EnsureCreated();
     }
 
-    [Fact]
-    public async Task The_brand_defaults_to_precession_and_a_choice_round_trips()
+    [Theory]
+    [InlineData("stellar")]
+    [InlineData("neon")]
+    public async Task A_legacy_backup_value_is_normalised_on_the_next_write(string stored)
     {
         await using var db = new OptimisarrDbContext(_options);
-        var store = new SettingsStore(db);
-        Assert.Equal(BrandStyle.Precession, await store.GetBrandStyleAsync(CancellationToken.None));
-        await store.SetBrandStyleAsync(BrandStyle.Stellar, CancellationToken.None);
-        Assert.Equal(BrandStyle.Stellar, await store.GetBrandStyleAsync(CancellationToken.None));
-    }
-
-    [Fact]
-    public async Task An_unrecognised_stored_brand_reads_as_the_default()
-    {
-        await using (var seed = new OptimisarrDbContext(_options))
-        {
-            seed.AppSettings.Add(new AppSetting { Key = SettingKeys.BrandStyle, Value = "neon", UpdatedAt = DateTimeOffset.UtcNow });
-            await seed.SaveChangesAsync();
-        }
-        await using var db = new OptimisarrDbContext(_options);
-        Assert.Equal(BrandStyle.Precession, await new SettingsStore(db).GetBrandStyleAsync(CancellationToken.None));
+        db.AppSettings.Add(new AppSetting { Key = SettingKeys.BrandStyle, Value = stored, UpdatedAt = DateTimeOffset.UtcNow });
+        await db.SaveChangesAsync();
+        await new SettingsStore(db).SaveCurrentBrandAsync(CancellationToken.None);
+        Assert.Equal("pulse", await db.AppSettings.AsNoTracking().Select(row => row.Value).SingleAsync());
     }
 
     [Theory]
-    [InlineData("stellar", BrandStyle.Stellar)]
-    [InlineData("Precession", BrandStyle.Precession)]
-    public void Wire_names_parse_without_regard_to_case(string wire, BrandStyle expected)
-    {
-        Assert.True(BrandStyles.TryParse(wire, out var parsed));
-        Assert.Equal(expected, parsed);
-        Assert.Equal(wire.ToLowerInvariant(), BrandStyles.WireName(parsed));
-    }
+    [InlineData("stellar")]
+    [InlineData("PULSE")]
+    [InlineData("Frame-Stack")]
+    [InlineData("Precession")]
+    public void Legacy_wire_names_are_accepted_without_regard_to_case(string wire) =>
+        Assert.True(BrandStyles.IsKnown(wire));
 
     [Theory]
     [InlineData(null)]
     [InlineData("")]
     [InlineData("1")]
     [InlineData("galaxy")]
-    public void Anything_else_is_not_a_brand(string? wire) => Assert.False(BrandStyles.TryParse(wire, out _));
+    public void Anything_else_is_not_a_brand(string? wire) => Assert.False(BrandStyles.IsKnown(wire));
 
     [Fact]
     public void The_brand_travels_with_a_settings_backup() =>
@@ -70,11 +58,6 @@ public sealed class BrandStyleTests : IDisposable
     public void Dispose() => _connection.Dispose();
 }
 
-/// <summary>
-/// The brand used to live only in each browser's storage, so a sidecar's own page — on another
-/// origin — could never show the icon the operator picked. It is now a server setting that workers
-/// learn on every check-in.
-/// </summary>
 [Collection(TokenedApiCollection.Name)]
 public sealed class BrandStyleEndpointTests(AdminTokenAuthEndpointTests.TokenedApi api)
 {
@@ -86,29 +69,42 @@ public sealed class BrandStyleEndpointTests(AdminTokenAuthEndpointTests.TokenedA
         return client;
     }
 
-    [Fact]
-    public async Task The_appearance_route_reads_and_writes_the_brand()
+    [Theory]
+    [InlineData("stellar")]
+    [InlineData("pulse")]
+    [InlineData("frame-stack")]
+    public async Task The_appearance_route_normalises_legacy_names(string choice)
     {
         var admin = Admin();
-        try
-        {
-            using var saved = await admin.PutAsJsonAsync("/api/settings/appearance", new { brandStyle = "stellar" });
-            Assert.Equal(HttpStatusCode.OK, saved.StatusCode);
-            var read = await (await admin.GetAsync("/api/settings/appearance")).Content.ReadFromJsonAsync<JsonElement>();
-            Assert.Equal("stellar", read.GetProperty("brandStyle").GetString());
+        using var saved = await admin.PutAsJsonAsync("/api/settings/appearance", new { brandStyle = choice });
+        Assert.Equal(HttpStatusCode.OK, saved.StatusCode);
+        Assert.Equal("pulse", (await saved.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("brandStyle").GetString());
 
-            using var refused = await admin.PutAsJsonAsync("/api/settings/appearance", new { brandStyle = "neon" });
-            Assert.Equal(HttpStatusCode.BadRequest, refused.StatusCode);
-            read = await (await admin.GetAsync("/api/settings/appearance")).Content.ReadFromJsonAsync<JsonElement>();
-            Assert.Equal("stellar", read.GetProperty("brandStyle").GetString());
-        }
-        finally
-        {
-            (await admin.PutAsJsonAsync("/api/settings/appearance", new { brandStyle = "precession" })).EnsureSuccessStatusCode();
-        }
+        using var refused = await admin.PutAsJsonAsync("/api/settings/appearance", new { brandStyle = "neon" });
+        Assert.Equal(HttpStatusCode.BadRequest, refused.StatusCode);
+        using var read = await admin.GetAsync("/api/settings/appearance");
+        Assert.Equal("pulse", (await read.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("brandStyle").GetString());
     }
 
     [Fact]
     public async Task The_appearance_route_needs_the_admin_token() =>
         Assert.Equal(HttpStatusCode.Unauthorized, (await api.CreateClient().GetAsync("/api/settings/appearance")).StatusCode);
+
+    [Theory]
+    [InlineData("pulse", "pulse")]
+    [InlineData("green", "green")]
+    [InlineData("BLUE", "blue")]
+    public async Task The_appearance_route_persists_colour_schemes_and_rejects_unknown_ones(string choice, string expected)
+    {
+        var admin = Admin();
+        using var saved = await admin.PutAsJsonAsync("/api/settings/appearance", new { brandStyle = "pulse", colourScheme = choice });
+        Assert.Equal(HttpStatusCode.OK, saved.StatusCode);
+        Assert.Equal(expected, (await saved.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("colourScheme").GetString());
+
+        using var refused = await admin.PutAsJsonAsync("/api/settings/appearance", new { brandStyle = "pulse", colourScheme = "magenta" });
+        Assert.Equal(HttpStatusCode.BadRequest, refused.StatusCode);
+
+        using var read = await admin.GetAsync("/api/settings/appearance");
+        Assert.Equal(expected, (await read.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("colourScheme").GetString());
+    }
 }

@@ -20,7 +20,7 @@ public sealed partial class QueueDispatcher
         {
             await using var scope = scopeFactory.CreateAsyncScope();
             var db = scope.ServiceProvider.GetRequiredService<OptimisarrDbContext>();
-            await using var write = await db.BeginDiagnosticWriteAsync(CancellationToken.None);
+            await using var write = await db.BeginWriteAsync(CancellationToken.None);
             var job = await db.Jobs.SingleOrDefaultAsync(j => j.Id == jobId, CancellationToken.None);
             if (job is null || !OwnedPreparationFailure.TryApply(job, attempt, reason, DateTimeOffset.UtcNow)) return;
             // Do not run media failure tracking for an ownership/reservation refusal.
@@ -118,7 +118,7 @@ public sealed partial class QueueDispatcher
             windows = PerceptualSamplePlanner.AudioWindows(sourceAudio.DurationSeconds);
         }
         var picture = sourceImage?.Measurement is { } dimensions
-            ? new ImageQualityMeasurementContext(dimensions.Width, dimensions.Height, dimensions.Alpha) : null;
+            ? new ImageQualityMeasurementContext(dimensions.Width, dimensions.Height, dimensions.Alpha, work.Spec.ImageTileGridGroupIndex) : null;
         var contract = new RemotePerceptualSearchContract(Guid.NewGuid(), work.Spec.Kind, encoder, plan, work.VerificationPolicy,
             windows, sourceAudio, picture, plan.MinimumValue is null ? null : sourceHash);
         var maximum = SizeBudget.MaxCandidateBytes(work.Original.SizeBytes, work.VerificationPolicy.RequireSizeReduction, false);
@@ -135,7 +135,7 @@ public sealed partial class QueueDispatcher
         try
         {
             await using var scratch = await OwnedScratchWorkspace.CreateAsync(scopeFactory, claims, _workRoot,
-                jobId, attempt, Path.GetDirectoryName(work.Spec.OutputPath)!, "adaptive-quality", logger, token);
+                jobId, attempt, Path.GetDirectoryName(work.Spec.OutputPath)!, "adaptive-quality", logger, token, IsWorkDirectoryReserved);
             var references = new List<string>();
             var referenceLoudness = new List<LoudnessResult>();
             if (!image)
@@ -175,7 +175,8 @@ public sealed partial class QueueDispatcher
                         var run = await RunFfmpegAsync(jobId, path, arguments, image ? null : windows[index].DurationSeconds,
                             null, false, cancellation, maxCandidateBytes: 128L * 1024 * 1024,
                             progressMap: progress => AdaptiveQualityProgress.Map(candidateIndex,
-                                index, count, AdaptiveQualityPhase.Encoding, progress));
+                                index, count, AdaptiveQualityPhase.Encoding, progress),
+                            ffmpegOverride: image ? transcodeOptions.EffectiveImageFfmpeg : null);
                         if (run.ExitCode != 0 || !File.Exists(path) || new FileInfo(path).Length <= 0)
                             return new PerceptualSearchProbe(value, bytes, PerceptualSearchMeasurement.Unavailable(run.Error ?? "Sample encoding failed."));
                         if (image) await imageMarker.CopyMetadataAsync(work.Original.Path, path, cancellation);
@@ -197,7 +198,7 @@ public sealed partial class QueueDispatcher
                             {
                                 var dimensions = report!.Measurement!;
                                 var structural = await scope.ServiceProvider.GetRequiredService<ImageQualityService>()
-                                    .MeasureSampleAsync(work.Original.Path, path, new(dimensions.Width, dimensions.Height, dimensions.Alpha), cancellation);
+                                    .MeasureSampleAsync(work.Original.Path, path, new(dimensions.Width, dimensions.Height, dimensions.Alpha, work.Spec.ImageTileGridGroupIndex), cancellation);
                                 if (!structural.Measured || structural.Ssim is null)
                                     measurement = PerceptualSearchMeasurement.Unavailable(structural.Error ?? "Image SSIM is unavailable.");
                                 else measurement = measurement with
@@ -372,7 +373,7 @@ public sealed partial class QueueDispatcher
         {
             await using var scope = scopeFactory.CreateAsyncScope();
             var db = scope.ServiceProvider.GetRequiredService<OptimisarrDbContext>();
-            await using var write = await db.BeginDiagnosticWriteAsync(token);
+            await using var write = await db.BeginWriteAsync(token);
             var job = await db.Jobs.SingleOrDefaultAsync(j => j.Id == jobId, token);
             if (job is null || job.ExecutionAttempt != attempt || job.Status is not (JobStatus.Probing or JobStatus.Transcoding)
                 || !string.Equals(job.SourceSha256, sourceHash, StringComparison.OrdinalIgnoreCase))
