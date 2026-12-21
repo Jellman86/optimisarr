@@ -19,16 +19,16 @@
   "devDependencies": {
     "@axe-core/playwright": "4.14.1",
     "@napi-rs/canvas": "1.2.1",
-    "@playwright/test": "^1.66.0",
+    "@playwright/test": "^1.66.1",
     "@sveltejs/vite-plugin-svelte": "^7.3.3",
     "@tailwindcss/vite": "^4.3.5",
     "@tsconfig/svelte": "^5.0.9",
     "@types/node": "^26.6.12",
-    "svelte": "^5.60.2",
-    "svelte-check": "^4.7.9",
+    "svelte": "^5.61.1",
+    "svelte-check": "^4.8.1",
     "tailwindcss": "^4.3.1",
     "typescript": "~6.0.2",
-    "vite": "^8.4.2"
+    "vite": "^8.4.4"
   },
   "dependencies": {
     "@microsoft/signalr": "^11.0.0"
