@@ -908,10 +908,102 @@ p {
     background-size: 1.1rem;
   }
 
-  /* Checkbox for compact inline options (kept distinct from toggle switches). */
+  /* Strip native search-field pill chrome on iOS/macOS WebKit so search fields match every other input. */
+  input[type='search'].input {
+    -webkit-appearance: none;
+    appearance: none;
+  }
+
+  /* Checkbox for compact inline options (kept distinct from toggle switches). Drawn with our
+     surface and accent tokens rather than the OS widget so iOS, macOS, Windows and Linux all
+     render the same crisp box. */
   .checkbox {
-    @apply h-4 w-4 cursor-pointer rounded border-line focus-ring;
-    accent-color: var(--accent-fill);
+    @apply inline-block h-4 w-4 shrink-0 cursor-pointer appearance-none rounded-[4px] border-0 align-middle transition-[background-color,box-shadow] duration-(--motion-fast) focus-ring disabled:cursor-not-allowed disabled:opacity-50;
+    background-color: var(--field);
+    background-position: center;
+    background-repeat: no-repeat;
+    background-size: 0.75rem 0.75rem;
+    box-shadow: inset 0 0 0 1.25px var(--field-edge);
+  }
+  .checkbox:hover:not(:disabled) {
+    box-shadow: inset 0 0 0 1.25px var(--field-edge-hover);
+  }
+  .checkbox:checked {
+    background-color: var(--accent-fill);
+    box-shadow: inset 0 0 0 1px var(--accent-fill);
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='none' stroke='%23ffffff' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2.25 6.25 4.75 8.75 9.75 3.25'/%3E%3C/svg%3E");
+  }
+  .checkbox:indeterminate {
+    background-color: var(--accent-fill);
+    box-shadow: inset 0 0 0 1px var(--accent-fill);
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='none' stroke='%23ffffff' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2.5 6h7'/%3E%3C/svg%3E");
+  }
+
+  /* Radio button styled with the same surface and accent tokens as .checkbox. */
+  .radio {
+    @apply inline-block h-4 w-4 shrink-0 cursor-pointer appearance-none rounded-full border-0 align-middle transition-[background-color,box-shadow] duration-(--motion-fast) focus-ring disabled:cursor-not-allowed disabled:opacity-50;
+    background-color: var(--field);
+    box-shadow: inset 0 0 0 1.25px var(--field-edge);
+  }
+  .radio:hover:not(:disabled) {
+    box-shadow: inset 0 0 0 1.25px var(--field-edge-hover);
+  }
+  .radio:checked {
+    background-color: var(--accent-on);
+    box-shadow: inset 0 0 0 4.5px var(--accent-fill);
+  }
+
+  /* Range slider drawn with our track and accent tokens rather than the OS slider. */
+  .range {
+    @apply h-5 cursor-pointer appearance-none rounded-full bg-transparent focus-ring disabled:cursor-not-allowed disabled:opacity-50;
+  }
+  .range::-webkit-slider-runnable-track {
+    height: 0.375rem;
+    border-radius: 9999px;
+    background: var(--divide);
+  }
+  .range::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    appearance: none;
+    height: 1.125rem;
+    width: 1.125rem;
+    margin-top: -0.375rem;
+    border-radius: 9999px;
+    border: 2px solid var(--panel);
+    background: var(--accent-fill);
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25);
+    transition: transform var(--motion-fast) var(--motion-ease-standard), filter var(--motion-fast) var(--motion-ease-standard);
+  }
+  .range:hover:not(:disabled)::-webkit-slider-thumb {
+    filter: brightness(1.08);
+  }
+  .range:active:not(:disabled)::-webkit-slider-thumb {
+    transform: scale(1.08);
+  }
+  .range::-moz-range-track {
+    height: 0.375rem;
+    border-radius: 9999px;
+    background: var(--divide);
+  }
+  .range::-moz-range-progress {
+    height: 0.375rem;
+    border-radius: 9999px;
+    background: var(--accent-fill);
+  }
+  .range::-moz-range-thumb {
+    height: 1.125rem;
+    width: 1.125rem;
+    border-radius: 9999px;
+    border: 2px solid var(--panel);
+    background: var(--accent-fill);
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25);
+    transition: transform var(--motion-fast) var(--motion-ease-standard), filter var(--motion-fast) var(--motion-ease-standard);
+  }
+  .range:hover:not(:disabled)::-moz-range-thumb {
+    filter: brightness(1.08);
+  }
+  .range:active:not(:disabled)::-moz-range-thumb {
+    transform: scale(1.08);
   }
 
   /* A switch, drawn as the macOS one: a grey capsule that fills with the accent, and a
@@ -1250,9 +1342,10 @@ p {
   .data-table .selection-column .checkbox {
     @apply block;
   }
-  /* A sortable header is a button inside a `th[aria-sort]`; the arrow follows the attribute. A
-     header breaks between its words only, so a long translation widens its column rather than
-     standing letter over letter. */
+  /* A sortable header is a button inside a `th[aria-sort]`; the indicator follows the attribute
+     and uses inline SVG masks rather than Unicode arrows, because iOS Safari renders U+2195,
+     U+2191 and U+2193 as bright-blue colour emoji tiles. A header breaks between its words only,
+     so a long translation widens its column rather than standing letter over letter. */
   .table-sort {
     @apply -mx-1 inline-flex max-w-full items-center gap-1 rounded px-1 text-left font-semibold [overflow-wrap:break-word] focus-ring;
     color: inherit;
@@ -1261,16 +1354,21 @@ p {
     @apply text-ink;
   }
   .table-sort::after {
-    content: '↕' / '';
-    @apply text-ink-4;
+    content: '';
+    @apply inline-block h-3.5 w-3.5 flex-none text-ink-4;
+    background-color: currentColor;
+    -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M5 6.25 8 3.25l3 3M5 9.75l3 3 3-3'/%3E%3C/svg%3E") center / contain no-repeat;
+    mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M5 6.25 8 3.25l3 3M5 9.75l3 3 3-3'/%3E%3C/svg%3E") center / contain no-repeat;
   }
   th[aria-sort='ascending'] .table-sort::after {
-    content: '↑' / '';
     @apply text-ink-2;
+    -webkit-mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.9' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M8 12.5V3.5M4.5 7 8 3.5 11.5 7'/%3E%3C/svg%3E");
+    mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.9' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M8 12.5V3.5M4.5 7 8 3.5 11.5 7'/%3E%3C/svg%3E");
   }
   th[aria-sort='descending'] .table-sort::after {
-    content: '↓' / '';
     @apply text-ink-2;
+    -webkit-mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.9' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M8 3.5v9M4.5 9 8 12.5 11.5 9'/%3E%3C/svg%3E");
+    mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.9' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M8 3.5v9M4.5 9 8 12.5 11.5 9'/%3E%3C/svg%3E");
   }
   /* Loading, empty and error read the same in every list: one calm, centred line. */
   .data-table-state {
@@ -1850,13 +1948,24 @@ p {
   .peer:checked ~ .switch-track {
     background: Canvas;
   }
+  .checkbox,
+  .radio,
+  .range {
+    appearance: auto;
+  }
+  .table-sort::after {
+    forced-color-adjust: none;
+    background-color: ButtonText;
+  }
 }
 
 /* Anyone who has asked for less motion gets the lift without the movement, and
    the state without the throb. Transitions already collapse with the motion tokens. */
 @media (prefers-reduced-motion: reduce) {
   .choice:hover,
-  .choice:active {
+  .choice:active,
+  .range:active::-webkit-slider-thumb,
+  .range:active::-moz-range-thumb {
     transform: none;
   }
   .animate-pulse,

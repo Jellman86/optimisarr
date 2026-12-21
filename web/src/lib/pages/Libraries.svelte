@@ -1863,7 +1863,7 @@
         ] as mode}
           <label class="choice min-h-24 rounded-lg p-3 {processingMode === mode.value ? 'choice-selected' : ''}">
             <span class="flex items-start gap-2">
-              <input type="radio" name="processing-mode" class="mt-0.5 accent-accent-fill" value={mode.value}
+              <input type="radio" name="processing-mode" class="radio mt-0.5" value={mode.value}
                 checked={processingMode === mode.value} onchange={() => setProcessingMode(mode.value as ProcessingMode)}
                 onclick={() => {
                   // Choosing the mode a library already has applies it again, which is how a codec
@@ -2023,7 +2023,7 @@
           origin={presetOrigin('qualityCrf', String(presetCrf), () => (form.qualityCrf = null))}>
           <div class="grid min-w-0 grid-cols-[auto_minmax(0,1fr)_auto_auto] items-center gap-2">
             <span class="text-xs text-ink-4">{i18n.m.libraries.sharper}</span>
-            <input id="lib-crf" class="min-w-0 w-full accent-accent-fill" type="range" min="14" max="40" step="1" value={crf}
+            <input id="lib-crf" class="range min-w-0 w-full" type="range" min="14" max="40" step="1" value={crf}
               oninput={(event) => (form.qualityCrf = Number(event.currentTarget.value) === presetCrf ? null : Number(event.currentTarget.value))} />
             <span class="text-xs text-ink-4">{i18n.m.libraries.smaller}</span>
             <span class="badge w-10 justify-center tone-accent" data-crf-value>{crf}</span>
@@ -2601,7 +2601,7 @@
         <div class="grid gap-2 md:grid-cols-2" role="radiogroup" aria-label={i18n.m.libraries.placement_label} data-testid="work-placement">
           {#each placements as placement (placement)}
             <label class="choice flex items-start gap-3 rounded-xl p-3 {form.workPlacement === placement ? 'choice-selected' : ''}">
-              <input type="radio" name="work-placement" value={placement} class="mt-0.5 h-4 w-4 flex-shrink-0 accent-accent-fill"
+              <input type="radio" name="work-placement" value={placement} class="radio mt-0.5"
                 checked={form.workPlacement === placement} onchange={() => (form.workPlacement = placement)} />
               <span>
                 <span class="block text-sm font-semibold text-ink">{placementName(placement)}</span>

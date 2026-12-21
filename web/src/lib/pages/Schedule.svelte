@@ -6,6 +6,7 @@
   import { i18n, t } from '../i18n/i18n.svelte'
   import { router } from '../stores/ui.svelte'
   import Banner from '../components/Banner.svelte'
+  import Icon from '../components/Icon.svelte'
   import PageHeader from '../components/PageHeader.svelte'
   import PlaybackHolds from '../components/PlaybackHolds.svelte'
 
@@ -144,7 +145,7 @@
               <div><dt>{i18n.m.schedule.col_auto_replace}</dt><dd>{filesChoice(lib) === 'auto' ? i18n.m.schedule.when_verified : i18n.m.common.off}</dd></div>
               <div><dt>{i18n.m.schedule.col_last_enqueued}</dt><dd>{lib.lastAutoEnqueueAt ? formatDateTime(lib.lastAutoEnqueueAt, new Date(), i18n.locale) : i18n.m.common.never}</dd></div>
             </dl>
-            <button class="schedule-configure focus-ring text-accent" onclick={() => router.go(`/libraries/${lib.id}/configure`)}>{i18n.m.libraries.configure}<span aria-hidden="true">↗</span></button>
+            <button class="schedule-configure focus-ring text-accent" onclick={() => router.go(`/libraries/${lib.id}/configure`)}>{i18n.m.libraries.configure}<Icon name="arrow-up-right" class="h-3.5 w-3.5 shrink-0" /></button>
           </article>
         {/each}
       </div>

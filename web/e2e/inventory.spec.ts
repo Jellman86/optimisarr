@@ -568,3 +568,57 @@ test('an information tip on a file’s page opens beside its button on a desktop
     await backToInventory(page)
   }
 })
+
+test('sortable headers use SVG masks instead of emoji-prone Unicode arrows and checkboxes drop native OS chrome', async ({ page }) => {
+  await mockInventory(page)
+  await page.goto('/#/inventory')
+  const sizeHeader = page.getByRole('columnheader', { name: 'Size' })
+  const sizeButton = sizeHeader.getByRole('button', { name: 'Size' })
+
+  const readSortIndicator = () => sizeButton.evaluate((el) => {
+    const style = getComputedStyle(el, '::after')
+    return {
+      content: style.content,
+      maskImage: style.maskImage || style.webkitMaskImage,
+    }
+  })
+
+  // Unsorted, descending, and ascending indicators must all be inline SVG masks, never Unicode arrows.
+  const unsorted = await readSortIndicator()
+  expect(unsorted.content).toBe('""')
+  expect(unsorted.maskImage).toContain('data:image/svg+xml')
+
+  await sizeButton.click()
+  await expect(sizeHeader).toHaveAttribute('aria-sort', 'descending')
+  const descending = await readSortIndicator()
+  expect(descending.content).toBe('""')
+  expect(descending.maskImage).toContain('data:image/svg+xml')
+  expect(descending.maskImage).not.toBe(unsorted.maskImage)
+
+  await sizeButton.click()
+  await expect(sizeHeader).toHaveAttribute('aria-sort', 'ascending')
+  const ascending = await readSortIndicator()
+  expect(ascending.content).toBe('""')
+  expect(ascending.maskImage).toContain('data:image/svg+xml')
+  expect(ascending.maskImage).not.toBe(descending.maskImage)
+
+  // Checkboxes render with custom styling rather than native OS widgets, including checked and indeterminate states.
+  const firstRow = page.getByRole('checkbox', { name: /Select Orbit/ })
+  const headerBox = page.getByRole('checkbox', { name: 'Select every row on this page' })
+  const uncheckedStyle = await firstRow.evaluate((el) => {
+    const style = getComputedStyle(el)
+    return { appearance: style.appearance, backgroundImage: style.backgroundImage }
+  })
+  expect(uncheckedStyle.appearance).toBe('none')
+  expect(uncheckedStyle.backgroundImage).toBe('none')
+
+  await firstRow.check()
+  const checkedStyle = await firstRow.evaluate((el) => getComputedStyle(el).backgroundImage)
+  expect(checkedStyle).toContain('data:image/svg+xml')
+  const indeterminateStyle = await headerBox.evaluate((el) => ({
+    indeterminate: (el as HTMLInputElement).indeterminate,
+    backgroundImage: getComputedStyle(el).backgroundImage,
+  }))
+  expect(indeterminateStyle.indeterminate).toBe(true)
+  expect(indeterminateStyle.backgroundImage).toContain('data:image/svg+xml')
+})
