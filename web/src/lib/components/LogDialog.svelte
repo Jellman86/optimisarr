@@ -277,7 +277,7 @@
       items={[{ value: 'all', label: i18n.m.log.all }, { value: 'problems', label: i18n.m.log.problems, count: logState === 'Available' ? problems : null }]} />
     <input class="input w-auto min-w-0 flex-[1_1_12rem]" type="search" maxlength="200" placeholder={i18n.m.log.search} aria-label={i18n.m.log.search} bind:value={typed} />
     <div class="flex flex-none items-center gap-2">
-      <button type="button" class="btn" onclick={copy} disabled={loading || (entries.length === 0 && !earlierText)}>{#if copied}<OkMark />{/if}<span aria-live="polite">{copied ? i18n.m.log.copied : i18n.m.log.copy}</span></button>
+      <button type="button" class="btn" onclick={copy} disabled={loading || (entries.length === 0 && !earlierText)}>{#if copied}<OkMark />{:else}<Icon name="copies" />{/if}<span aria-live="polite">{copied ? i18n.m.log.copied : i18n.m.log.copy}</span></button>
       <ActionMenu label={i18n.m.log.download} text={i18n.m.log.download} icon="download" disabled={loading || (entries.length === 0 && !earlierText)} items={[
         { label: i18n.m.log.download_text, onSelect: () => download('text') },
         ...(earlierText ? [] : [{ label: i18n.m.log.download_json, onSelect: () => download('json') }]),

@@ -24,14 +24,18 @@ public static class AutoReplacePolicy
         bool libraryAutoReplace,
         bool dryRunMode,
         bool manuallyPaused = false,
-        bool superResolutionApplied = false) =>
+        bool superResolutionApplied = false,
+        bool alreadyReplacing = false) =>
         status == JobStatus.ReadyToReplace
         && verificationPassed == true
         && libraryAutoReplace
         && !dryRunMode
         && !manuallyPaused
         // No metric can prove an AI upscale looks better, so a person approves every one.
-        && !superResolutionApplied;
+        && !superResolutionApplied
+        // The inline post-verify auto-replace is already running for this job, so reconciliation
+        // does not need to queue a redundant call behind the serial replacement lock.
+        && !alreadyReplacing;
 
     /// <summary>
     /// Whether a reconciled replacement outcome is a problem worth a warning, or an expected
