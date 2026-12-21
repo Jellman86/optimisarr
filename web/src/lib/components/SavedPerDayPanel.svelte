@@ -108,7 +108,7 @@
 </script>
 
 <section class="@container card flex h-full flex-col" aria-labelledby="saved-per-day-heading">
-  <PanelHeader as="h2" id="saved-per-day-heading" title={i18n.m.dashboard.saved_per_day} />
+  <PanelHeader as="h2" id="saved-per-day-heading" title={i18n.m.dashboard.saved_per_day} info={i18n.m.dashboard.info_saved_per_day} />
 
   {#if unavailable}
     <p class="px-4 py-5 text-sm text-ink-3">{i18n.m.dashboard.history_unavailable}</p>

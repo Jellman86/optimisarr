@@ -1386,6 +1386,13 @@ p {
     color: var(--tip-ink);
     box-shadow: var(--lift-3);
   }
+  /* A bar's figures in words while a mouse rests on it. It never takes the pointer from the bar. */
+  .bar-hint {
+    @apply pointer-events-none fixed top-0 left-0 z-50 hidden w-max max-w-80 px-2.5 py-1.5 text-xs tabular-nums;
+  }
+  .bar-hint[data-open] {
+    display: block;
+  }
 
   /* Keep the check and signed figure together in tables and compact lists. */
   [data-size-change='saved'] {
@@ -1468,7 +1475,10 @@ p {
     background: var(--pulse-spectrum);
     box-shadow: inset 2px 0 var(--panel);
   }
-  .enhanced .size-meter-saved {
+  .savings-swatch-freed {
+    background: var(--pulse-spectrum);
+  }
+  .enhanced :is(.size-meter-saved, .savings-swatch-freed) {
     background: repeating-linear-gradient(60deg, transparent 0 4px, var(--panel) 4px 6px) var(--accent);
   }
 
@@ -1509,9 +1519,14 @@ p {
     letter-spacing: -0.02em;
     margin-inline-start: -0.1em;
   }
-  .savings-compare {
-    @apply m-0 grid items-center gap-x-2.5 gap-y-1.5 text-xs;
+  /* The two bars and their key share one set of columns, so the key starts where the bars do. */
+  .savings-gauges {
+    @apply grid items-center gap-x-2.5 text-xs;
     grid-template-columns: auto minmax(0, 1fr) auto;
+  }
+  .savings-compare {
+    @apply col-span-full m-0 grid items-center gap-y-1.5;
+    grid-template-columns: subgrid;
   }
   .savings-compare > div {
     @apply col-span-full grid grid-cols-subgrid items-center;
@@ -1521,6 +1536,16 @@ p {
   }
   .savings-compare dd:last-child {
     @apply text-right text-label font-semibold tabular-nums text-ink;
+  }
+  /* The key to both bars, set under the bars' own column so it reads as part of them. */
+  .savings-legend {
+    @apply col-span-2 col-start-2 mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-micro text-ink-3;
+  }
+  .savings-legend > span {
+    @apply inline-flex items-center gap-1.5;
+  }
+  .savings-swatch {
+    @apply inline-block h-2.5 w-4 flex-none rounded-[3px];
   }
   .savings-trend {
     @apply relative mx-4 mt-3 h-11;
@@ -1549,10 +1574,6 @@ p {
   .savings-spark-point {
     @apply absolute size-2 -translate-1/2 rounded-full bg-accent;
     box-shadow: 0 0 0 2px var(--sunken);
-  }
-  .savings-spark-label {
-    @apply absolute top-0 px-2.5 text-micro font-medium whitespace-nowrap text-ink-3;
-    translate: 0 -50%;
   }
   .savings-library {
     @apply grid items-center gap-x-2.5 py-1 text-xs tabular-nums text-ink-2;
@@ -1811,7 +1832,7 @@ p {
     background: CanvasText;
     box-shadow: none;
   }
-  .load-meter, .size-meter, .progress-track, .switch-track {
+  .load-meter, .size-meter, .progress-track, .switch-track, .savings-swatch {
     outline: 1px solid CanvasText;
   }
   .load-meter {
@@ -1820,7 +1841,7 @@ p {
   .size-meter-gauge .size-meter-freed {
     display: none;
   }
-  .load-meter > span, .enhanced .load-gpu, .size-meter > .flex-1, .enhanced .size-meter-saved,
+  .load-meter > span, .enhanced .load-gpu, .size-meter > .flex-1, .enhanced .size-meter-saved, .savings-swatch-freed,
   .savings-lib-fill, .enhanced .savings-lib-fill,
   .enhanced .progress-fill, .progress-fill, .progress-indeterminate, .switch-knob, .live-marker, .stage-live {
     forced-color-adjust: none;

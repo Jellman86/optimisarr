@@ -336,7 +336,7 @@ test('the fleet lists this server alone when remote workers are switched off', a
 
   await page.goto('/#/')
 
-  await expect(page.getByText('This server').first()).toBeVisible()
+  await expect(page.locator('[data-fleet-machine]').getByText('This server', { exact: true })).toBeVisible()
   await expect(page.getByText('No workers paired.')).toBeHidden()
   await expect(page.getByRole('region', { name: 'Fleet' }).locator('.load-meter')).toHaveCount(0)
 })
@@ -1201,10 +1201,12 @@ test('in-flight values carry their names and the encoder’s own quality control
     await expect(main.getByText('icq', { exact: true })).toHaveCount(0)
     await expect(main.getByText('CRF 24', { exact: true })).toBeVisible()
     await expect(main.getByText('Adaptive VMAF', { exact: true })).toBeVisible()
-    // Every quality value sits under its name, on a phone as well as on a wide screen.
+    // A mode the chip does not name sits under its name, on a phone as well as on a wide screen.
+    // "ICQ 20" already names its mode, so it is not repeated in a capsule of its own.
     const labels = main.getByText('Quality mode', { exact: true })
-    await expect(labels).toHaveCount(2)
+    await expect(labels).toHaveCount(1)
     await expect(labels.first()).toBeVisible()
+    await expect(main.getByText('ICQ', { exact: true })).toHaveCount(0)
   }
 })
 
@@ -1623,7 +1625,7 @@ test('total space saved shows recent velocity, reclaimable shortcut, and per-lib
   const savings = page.getByRole('region', { name: 'Total space saved' })
   await expect(savings.locator('[data-savings-velocity]')).toContainText('14 GB')
   await expect(savings.locator('[data-savings-velocity]')).toContainText('37 GB')
-  await expect(savings).toContainText('Avg per file')
+  await expect(savings).toContainText('Avg saved per file')
   await expect(savings).toContainText('2.0 GB')
 
   const libraries = savings.locator('[data-savings-libraries]')
@@ -1789,4 +1791,112 @@ test('a recent result shows its sizes and age in full in the narrowest card a la
   // The column names are there for a screen reader and take no room.
   await expect(recent.getByRole('columnheader', { name: 'Title' })).toBeAttached()
   expect((await recent.locator('thead').boundingBox())!.height).toBeLessThan(2)
+})
+
+const PANELS = ['Total space saved', 'In flight', 'Fleet', 'Saved per day', 'Recent results']
+
+for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 844 }]) {
+  test(`every panel explains itself a tap away, inside the window, at ${viewport.width}px`, async ({ page }) => {
+    await page.setViewportSize(viewport)
+    await mockDashboard(page, { workersAvailable: true, queue: { runningJobs: 1 }, jobs: [liveJob()] })
+    await page.goto('/#/')
+    await expect(page.getByRole('region', { name: 'Total space saved' })).toBeVisible()
+
+    for (const name of PANELS) {
+      const panel = page.getByRole('region', { name, exact: true })
+      const help = panel.getByRole('button', { name: `About: ${name}`, exact: true })
+      await help.scrollIntoViewIfNeeded()
+      await help.click()
+      const tip = page.locator(`[id="${await help.getAttribute('aria-describedby')}"]`)
+      await expect(tip).toBeVisible()
+      await expect(help).toHaveAccessibleDescription(/\w{4,}/)
+      // Drawn over the card, never cut by it, and wholly inside the window.
+      const box = (await tip.boundingBox())!
+      expect(box.x).toBeGreaterThanOrEqual(0)
+      expect(box.y).toBeGreaterThanOrEqual(0)
+      expect(box.x + box.width).toBeLessThanOrEqual(viewport.width)
+      expect(box.y + box.height).toBeLessThanOrEqual(viewport.height)
+      const covering = await tip.evaluate((element) => {
+        const rect = element.getBoundingClientRect()
+        const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + Math.min(rect.height / 2, 20))
+        return element.contains(hit)
+      })
+      expect(covering, `${name} help is on top`).toBe(true)
+
+      await page.keyboard.press('Escape')
+      await page.mouse.move(0, 0)
+      await expect(tip).toBeHidden()
+    }
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0)
+  })
+}
+
+test('panel help says what the grey and coloured parts of each bar mean', async ({ page }) => {
+  await mockDashboard(page, { workersAvailable: true })
+  await page.goto('/#/')
+  const described = async (name: string) => {
+    const help = page.getByRole('region', { name, exact: true }).getByRole('button', { name: `About: ${name}`, exact: true })
+    const id = await help.getAttribute('aria-describedby')
+    return page.locator(`[id="${id}"]`).textContent()
+  }
+  expect(await described('Total space saved')).toMatch(/grey is space still used on disk and colour is space freed/)
+  expect(await described('In flight')).toMatch(/colour is done, grey is still to do/)
+  expect(await described('Fleet')).toMatch(/grey segments are spare/)
+  expect(await described('Recent results')).toMatch(/grey is the new file's size and colour is the space saved/)
+  // The bars' key is on screen too, not only behind a button.
+  await expect(page.locator('[data-savings-legend]')).toHaveText(/On disk\s*Freed/)
+})
+
+test('a second tap on a touch screen closes the help it opened', async ({ browser }) => {
+  const context = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true })
+  const page = await context.newPage()
+  await mockDashboard(page)
+  await page.goto('/#/')
+  const panel = page.getByRole('region', { name: 'Total space saved' })
+  const help = panel.getByRole('button', { name: 'About: Total space saved', exact: true })
+  const tip = page.locator(`[id="${await help.getAttribute('aria-describedby')}"]`)
+  await help.tap()
+  await expect(tip).toBeVisible()
+  await help.tap()
+  await expect(tip).toBeHidden()
+  await context.close()
+})
+
+test('pointing at a bar says what its parts are, with its own figures', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 })
+  const workers = [{
+    id: 1, name: 'Studio Mac', operatingSystem: 'macOS', online: true, revokedAt: null, drainRequestedAt: null,
+    cpuBusyFraction: 0.62, gpuBusyFraction: null, freeScratchBytes: 400e9, activeJobs: [], lastProblem: null, lastProblemAt: null, lastSeenAt: null,
+  }]
+  await mockDashboard(page, {
+    workersAvailable: true,
+    workers,
+    queue: { runningJobs: 1 },
+    jobs: [liveJob()],
+    results: [{ jobId: 1, mediaFileId: 1, relativePath: 'Films/Lumen Coast (2024)/Lumen Coast.mkv', libraryId: 1, libraryName: 'Films', sourceSizeBytes: 20 * 2 ** 30, outputSizeBytes: 8 * 2 ** 30, vmafHarmonicMean: 95, videoEncoder: 'libx265', workerName: null, finishedAt: new Date().toISOString() }],
+  })
+  await page.goto('/#/')
+  const hint = page.locator('.bar-hint')
+
+  await page.locator('[data-savings-compare] [data-size-meter]').hover()
+  await expect(hint).toBeVisible()
+  await expect(hint).toHaveText('639 GB kept (grey) · 1.6 TB saved (colour), from 2.3 TB')
+
+  await page.locator('.flight-foot').hover()
+  await expect(hint).toHaveText(/^68% done \(colour\) · 32% to go \(grey\)/)
+
+  const mac = page.locator('[data-fleet-machine]').filter({ hasText: 'Studio Mac' })
+  await mac.getByText('62%', { exact: true }).hover()
+  await expect(hint).toHaveText('CPU 62% busy (lit) · 38% spare (grey)')
+  await mac.getByText('Unknown', { exact: true }).locator('..').hover()
+  await expect(hint).toHaveText('GPU: this machine does not report it')
+
+  const recent = page.getByRole('region', { name: 'Recent results', exact: true })
+  await recent.locator('[data-size-meter]').first().hover()
+  await expect(hint).toHaveText('8.0 GB kept (grey) · 12 GB saved (colour), from 20 GB')
+  // Kept inside the window, and gone once the pointer leaves the bar.
+  const box = (await hint.boundingBox())!
+  expect(box.x + box.width).toBeLessThanOrEqual(1280)
+  await page.mouse.move(0, 0)
+  await expect(hint).toBeHidden()
 })
