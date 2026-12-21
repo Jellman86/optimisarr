@@ -286,7 +286,7 @@
     {#if job !== null}
       <div class="basis-full">
         <label class="hit-target flex cursor-pointer items-center gap-2 text-sm font-medium text-ink-2">
-          <input type="checkbox" class="focus-ring h-4 w-4 accent-(--accent-fill)" bind:checked={hideNames} aria-describedby={hideNames ? `${id}-names` : undefined} />
+          <input type="checkbox" class="checkbox" bind:checked={hideNames} aria-describedby={hideNames ? `${id}-names` : undefined} />
           {i18n.m.log.hide_names}
         </label>
         {#if hideNames}<p id={`${id}-names`} class="text-xs leading-relaxed text-ink-3">{i18n.m.log.hide_names_hint}</p>{/if}

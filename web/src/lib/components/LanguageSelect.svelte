@@ -1,6 +1,7 @@
 <script lang="ts">
   import { tick } from 'svelte'
   import { i18n, AVAILABLE_LOCALES } from '../i18n/i18n.svelte'
+  import Icon from './Icon.svelte'
 
   // `compact` draws the trigger as a globe alone, for a foot row of icon buttons; `opensUp`
   // forces the menu above the trigger, for a trigger that sits at the bottom of the window.
@@ -165,7 +166,7 @@
         >
           <span>{locale.name}</span>
           {#if locale.code === i18n.locale}
-            <span aria-hidden="true">✓</span>
+            <Icon name="check" class="h-3.5 w-3.5 shrink-0" />
           {/if}
         </button>
       {/each}

@@ -1813,7 +1813,7 @@ let settings = $state<Settings>({
         <div class="grid max-w-md gap-2 sm:grid-cols-3">
           {#each colourSchemes as scheme (scheme)}
             <label class="choice flex min-h-(--control-lg) items-center gap-2 rounded-field px-3 py-2" class:choice-selected={theme.scheme === scheme}>
-              <input type="radio" name="colour-scheme" class="size-4 shrink-0 accent-accent-fill" value={scheme} checked={theme.scheme === scheme} onchange={() => { theme.scheme = scheme; void api.saveAppearance(scheme).catch(() => {}) }} />
+              <input type="radio" name="colour-scheme" class="radio" value={scheme} checked={theme.scheme === scheme} onchange={() => { theme.scheme = scheme; void api.saveAppearance(scheme).catch(() => {}) }} />
               <img src={brandAsset(theme.isDark, false, true, scheme)} width="28" height="28" alt="" />
               <span class="min-w-0 text-sm font-medium wrap-anywhere">{i18n.m.settings[`scheme_${scheme}`]}</span>
             </label>
