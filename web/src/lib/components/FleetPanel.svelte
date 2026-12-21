@@ -2,6 +2,7 @@
   // Every machine that can take work, and what each is doing now. This server is a row like any
   // other. What went wrong on them sits behind one button, so a row stays a row.
   import type { Job, Worker } from '../api'
+  import { barHint } from '../bar-hint.svelte'
   import { formatDateTime, formatSize, mediaTitle } from '../format'
   import { i18n, plural, t } from '../i18n/i18n.svelte'
   import { jobTitle } from '../job-details'
@@ -94,6 +95,14 @@
   // wider still, each load has a column of its own.
   const columns = 'gap-x-3 gap-y-2 grid-cols-1 @sm:grid-cols-[minmax(0,1fr)_8rem_4.25rem] @md:grid-cols-[minmax(0,1fr)_9rem_4.25rem] @xl:grid-cols-[minmax(0,1fr)_14rem_4.25rem] @3xl:gap-x-5 @3xl:grid-cols-[minmax(0,1.5fr)_minmax(0,1fr)_minmax(0,1fr)_5rem]'
 
+  // An offline machine's dash is explained by its own row, so only a machine that answers and
+  // leaves a figure out is said not to report it.
+  function loadHint(resource: 'cpu' | 'gpu', value: number | null, online: boolean): string {
+    const name = resource === 'cpu' ? i18n.m.workers.cpu_label : i18n.m.workers.gpu_label
+    if (value != null) return t(i18n.m.dashboard.bar_load, { resource: name, percent: value, spare: 100 - value })
+    return online ? t(i18n.m.dashboard.bar_load_unreported, { resource: name }) : ''
+  }
+
   function standing({ worker, online }: Machine): string {
     if (worker && !online) {
       return worker.lastSeenAt
@@ -112,8 +121,8 @@
 
 {#snippet unknown()}<span aria-hidden="true">—</span><span class="sr-only">{i18n.m.common.unknown}</span>{/snippet}
 
-{#snippet load(resource: 'cpu' | 'gpu', value: number | null)}
-  <div class="flex min-w-0 items-center gap-1.5 text-micro tabular-nums text-ink-3">
+{#snippet load(resource: 'cpu' | 'gpu', value: number | null, online: boolean)}
+  <div class="flex min-w-0 items-center gap-1.5 text-micro tabular-nums text-ink-3" {@attach barHint(() => loadHint(resource, value, online))}>
     <span class="w-7 flex-none @3xl:sr-only">{resource === 'cpu' ? i18n.m.workers.cpu_label : i18n.m.workers.gpu_label}</span>
     {#if value != null}<LoadMeter {resource} percent={value} />{:else}<span class="flex-1"></span>{/if}
     <span class="w-8 flex-none text-right font-medium text-ink-2">{#if value != null}{value}%{:else}{@render unknown()}{/if}</span>
@@ -133,11 +142,13 @@
 
 <!-- It fills out a short rail, but only as far as its rows still read as one list. -->
 <section class="@container card flex min-h-fit flex-1 flex-col" style:max-height={`${6 + machines.length * 7}rem`} aria-labelledby="fleet-heading">
-  <PanelHeader as="h2" id="fleet-heading" title={i18n.m.dashboard.fleet} trailing={summary} />
+  <PanelHeader as="h2" id="fleet-heading" title={i18n.m.dashboard.fleet} info={i18n.m.dashboard.info_fleet} trailing={summary} />
 
   <div class="{columns} hairline-b hidden px-4 py-2 text-micro font-semibold text-ink-3 @sm:grid" aria-hidden="true" data-fleet-columns>
     <span>{i18n.m.dashboard.fleet_col_machine}</span>
-    <div class="flex min-w-0 items-center gap-4 @3xl:contents">
+    <!-- Until each load has a column of its own, every row names its two meters, so a heading
+         over the stacked pair would only say the same thing again. -->
+    <div class="invisible flex min-w-0 items-center gap-4 @3xl:visible @3xl:contents">
       {@render column('cpu', i18n.m.workers.cpu_label)}
       {@render column('card', i18n.m.workers.gpu_label)}
     </div>
@@ -164,8 +175,8 @@
           </div>
         </div>
         <div class="grid min-w-0 gap-1.5 @3xl:contents">
-          {@render load('cpu', machine.cpu)}
-          {@render load('gpu', machine.gpu)}
+          {@render load('cpu', machine.cpu, machine.online)}
+          {@render load('gpu', machine.gpu, machine.online)}
         </div>
         <div class="flex items-baseline justify-between gap-2 text-xs tabular-nums text-ink-3 @sm:block @sm:text-right">
           <span class="text-micro @sm:sr-only">{i18n.m.dashboard.fleet_col_free_space}</span>

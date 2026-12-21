@@ -1,7 +1,8 @@
 <script lang="ts">
   import SizeMeter from './SizeMeter.svelte'
   import type { DailySaving, Stats } from '../api'
-  import { formatShortDay, formatSize, sizeBarShares } from '../format'
+  import { barHint } from '../bar-hint.svelte'
+  import { formatSize, sizeBarShares } from '../format'
   import { i18n, t } from '../i18n/i18n.svelte'
   import { savingsTrend } from '../savings-chart'
   import { router } from '../stores/ui.svelte'
@@ -122,7 +123,7 @@
 {/snippet}
 
 <section class="@container card savings-hero flex flex-col overflow-hidden" aria-labelledby="savings-heading">
-  <PanelHeader as="h2" id="savings-heading" title={i18n.m.dashboard.total_saved} trailing={optimised ? resetControls : undefined} />
+  <PanelHeader as="h2" id="savings-heading" title={i18n.m.dashboard.total_saved} info={i18n.m.dashboard.info_savings} trailing={optimised ? resetControls : undefined} />
 
   <div class="flex flex-1 flex-col gap-4 p-4">
     <div class="flex flex-wrap items-end justify-between gap-x-4 gap-y-2">
@@ -142,19 +143,27 @@
 
     {#if optimised && stats}
       <!-- What the originals took over what the copies take now, so the space freed is the part
-           of the second bar that the first one needed. -->
-      <dl class="savings-compare" data-savings-compare>
-        <div>
-          <dt>{i18n.m.dashboard.savings_originals}</dt>
-          <dd><span class="size-meter size-meter-gauge flex" aria-hidden="true"><span class="bg-ink-4" style:width={originalsShare + '%'}></span></span></dd>
-          <dd>{formatSize(stats.originalBytes)}</dd>
+           of the second bar that the first one needed. Grey is the same thing in both bars, space
+           on disk, and the key under the bars says so rather than leaving it to be guessed. -->
+      <div class="savings-gauges">
+        <dl class="savings-compare" data-savings-compare>
+          <div>
+            <dt>{i18n.m.dashboard.savings_originals}</dt>
+            <dd {@attach barHint(() => t(i18n.m.dashboard.bar_originals, { size: formatSize(stats?.originalBytes ?? 0) }))}><span class="size-meter size-meter-gauge flex" aria-hidden="true"><span class="bg-ink-4" style:width={originalsShare + '%'}></span></span></dd>
+            <dd>{formatSize(stats.originalBytes)}</dd>
+          </div>
+          <div>
+            <dt>{i18n.m.dashboard.savings_now}</dt>
+            <dd><SizeMeter source={stats.originalBytes} output={stats.optimisedBytes} freed={t(i18n.m.dashboard.savings_freed, { size: formatSize(stats.bytesSaved) })} /></dd>
+            <dd>{formatSize(stats.optimisedBytes)}</dd>
+          </div>
+        </dl>
+        <!-- The bars carry no words of their own for a screen reader; the sizes beside them do. -->
+        <div class="savings-legend" aria-hidden="true" data-savings-legend>
+          <span><span class="savings-swatch bg-ink-4"></span>{i18n.m.dashboard.savings_legend_on_disk}</span>
+          <span><span class="savings-swatch savings-swatch-freed"></span>{i18n.m.dashboard.savings_legend_freed}</span>
         </div>
-        <div>
-          <dt>{i18n.m.dashboard.savings_now}</dt>
-          <dd><SizeMeter source={stats.originalBytes} output={stats.optimisedBytes} freed={t(i18n.m.dashboard.savings_freed, { size: formatSize(stats.bytesSaved) })} /></dd>
-          <dd>{formatSize(stats.optimisedBytes)}</dd>
-        </div>
-      </dl>
+      </div>
     {/if}
 
     {#if optimised && stats && (trend || avgPerFile !== null || hasReclaimable || hasQueued)}
@@ -172,12 +181,9 @@
                 <path class="savings-spark-line" d={trend.recent} />
                 {#if trend.recentStart > 0}<path class="savings-spark-rule" d={`M${trend.recentStart},0V100`} />{/if}
               </svg>
-              <span class="savings-spark-point" style:left={trend.peak.x + '%'} style:top={trend.peak.y + '%'}></span>
+              <!-- Only today is marked. The busiest day is named under Saved per day, so it is not
+                   repeated here as well. -->
               <span class="savings-spark-point" style:left={trend.latest.x + '%'} style:top={trend.latest.y + '%'}></span>
-              <!-- Towards the wider side of the peak, so the words never leave the card. -->
-              <span class="savings-spark-label" style={trend.peak.x > 50 ? `right: ${100 - trend.peak.x}%` : `left: ${trend.peak.x}%`}>
-                {t(i18n.m.dashboard.saved_per_day_peak, { date: formatShortDay(trend.peak.date, i18n.locale), size: formatSize(trend.peak.bytes) })}
-              </span>
             </div>
           </div>
         {/if}
@@ -197,10 +203,14 @@
 
     {#if optimised && libraryRows.length > 0}
       <div data-savings-libraries>
-        <h3 class="sr-only">{i18n.m.dashboard.savings_by_library}</h3>
+        <!-- Names the percentage column, which otherwise reads as a stray figure. -->
+        <div class="savings-library pb-1.5 text-micro font-semibold text-ink-3">
+          <h3 class="col-span-3 m-0 text-micro font-semibold">{i18n.m.dashboard.savings_by_library}</h3>
+          <span class="text-right" aria-hidden="true">{i18n.m.dashboard.savings_library_share}</span>
+        </div>
         <ul class="m-0 list-none p-0">
           {#each libraryRows as row (row.key)}
-            <li class="savings-library">
+            <li class="savings-library" {@attach barHint(() => t(i18n.m.dashboard.bar_library, { name: row.name, size: formatSize(row.bytesSaved), percent: row.sharePercent }))}>
               <span class="truncate" title={row.name}>{row.name}</span>
               <span class="progress-track" aria-hidden="true"><span class="savings-lib-fill" style:width={`${row.barPercent}%`}></span></span>
               <span class="text-right font-semibold text-ink">{formatSize(row.bytesSaved)}</span>

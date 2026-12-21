@@ -24,7 +24,7 @@
 </script>
 
 <section class="card @container flex h-full flex-col overflow-clip" aria-labelledby="recent-results-heading">
-  <PanelHeader as="h2" id="recent-results-heading" title={i18n.m.dashboard.recent_results}>
+  <PanelHeader as="h2" id="recent-results-heading" title={i18n.m.dashboard.recent_results} info={i18n.m.dashboard.info_recent_results}>
     {#snippet trailing()}
       <button class="touch-area rounded text-xs font-semibold text-accent hover:underline focus-ring" onclick={() => router.go('/queue')}>
         {i18n.m.dashboard.queue_history}

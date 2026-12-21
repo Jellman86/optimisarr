@@ -1,6 +1,7 @@
 <script lang="ts">
   import SizeMeter from './SizeMeter.svelte'
   import type { Job, OptimisationResult, QueueStatus, Worker } from '../api'
+  import { barHint } from '../bar-hint.svelte'
   import type { JobProgress } from '../realtime'
   import { formatDateTime, formatSize, mediaTitle } from '../format'
   import FilmBackdrop from './FilmBackdrop.svelte'
@@ -84,6 +85,22 @@
     return modes[mode] ?? encoderQualityControl(mode) ?? mode
   }
 
+  // What the bar's colour and its grey track stand for, with the job's own figures.
+  function progressHint(pct: number | null, tone: keyof typeof STAGE_TONE, rate: string): string {
+    const progress = pct !== null && pct > 0
+      ? t(tone === 'paused' ? i18n.m.dashboard.bar_progress_paused : i18n.m.dashboard.bar_progress, { percent: pct, remaining: 100 - pct })
+      : tone === 'live' ? i18n.m.dashboard.bar_progress_running
+      : i18n.m.dashboard.bar_progress_waiting
+    return [progress, rate].filter(Boolean).join(' · ')
+  }
+
+  // A quality chip that already reads "ICQ 24" or "CRF 24" has named its mode, so the mode is
+  // only given a capsule of its own when it says something the chip does not.
+  function unnamedMode(mode: string | null, chip: string | null): string | null {
+    const label = qualityMode(mode)
+    return label && !chip?.startsWith(`${label} `) ? label : null
+  }
+
   const STAGE_TONE = { live: 'text-accent', paused: 'text-warn', failed: 'text-bad', waiting: 'text-ink-2' } as const
 
   // A dashboard answers a question at a glance, so the list is capped and says what it is
@@ -96,7 +113,7 @@
 
 <!-- The layout follows the card's own width, not the window's. -->
 <section class="@container card" aria-labelledby="in-flight-heading">
-  <PanelHeader as="h2" id="in-flight-heading" title={i18n.m.dashboard.in_flight}>
+  <PanelHeader as="h2" id="in-flight-heading" title={i18n.m.dashboard.in_flight} info={i18n.m.dashboard.info_in_flight}>
     {#snippet trailing()}
       <span class="text-xs tabular-nums text-ink-3">
         {t(i18n.m.dashboard.in_flight_counts, {
@@ -153,8 +170,8 @@
         {@const title = mediaTitle(job.relativePath)}
         {@const tone = jobStageTone(job, queue)}
         {@const pct = jobPercent(job)}
-        {@const modeLabel = qualityMode(job.videoQualityMode)}
         {@const quality = job.effectiveVideoQuality != null ? qualityChipLabel(job.videoQualityMode, job.effectiveVideoQuality) : null}
+        {@const modeLabel = unnamedMode(job.videoQualityMode, quality)}
         {@const place = jobLocation(job)}
         {@const rate = pace(job, lead)}
         <li class="flight-card" class:flight-lead={lead} class:flight-wide={!lead && shown.length % 2 === 0 && index === shown.length - 1}>
@@ -195,7 +212,7 @@
             {/if}
           </div>
 
-          <div class="flight-foot">
+          <div class="flight-foot" {@attach barHint(() => progressHint(pct, tone, rate))}>
             <div class="mb-2 flex flex-wrap items-end gap-x-3 gap-y-1">
               {#if pct !== null && pct > 0}<span class="font-semibold tabular-nums text-ink {lead ? 'text-display' : 'text-title'}">{pct}%</span>{/if}
               <span class="flex min-w-0 items-center gap-1.5 pb-0.5 text-micro font-semibold {STAGE_TONE[tone]}" data-stage-tone={tone}>
