@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.31 - 2026-12-21
 
 - Skip jobs whose post-verification auto-replace is already in progress during the periodic auto-replace reconciliation sweep, remove the redundant `already completed by another caller` debug log entry from job logs, and use compact icon buttons for **Copy** and **Download** in the log dialog. No migration.
 
