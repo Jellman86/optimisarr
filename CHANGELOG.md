@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Skip jobs whose post-verification auto-replace is already in progress during the periodic auto-replace reconciliation sweep, remove the redundant `already completed by another caller` debug log entry from job logs, and add a copy icon to the log dialog's **Copy** button alongside **Download**. No migration.
+- Skip jobs whose post-verification auto-replace is already in progress during the periodic auto-replace reconciliation sweep, remove the redundant `already completed by another caller` debug log entry from job logs, and use compact icon buttons for **Copy** and **Download** in the log dialog. No migration.
 
 - Replace native OS checkboxes, radio buttons, range sliders, and emoji-rendered table sort arrows across the web interface with custom theme-styled controls and inline SVG icons so iOS Safari, macOS, Windows, and Linux all match the active Optimisarr colour scheme and never render bright-blue colour emoji tiles for sort indicators. High-contrast (`forced-colors`) fallbacks are preserved. No migration.
 
