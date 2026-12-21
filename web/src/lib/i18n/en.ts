@@ -679,11 +679,11 @@ export const en = {
     fleet_open_workers: "Open worker settings",
 
     // Panel explanations, a tap away beside each card's name. A blank line starts a new paragraph.
-    info_savings: "Space freed across all your libraries since this total was last reset.\n\nOriginals is what those files took before; Now is what the optimised copies take. In both bars, grey is space still used on disk and colour is space freed.\n\nThe 7 and 30 day figures are space saved in that window. Reclaimable is space you get back by approving the originals held in Quarantine. Each library's percentage is its share of everything saved.",
-    info_in_flight: "Jobs being worked on now, here and on paired workers.\n\nThe bar shows how far the current stage has got: colour is done, grey is still to do. A sliding bar means the stage cannot report a percentage yet.\n\nSpeed, such as 4.2×, is how many times faster than playback the video is encoding, and the time left is the encoder's own estimate. The capsules show where the job runs, its encoder and its quality setting.\n\nWhen nothing runs, the last finished file is shown instead.",
+    info_savings: "Space freed across all your libraries since this total was last reset.\n\nOriginals is what those files took before; Now is what the optimised copies take. In both bars, grey is space still used on disk and colour is space freed.\n\nThe 7- and 30-day figures show space saved in each period. Reclaimable is space you get back by approving originals held in Quarantine. Each library's percentage is its share of the total saved.",
+    info_in_flight: "Jobs running now, on this server and paired workers.\n\nThe bar shows progress in the current stage: colour is done, grey is still to do. A sliding bar means the stage does not report a percentage yet.\n\nSpeed, such as 4.2×, is how many times faster than playback the video is encoding, and the time left is the encoder's own estimate. The pills show where the job runs, its encoder, and its quality setting.\n\nWhen nothing is running, the last finished file is shown instead.",
     info_fleet: "Every machine that can take work: this server and any paired workers.\n\nCPU and GPU show how busy each machine is right now. Lit segments are in use and grey segments are spare. A dash means the machine does not report that figure, and some hardware encoders report no load even while busy.\n\nFree space is the room left on the disk each machine uses for work in progress.",
-    info_saved_per_day: "Space saved by files that finished on each day of the last month.\n\nTaller bars saved more; the colours only mark the date. A flat grey mark is a day when nothing finished, and the dashed line is the daily average, quiet days included.\n\nPoint at or tap a bar, or focus the chart and use the arrow keys, to read a single day.",
-    info_recent_results: "The latest files to finish, newest first.\n\nIn each bar, grey is the new file's size and colour is the space saved against the original. The badge is the change in size. VMAF, out of 100, scores how closely the new picture matches the original.\n\nQueue history lists every result.",
+    info_saved_per_day: "Space saved by files finished each day over the last month.\n\nTaller bars mean more space saved; the colours only show the date. A flat grey mark is a day when nothing finished, and the dashed line is the daily average, quiet days included.\n\nHover or tap a bar, or focus the chart and use the arrow keys, to inspect a single day.",
+    info_recent_results: "The latest files to finish, newest first.\n\nIn each bar, grey is the new file's size and colour is the space saved compared to the original. The badge shows the change in size. VMAF, out of 100, scores how closely the new picture matches the original.\n\nQueue history lists every result.",
     savings_legend_on_disk: "On disk",
     savings_legend_freed: "Freed",
     savings_library_share: "Share",
@@ -691,7 +691,7 @@ export const en = {
     // Hover hints on the bars, with the figures they draw.
     bar_originals: "{size} on disk before optimising",
     bar_saved: "{kept} kept (grey) · {saved} saved (colour), from {source}",
-    bar_grew: "{output} now: {grew} more than the {source} original (amber)",
+    bar_grew: "{output} now: {grew} larger than the {source} original (amber)",
     bar_same: "Same size as the original: {source}",
     bar_library: "{name}: {size} saved, {percent}% of all space saved",
     bar_progress: "{percent}% done (colour) · {remaining}% to go (grey)",
