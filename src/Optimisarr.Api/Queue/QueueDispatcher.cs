@@ -73,6 +73,7 @@ public sealed partial class QueueDispatcher(
         new(scopeFactory, _workRoot, claims, logger, IsWorkDirectoryReserved);
     private sealed record ActiveWork(CancellationTokenSource Cancellation, WorkloadLane Lane);
     private readonly ConcurrentDictionary<int, ActiveWork> _running = new();
+    private readonly ConcurrentDictionary<int, byte> _autoReplacing = new();
     private int? _lastStartedLibraryId;
     private WorkloadLane? _lastStartedVideoClass;
     private WorkloadSlots RunningSlots() => new(
@@ -257,7 +258,8 @@ public sealed partial class QueueDispatcher(
                     AutoReplacePolicy.ReplacesAutomatically(candidate.AutoReplace, candidate.MoveOnComplete),
                     queueSettings.DryRunMode,
                     pauseManager.IsPaused,
-                    candidate.SuperResolutionApplied))
+                    candidate.SuperResolutionApplied,
+                    alreadyReplacing: _autoReplacing.ContainsKey(candidate.Id)))
                 .OrderBy(candidate => candidate.Id)
                 .Take(AutoReplaceReconcileBatch)
                 .Select(candidate => candidate.Id)
@@ -291,9 +293,7 @@ public sealed partial class QueueDispatcher(
             }
             else if (result.Kind == ReplacementResultKind.AlreadyCompleted)
             {
-                logger.LogDebug(
-                    "Job {JobId}: auto-replace reconciliation observed a replacement already completed by another caller.",
-                    jobId);
+                // Already replaced concurrently; nothing left to do or record in the job log.
             }
             else if (result.Permanent)
             {
@@ -4337,53 +4337,67 @@ public sealed partial class QueueDispatcher(
             return;
         }
 
-        await CompleteAsync(jobId, JobStatus.ReadyToReplace, progress: 1.0);
-
-        // Hands-off replacement, when the library opts in and dry-run mode is off. The output
-        // already passed every verification gate; ReplaceAsync still quarantines the original
-        // first and records a rollback, so the safety model holds. A failure (e.g. an unwritable
-        // folder) leaves the job ReadyToReplace for a manual retry rather than touching the original.
-        if (!requiresReview && work.AutoReplace && !dryRunMode)
+        var willAutoReplace = !requiresReview && work.AutoReplace && !dryRunMode;
+        if (willAutoReplace)
         {
-            var guarded = await pauseManager.TryRunSerialAutomaticActionAsync(async () =>
-            {
-                await using var scope = scopeFactory.CreateAsyncScope();
-                var replacement = scope.ServiceProvider.GetRequiredService<ReplacementService>();
-                return await replacement.ReplaceAutomaticallyAsync(jobId, CancellationToken.None);
-            }, CancellationToken.None);
-            if (!guarded.Started)
-            {
-                return;
-            }
+            _autoReplacing[jobId] = 0;
+        }
 
-            var result = guarded.Value!;
-            if (result.Kind == ReplacementResultKind.Success)
+        try
+        {
+            await CompleteAsync(jobId, JobStatus.ReadyToReplace, progress: 1.0);
+
+            // Hands-off replacement, when the library opts in and dry-run mode is off. The output
+            // already passed every verification gate; ReplaceAsync still quarantines the original
+            // first and records a rollback, so the safety model holds. A failure (e.g. an unwritable
+            // folder) leaves the job ReadyToReplace for a manual retry rather than touching the original.
+            if (willAutoReplace)
             {
-                logger.LogInformation("Job {JobId}: auto-replaced the original (library auto-replace).", jobId);
+                var guarded = await pauseManager.TryRunSerialAutomaticActionAsync(async () =>
+                {
+                    await using var scope = scopeFactory.CreateAsyncScope();
+                    var replacement = scope.ServiceProvider.GetRequiredService<ReplacementService>();
+                    return await replacement.ReplaceAutomaticallyAsync(jobId, CancellationToken.None);
+                }, CancellationToken.None);
+                if (!guarded.Started)
+                {
+                    return;
+                }
+
+                var result = guarded.Value!;
+                if (result.Kind == ReplacementResultKind.Success)
+                {
+                    logger.LogInformation("Job {JobId}: auto-replaced the original (library auto-replace).", jobId);
+                }
+                else if (result.Kind == ReplacementResultKind.AlreadyCompleted)
+                {
+                    // Already replaced concurrently; nothing left to do or record in the job log.
+                }
+                else if (result.Permanent)
+                {
+                    // This replacement can never succeed (see ReplacementActionResult.Permanent), so fail
+                    // the job now rather than leaving it ReadyToReplace for the reconcile sweep to retry.
+                    if (!result.FailureAlreadyRecorded)
+                        await CompleteAsync(jobId, JobStatus.Failed, error: result.Message);
+                    logger.LogWarning(
+                        "Job {JobId}: auto-replace cannot complete ({Kind}): {Message}. Marked Failed (will not retry).",
+                        jobId, result.Kind, result.Message);
+                }
+                else
+                {
+                    logger.LogWarning(
+                        "Job {JobId}: auto-replace did not complete ({Kind}): {Message}. Left ReadyToReplace for manual replace.",
+                        jobId, result.Kind, result.Message);
+                }
+                await NotifyAsync();
             }
-            else if (result.Kind == ReplacementResultKind.AlreadyCompleted)
+        }
+        finally
+        {
+            if (willAutoReplace)
             {
-                logger.LogDebug(
-                    "Job {JobId}: auto-replace observed a replacement already completed by another caller.",
-                    jobId);
+                _autoReplacing.TryRemove(jobId, out _);
             }
-            else if (result.Permanent)
-            {
-                // This replacement can never succeed (see ReplacementActionResult.Permanent), so fail
-                // the job now rather than leaving it ReadyToReplace for the reconcile sweep to retry.
-                if (!result.FailureAlreadyRecorded)
-                    await CompleteAsync(jobId, JobStatus.Failed, error: result.Message);
-                logger.LogWarning(
-                    "Job {JobId}: auto-replace cannot complete ({Kind}): {Message}. Marked Failed (will not retry).",
-                    jobId, result.Kind, result.Message);
-            }
-            else
-            {
-                logger.LogWarning(
-                    "Job {JobId}: auto-replace did not complete ({Kind}): {Message}. Left ReadyToReplace for manual replace.",
-                    jobId, result.Kind, result.Message);
-            }
-            await NotifyAsync();
         }
     }
 
