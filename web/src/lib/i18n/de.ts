@@ -434,6 +434,9 @@ export const de: Messages = {
   },
   language: {
     label: 'Sprache',
+    search_placeholder: 'Sprachen suchen …',
+    clear_search: 'Suche leeren',
+    no_matches: 'Keine Sprache passt zu „{query}“.',
   },
   dashboard: {
     subtitle: 'Was Optimisarr eingespart hat und was gerade läuft.',

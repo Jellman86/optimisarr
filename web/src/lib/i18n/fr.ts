@@ -426,6 +426,9 @@ export const fr: Messages = {
   },
 language: {
     label: 'Langue',
+    search_placeholder: 'Rechercher une langue…',
+    clear_search: 'Effacer la recherche',
+    no_matches: 'Aucune langue ne correspond à « {query} ».',
   },
   dashboard: {
     subtitle: "Ce qu'Optimisarr a économisé, et ce qui est en cours.",

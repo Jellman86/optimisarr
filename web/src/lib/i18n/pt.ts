@@ -424,7 +424,10 @@ export const pt: Messages = {
     finishing: "concluindo",
   },
   language: {
-    label: "Idioma"
+    label: "Idioma",
+    search_placeholder: "Buscar idiomas…",
+    clear_search: "Limpar busca",
+    no_matches: "Nenhum idioma corresponde a \"{query}\"."
   },
   dashboard: {
     subtitle: "O que Optimisarr salvou e o que está sendo processado.",

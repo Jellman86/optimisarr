@@ -425,6 +425,9 @@ export const it: Messages = {
   },
 language: {
   label: 'Lingua',
+  search_placeholder: 'Cerca lingue…',
+  clear_search: 'Cancella ricerca',
+  no_matches: 'Nessuna lingua corrisponde a «{query}».',
 },
 dashboard: {
   subtitle: "Ciò che Optimisarr ha salvato e quello che è in corso.",

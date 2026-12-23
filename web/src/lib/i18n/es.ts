@@ -428,6 +428,9 @@ export const es: Messages = {
   },
 language: {
     label: 'Idioma',
+    search_placeholder: 'Buscar idiomas…',
+    clear_search: 'Limpiar búsqueda',
+    no_matches: 'Ningún idioma coincide con «{query}».',
   },
   dashboard: {
     subtitle: "Lo que Optimisarr ha ahorrado y lo que está en proceso.",
