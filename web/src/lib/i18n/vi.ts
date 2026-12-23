@@ -521,6 +521,9 @@ export const vi: Messages = {
   },
   language: {
     label: 'Ngôn ngữ',
+    search_placeholder: 'Tìm ngôn ngữ…',
+    clear_search: 'Xoá tìm kiếm',
+    no_matches: 'Không có ngôn ngữ nào khớp với "{query}".',
   },
   dashboard: {
     subtitle: 'Optimisarr đã tiết kiệm được gì và những gì đang chạy.',

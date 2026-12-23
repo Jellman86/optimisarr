@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Make the language selector searchable (matching endonyms, English names, locale codes, and diacritic-free queries) and add crisp inline SVG flags next to each language, with an explicit no-matches state and pinned search bar. No migration.
 - Add Vietnamese (`vi`, **Tiếng Việt**) language support across the web interface, including the language selector, automatic browser locale detection and locale completeness checks. No migration.
 
 ## 0.2.31 - 2026-12-21

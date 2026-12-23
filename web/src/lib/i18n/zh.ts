@@ -424,7 +424,10 @@ export const zh: Messages = {
     finishing: '即将完成',
   },
   language: {
-    label: "语言"
+    label: "语言",
+    search_placeholder: "搜索语言…",
+    clear_search: "清除搜索",
+    no_matches: "没有匹配“{query}”的语言。"
   },
   dashboard: {
     subtitle: "Optimisarr 节省的空间以及正在处理的任务。",

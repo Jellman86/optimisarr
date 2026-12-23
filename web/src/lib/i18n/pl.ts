@@ -523,6 +523,9 @@ export const pl: Messages = {
   },
   language: {
     label: 'Język',
+    search_placeholder: 'Szukaj języków…',
+    clear_search: 'Wyczyść wyszukiwanie',
+    no_matches: 'Brak języków pasujących do „{query}”.',
   },
   dashboard: {
     subtitle: 'Co Optimisarr zaoszczędził i co jest w toku.',

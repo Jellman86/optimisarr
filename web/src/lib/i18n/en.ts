@@ -522,6 +522,9 @@ export const en = {
   },
   language: {
     label: 'Language',
+    search_placeholder: 'Search languages…',
+    clear_search: 'Clear search',
+    no_matches: 'No languages match "{query}".',
   },
   dashboard: {
     subtitle: "What Optimisarr has saved, and what's in flight.",

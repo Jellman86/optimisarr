@@ -424,7 +424,10 @@ export const ru: Messages = {
     finishing: 'завершение',
   },
   language: {
-    label: "Язык"
+    label: "Язык",
+    search_placeholder: "Поиск языков…",
+    clear_search: "Очистить поиск",
+    no_matches: "Нет языков по запросу «{query}»."
   },
   dashboard: {
     subtitle: "Что Optimisarr сохранил и что обрабатывается.",

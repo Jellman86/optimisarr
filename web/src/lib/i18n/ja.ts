@@ -424,7 +424,10 @@ export const ja: Messages = {
     finishing: '仕上げ中',
   },
   language: {
-    label: "言語"
+    label: "言語",
+    search_placeholder: "言語を検索…",
+    clear_search: "検索をクリア",
+    no_matches: "「{query}」に一致する言語はありません。"
   },
   dashboard: {
     subtitle: "Optimisarr が削減した容量と、現在処理中のタスク。",
