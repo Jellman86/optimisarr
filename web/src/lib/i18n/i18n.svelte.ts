@@ -19,6 +19,7 @@ const LOADERS = {
   pl: async () => (await import('./pl')).pl,
   pt: async () => (await import('./pt')).pt,
   ru: async () => (await import('./ru')).ru,
+  vi: async () => (await import('./vi')).vi,
   zh: async () => (await import('./zh')).zh,
 } satisfies Record<string, () => Promise<Messages>>
 
@@ -35,6 +36,7 @@ export const AVAILABLE_LOCALES: ReadonlyArray<{ code: LocaleCode; name: string }
   { code: 'pl', name: 'Polski' },
   { code: 'pt', name: 'Português' },
   { code: 'ru', name: 'Русский' },
+  { code: 'vi', name: 'Tiếng Việt' },
   { code: 'zh', name: '简体中文' },
 ]
 

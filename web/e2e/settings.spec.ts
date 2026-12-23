@@ -57,7 +57,7 @@ const hardware = {
   error: null,
 }
 
-const locales = ['en', 'de', 'es', 'fr', 'it', 'ja', 'pl', 'pt', 'ru', 'zh']
+const locales = ['en', 'de', 'es', 'fr', 'it', 'ja', 'pl', 'pt', 'ru', 'vi', 'zh']
 
 function json(route: Route, body: unknown, status = 200) {
   return route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) })
