@@ -160,7 +160,7 @@ public sealed class TimestampIntegrityCheck
     /// ffmpeg to use it, and falls back to the CPU count with ffprobe otherwise or when the GPU
     /// count fails, emits stderr errors, stalls, or reports no positive frame total.
     /// </summary>
-    internal async Task<int?> CountCandidateDecodedFramesAsync(
+    public async Task<int?> CountCandidateDecodedFramesAsync(
         string path, VmafAcceleration acceleration, CancellationToken cancellationToken)
     {
         if (_ffmpeg is not null && FramePairing.HardwareCountArguments(path, acceleration) is { } hardware

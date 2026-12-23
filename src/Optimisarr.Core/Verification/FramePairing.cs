@@ -22,6 +22,12 @@ public static class FramePairing
     public static bool Applies(int? sourceFrames, int? candidateFrames) =>
         sourceFrames is > 0 && sourceFrames == candidateFrames;
 
+    /// <summary>
+    /// Whether the source can be counted while the output's decode health check runs. Each decodes on
+    /// four CPU threads, so together they are allowed no more than half of the processors.
+    /// </summary>
+    public static bool CountsSourceDuringDecodeHealth(int processors) => processors >= 16;
+
     /// <summary>What to ask ffprobe for, to count a file's pictures by decoding frames; packet counts can include non-picture packets.</summary>
     /// <remarks>ffprobe otherwise decodes on one thread: a 30-minute 1080p H.264 file took 21 minutes to count, and 8 on four threads.</remarks>
     public static IReadOnlyList<string> CountArguments(string file) =>
@@ -114,7 +120,7 @@ public static class FramePairing
 }
 
 /// <summary>
-/// Streams FFmpeg <c>-progress pipe:1</c> lines for hardware frame counting without retaining the
+/// Streams FFmpeg <c>-progress pipe:1</c> lines for frame counting without retaining the
 /// full report in memory. Reports whether each line advanced decode progress (to feed a stall
 /// watchdog) and exposes the final frame total only when the stream reached <c>progress=end</c>
 /// cleanly with a positive frame count and no dropped or duplicated frames.

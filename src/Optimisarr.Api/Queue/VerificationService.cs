@@ -163,7 +163,15 @@ public sealed class VerificationService(
 
         try
         {
-            var decodeResult = remoteEvidence?.Decode ?? await decode.CheckAsync(outputPath, cancellationToken);
+            var requirePictureRetention = clip is null && reference.Kind == MediaKind.Video && reference.FrameRate is null;
+            var countSourceEarly = remoteEvidence is null && requirePictureRetention
+                && FramePairing.CountsSourceDuringDecodeHealth(Environment.ProcessorCount);
+            var (decodeResult, earlySourceFrames) = countSourceEarly
+                ? await CheckDecodeWhileCountingSourceAsync(
+                    token => decode.CheckAsync(outputPath, token),
+                    token => timestamps.CountDecodedFramesAsync(reference.Path, token),
+                    cancellationToken)
+                : (remoteEvidence?.Decode ?? await decode.CheckAsync(outputPath, cancellationToken), null);
             // Once a local candidate has failed full decode, no further full-file scans can make
             // it replaceable. Keep already-supplied sidecar evidence for diagnosis, but do not
             // read both large files repeatedly after an AV1 parser error on the server.
@@ -268,13 +276,27 @@ public sealed class VerificationService(
             // a removed track (e.g. dropping a foreign 7.1 track must not excuse downmixing the
             // kept one, and must not demand 8 channels the output was never meant to have).
             var keptAudioTracks = KeptAudioTracks(originalProbe, reference.RemovedAudioStreamIndexes);
-            var requirePictureRetention = clip is null && reference.Kind == MediaKind.Video && reference.FrameRate is null;
             int? sourceDecodedFrames = remoteEvidence?.SourceDecodedFrameCount;
             int? candidateDecodedFrames = remoteEvidence?.CandidateDecodedFrameCount;
             if (remoteEvidence is null && requirePictureRetention && inspectFullFile)
             {
-                (sourceDecodedFrames, candidateDecodedFrames) = await timestamps.CountSourceAndCandidateAsync(
-                    reference.Path, outputPath, vmafAcceleration, cancellationToken);
+                // The health check has already decoded every picture in the output on the CPU, so a
+                // total that matches the source's is the output's count. Anything else is settled by
+                // counting the output separately, so a different way of counting never fails a job.
+                if (countSourceEarly || decodeResult.DecodedFrameCount is not null)
+                {
+                    sourceDecodedFrames = countSourceEarly
+                        ? earlySourceFrames
+                        : await timestamps.CountDecodedFramesAsync(reference.Path, cancellationToken);
+                    candidateDecodedFrames = FramePairing.Applies(sourceDecodedFrames, decodeResult.DecodedFrameCount)
+                        ? decodeResult.DecodedFrameCount
+                        : await timestamps.CountCandidateDecodedFramesAsync(outputPath, vmafAcceleration, cancellationToken);
+                }
+                else
+                {
+                    (sourceDecodedFrames, candidateDecodedFrames) = await timestamps.CountSourceAndCandidateAsync(
+                        reference.Path, outputPath, vmafAcceleration, cancellationToken);
+                }
             }
 
             // VMAF is expensive (a second full decode of both files), so run it only for
@@ -748,6 +770,34 @@ public sealed class VerificationService(
             : originalProbe.VideoDurationSeconds is > 0
                 ? originalProbe.VideoDurationSeconds
                 : fallbackDurationSeconds;
+
+    /// <summary>
+    /// Runs the output's decode health check and the source's frame count together. A failed health
+    /// check already decides the job, so it stops the count, and neither outlives this call.
+    /// </summary>
+    internal static async Task<(DecodeHealthResult Decode, int? SourceFrames)> CheckDecodeWhileCountingSourceAsync(
+        Func<CancellationToken, Task<DecodeHealthResult>> checkDecode,
+        Func<CancellationToken, Task<int?>> countSource,
+        CancellationToken cancellationToken)
+    {
+        using var counting = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        var sourceCount = countSource(counting.Token);
+        var healthy = false;
+        try
+        {
+            var decodeResult = await checkDecode(cancellationToken);
+            healthy = decodeResult.Healthy;
+            return (decodeResult, healthy ? await sourceCount : null);
+        }
+        finally
+        {
+            if (!healthy)
+            {
+                await counting.CancelAsync();
+                await ((Task)sourceCount).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+            }
+        }
+    }
 
     private static async Task<QualityResult> MeasureQualityAsync(
         OriginalSnapshot reference,
