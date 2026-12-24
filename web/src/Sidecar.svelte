@@ -6,6 +6,7 @@
   import { onMount } from 'svelte'
   import { formatSize } from './lib/format'
   import { colourSchemes } from './lib/theme'
+  import { t } from './lib/i18n/interpolate'
   import { i18n } from './lib/i18n/i18n.svelte'
   import { theme } from './lib/stores/ui.svelte'
   import { brandAsset } from './lib/brand-style'
@@ -17,8 +18,8 @@
   import OkMark from './lib/components/OkMark.svelte'
   import PanelHeader from './lib/components/PanelHeader.svelte'
   import {
-    STAGES, createSpeedTracker, encodedPercent, formatPairingCode, isCompletePairingCode,
-    remainingSeconds, serverHost, sinceLabel, stageIndex, timecode, workerState,
+    createSpeedTracker, encodedPercent, formatPairingCode, isCompletePairingCode,
+    remainingSeconds, serverHost, sinceLabel, stageIndex, stageViews, timecode, workerState,
   } from './lib/sidecar-view'
 
   type SourceMedia = { videoCodec: string | null; width: number | null; height: number | null; durationSeconds: number | null;
@@ -43,13 +44,16 @@
   let now = $state(Date.now())
   let speeds = $state<Record<number, number | null>>({})
   const tracker = createSpeedTracker()
+  // The page's copy, in the reader's language; every label below comes from this.
+  const copy = $derived(i18n.m.sidecar)
+  const stages = $derived(stageViews(copy))
   let lastServerScheme: string | null = null
   let request: AbortController | null = null
   let timer: ReturnType<typeof setTimeout>
   let disposed = false
   // The theme control names the setting it holds, not the scheme it would switch to: the page
   // follows the system, or it is pinned to one scheme.
-  const themeLabel = $derived(theme.mode === 'system' ? 'Follow the system theme' : theme.isDark ? 'Dark theme' : 'Light theme')
+  const themeLabel = $derived(theme.mode === 'system' ? i18n.m.nav.theme_system : theme.isDark ? i18n.m.nav.theme_dark : i18n.m.nav.theme_light)
 
   let serverInput = $state('')
   let codeInput = $state('')
@@ -57,7 +61,7 @@
   let pairProblem = $state<string | null>(null)
 
   const working = $derived((status?.jobs.length ?? 0) > 0)
-  const view = $derived(status ? workerState(status.state, status.jobs.length) : null)
+  const view = $derived(status ? workerState(status.state, status.jobs.length, copy) : null)
   const host = $derived(serverHost(status?.serverAddress))
   const server = $derived.by(() => {
     try {
@@ -73,7 +77,9 @@
 
   const percent = (value: number | null | undefined) => value != null && Number.isFinite(value) ? Math.round(Math.max(0, Math.min(100, value))) : null
   // Snippets do not keep the template's narrowing of status, so the header's figure is derived here.
-  const slotSummary = $derived(status ? `${status.jobs.length} of ${status.concurrency} ${status.concurrency === 1 ? 'slot' : 'slots'}` : '')
+  const slotSummary = $derived(status
+    ? t(status.concurrency === 1 ? copy.slots.one : copy.slots.other, { count: status.jobs.length, total: status.concurrency })
+    : '')
   const cpu = $derived(percent(status?.metrics?.cpuPercent))
   const gpu = $derived(percent(status?.metrics?.gpuPercent))
 
@@ -132,12 +138,12 @@
       })
       if (!response.ok) {
         const body = await response.json().catch(() => null) as { error?: string } | null
-        pairProblem = body?.error ?? 'Pairing did not complete. Try again.'
+        pairProblem = body?.error ?? i18n.m.sidecar.pair.failed
       } else {
         codeInput = ''
       }
     } catch {
-      pairProblem = 'This page lost contact with the worker while pairing. Refresh to see whether it paired.'
+      pairProblem = i18n.m.sidecar.pair.lost_contact
     } finally {
       clearTimeout(timeout)
       pairing = false
@@ -152,7 +158,7 @@
   })
 </script>
 
-<svelte:head><title>{status ? `${status.name} · Optimisarr sidecar` : 'Optimisarr · Linux sidecar'}</title></svelte:head>
+<svelte:head><title>{status ? t(copy.title_named, { name: status.name }) : copy.title}</title></svelte:head>
 
 <div class="mx-auto max-w-300 px-6 pb-8 max-sm:px-4 max-sm:pb-6">
   <header class="flex items-center justify-between gap-4 pb-4 pt-5">
@@ -160,12 +166,12 @@
       <BrandCanvas {working} dark={theme.isDark} scheme={theme.scheme} class="h-11 w-11 flex-none" />
       <div class="min-w-0">
         <p class="text-title font-semibold leading-tight tracking-tight text-ink">Optimisarr</p>
-        <p class="label mb-0 mt-0.5 whitespace-nowrap">Linux sidecar</p>
+        <p class="label mb-0 mt-0.5 whitespace-nowrap">{copy.subtitle}</p>
       </div>
     </div>
     <div class="flex items-center gap-2">
       {#if server}
-        <a class="btn btn-tinted whitespace-nowrap" href={server}><span><span class="hidden sm:inline">Open{' '}</span>Optimisarr</span><Icon name="arrow-up-right" class="h-3.5 w-3.5" /></a>
+        <a class="btn btn-tinted whitespace-nowrap" href={server}><span><span class="hidden sm:inline">{copy.open}{' '}</span>Optimisarr</span><Icon name="arrow-up-right" class="h-3.5 w-3.5" /></a>
       {/if}
       <button class="btn btn-ghost btn-icon" onclick={() => theme.toggle()} aria-label={themeLabel} title={themeLabel}>
         <Icon name={theme.icon} class="h-4 w-4" />
@@ -176,17 +182,17 @@
   <main class="flex flex-col gap-4">
     {#if error}
       <section class="card p-5" role="alert">
-        <h1 class="flex items-center gap-2 text-base font-semibold text-bad"><Icon name="warning" class="h-4 w-4" />Cannot reach this sidecar</h1>
-        <p class="mt-1 text-sm text-ink-2">What was shown may be out of date, so it is hidden. Check that the container is running, then try again.</p>
-        <button class="btn mt-4" onclick={refresh}><Icon name="retry" class="h-4 w-4" />Retry</button>
+        <h1 class="flex items-center gap-2 text-base font-semibold text-bad"><Icon name="warning" class="h-4 w-4" />{copy.error.title}</h1>
+        <p class="mt-1 text-sm text-ink-2">{copy.error.detail}</p>
+        <button class="btn mt-4" onclick={refresh}><Icon name="retry" class="h-4 w-4" />{copy.retry}</button>
       </section>
     {:else if loading}
       <section class="card flex items-center gap-3 p-5 text-sm text-ink-2" role="status">
-        <span class="h-2 w-2 live-marker animate-pulse rounded-full bg-accent" aria-hidden="true"></span>Loading worker status…
+        <span class="h-2 w-2 live-marker animate-pulse rounded-full bg-accent" aria-hidden="true"></span>{copy.loading}
       </section>
     {:else if status && view}
       <!-- The main app's status strip: one state over why, and the few numbers that explain it. -->
-      <section class="status-strip card" aria-label="Worker state">
+      <section class="status-strip card" aria-label={copy.state.aria}>
         <div class="status-strip-state">
           {#if view.tone === 'ok' || view.tone === 'live'}
             <span class="fleet-dot fleet-online" class:live-marker={working} class:animate-pulse={working} aria-hidden="true"></span>
@@ -196,12 +202,12 @@
             <span class="h-2 w-2 flex-none rounded-full {view.tone === 'warn' ? 'bg-warn' : 'bg-bad'}" aria-hidden="true"></span>
           {/if}
           <div class="status-strip-text">
-            <span class="sr-only">State:</span>
+            <span class="sr-only">{copy.state.prefix}</span>
             <span class="status-strip-label text-sm font-semibold {view.tone === 'live' || view.tone === 'ok' ? 'text-accent' : view.tone === 'warn' ? 'text-warn' : view.tone === 'bad' ? 'text-bad' : 'text-ink'}">{view.label}</span>
             <span class="status-strip-reason text-label">{view.detail}</span>
           </div>
         </div>
-        <div class="status-strip-fact"><span class="label mb-0">Slots</span><span class="text-sm font-semibold tabular-nums text-ink">{status.jobs.length} / {status.concurrency}</span></div>
+        <div class="status-strip-fact"><span class="label mb-0">{copy.slots.label}</span><span class="text-sm font-semibold tabular-nums text-ink">{status.jobs.length} / {status.concurrency}</span></div>
         {#each ['cpu', 'gpu'] as const as resource}
           {@const reading = resource === 'cpu' ? cpu : gpu}
           <div class="status-strip-fact tabular-nums">
@@ -213,45 +219,45 @@
               {#if reading != null}<LoadMeter {resource} percent={reading} compact />{/if}
             </span>
             {#if resource === 'gpu' && status.metrics?.gpuEngine}
-              <span class="text-xs text-ink-3" data-gpu-engine>{status.metrics.gpuEngine} engine</span>
+              <span class="text-xs text-ink-3" data-gpu-engine>{t(copy.gpu_engine, { engine: status.metrics.gpuEngine })}</span>
             {/if}
           </div>
         {/each}
-        <div class="status-strip-fact status-strip-optional"><span class="label mb-0">Free in {status.storage.kind === 'RAM' ? 'RAM' : status.storage.kind.toLowerCase()}</span><span class="text-sm font-semibold tabular-nums text-ink">{formatSize(status.storage.freeBytes)}</span></div>
+        <div class="status-strip-fact status-strip-optional"><span class="label mb-0">{status.storage.kind === 'RAM' ? copy.free_in_ram : copy.free_in_disk}</span><span class="text-sm font-semibold tabular-nums text-ink">{formatSize(status.storage.freeBytes)}</span></div>
       </section>
 
       {#if status.update}
         <p class="callout tone-info flex flex-wrap items-center gap-x-3 gap-y-1">
           <Icon name="download" class="h-4 w-4" />
-          <span>Optimisarr {status.update.version} is available. This worker runs {status.version}; pull the new sidecar image to stay in step with the server.</span>
-          <a class="focus-ring hit-target inline-flex items-center rounded-sm font-semibold underline" href={status.update.releaseUrl} rel="noreferrer">Release notes</a>
+          <span>{t(copy.update.available, { version: status.update.version, current: status.version })}</span>
+          <a class="focus-ring hit-target inline-flex items-center rounded-sm font-semibold underline" href={status.update.releaseUrl} rel="noreferrer">{copy.update.release_notes}</a>
         </p>
       {/if}
 
       {#if status.pairing.required}
         <div class="grid grid-cols-1 gap-4 md:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)]">
           <section class="card p-5 sm:p-6" aria-labelledby="pair-title">
-            <p class="label">Pairing</p>
-            <h1 id="pair-title" class="text-2xl font-semibold tracking-tight text-ink">Pair {status.name}</h1>
-            <p class="mt-1 text-sm text-ink-2">Connect this worker to your Optimisarr server so it can take encodes the server hands out.</p>
+            <p class="label">{copy.pair.label}</p>
+            <h1 id="pair-title" class="text-2xl font-semibold tracking-tight text-ink">{t(copy.pair.title, { name: status.name })}</h1>
+            <p class="mt-1 text-sm text-ink-2">{copy.pair.intro}</p>
             <!-- Each step's number is an ordinal on a quiet well, not a link, so it reads in ink. -->
             <ol class="mt-4 flex flex-col gap-2.5 text-sm text-ink-2">
-              <li class="flex items-start gap-3"><span class="grid h-5.5 w-5.5 flex-none place-items-center rounded-full bg-sunken text-micro font-semibold tabular-nums text-ink-2 shadow-[var(--inset-1)]">1</span><span>In Optimisarr, open <strong>Settings → Workers</strong> and choose <strong>Pair a sidecar</strong>. Remote workers must be turned on there.</span></li>
-              <li class="flex items-start gap-3"><span class="grid h-5.5 w-5.5 flex-none place-items-center rounded-full bg-sunken text-micro font-semibold tabular-nums text-ink-2 shadow-[var(--inset-1)]">2</span><span>Enter the server address and the eight-digit code it shows. A code lasts five minutes.</span></li>
+              <li class="flex items-start gap-3"><span class="grid h-5.5 w-5.5 flex-none place-items-center rounded-full bg-sunken text-micro font-semibold tabular-nums text-ink-2 shadow-[var(--inset-1)]">1</span><span>{copy.pair.step1_prefix}{' '}<strong>{copy.pair.settings_workers}</strong>{' '}{copy.pair.step1_mid}{' '}<strong>{copy.pair.sidecar_button}</strong>{copy.pair.step1_suffix}</span></li>
+              <li class="flex items-start gap-3"><span class="grid h-5.5 w-5.5 flex-none place-items-center rounded-full bg-sunken text-micro font-semibold tabular-nums text-ink-2 shadow-[var(--inset-1)]">2</span><span>{copy.pair.step2}</span></li>
             </ol>
             <form class="mt-5 flex flex-col gap-4" onsubmit={pair}>
               <div>
-                <label class="label" for="pair-server">Server address</label>
+                <label class="label" for="pair-server">{copy.pair.server_address}</label>
                 {#if configuredServer}
                   <input id="pair-server" class="input font-mono" value={configuredServer} readonly aria-describedby="pair-server-note" />
-                  <p id="pair-server-note" class="mt-1 text-xs text-ink-3">Set by this container's OPTIMISARR_SERVER.</p>
+                  <p id="pair-server-note" class="mt-1 text-xs text-ink-3">{copy.pair.server_env_note}</p>
                 {:else}
                   <input id="pair-server" class="input font-mono" type="url" inputmode="url" autocomplete="url" spellcheck="false"
                     placeholder="https://optimisarr.example.com" bind:value={serverInput} disabled={pairing} />
                 {/if}
               </div>
               <div>
-                <label class="label" for="pair-code">Pairing code</label>
+                <label class="label" for="pair-code">{copy.pair.code}</label>
                 <input id="pair-code" class="input code-input font-mono" inputmode="numeric" autocomplete="one-time-code" spellcheck="false"
                   placeholder="0000 0000" maxlength="9" value={codeInput} disabled={pairing}
                   aria-invalid={pairProblem ? 'true' : undefined} aria-describedby={pairProblem || status.pairing.problem ? 'pair-problem' : undefined}
@@ -262,37 +268,37 @@
               {/if}
               <div class="flex flex-wrap items-center gap-3">
                 <button class="btn btn-primary" type="submit" disabled={!canPair} aria-busy={pairing}>
-                  {#if pairing}<span class="h-2 w-2 animate-pulse rounded-full bg-white" aria-hidden="true"></span>Pairing…{:else}Pair this worker{/if}
+                  {#if pairing}<span class="h-2 w-2 animate-pulse rounded-full bg-white" aria-hidden="true"></span>{copy.pair.busy}{:else}{copy.pair.action}{/if}
                 </button>
                 {#if pairing && !status.capabilities}
-                  <span class="text-xs text-ink-3" role="status">Finishing this machine's hardware check first. The first one can take a minute.</span>
+                  <span class="text-xs text-ink-3" role="status">{copy.pair.hardware_check}</span>
                 {/if}
               </div>
             </form>
           </section>
 
           <section class="card p-5 sm:p-6" aria-labelledby="pair-promise">
-            <p class="label">Once paired</p>
-            <h2 id="pair-promise" class="text-base font-semibold text-ink">Optimisarr stays in charge</h2>
+            <p class="label">{copy.pair.once_paired}</p>
+            <h2 id="pair-promise" class="text-base font-semibold text-ink">{copy.pair.stays_in_charge}</h2>
             <!-- Promises, not states or links, so the glyphs stay quiet: only the verified one wears the ok mark. -->
             <ul class="mt-3.5 flex flex-col gap-3 text-sm text-ink-2">
-              <li class="flex items-start gap-2.5"><Icon name="shield-check" class="mt-0.5 h-4 w-4 flex-none text-ink-3" /><span>This worker only ever receives a copy. It never replaces, moves or deletes a file.</span></li>
-              <li class="flex items-start gap-2.5"><OkMark class="mt-0.5 h-4 w-4" /><span>Every encode it returns is verified on the server before anything changes.</span></li>
-              <li class="flex items-start gap-2.5"><Icon name="server" class="mt-0.5 h-4 w-4 flex-none text-ink-3" /><span>Pause, drain and revoke it from Settings → Workers.</span></li>
+              <li class="flex items-start gap-2.5"><Icon name="shield-check" class="mt-0.5 h-4 w-4 flex-none text-ink-3" /><span>{copy.pair.promise_copy}</span></li>
+              <li class="flex items-start gap-2.5"><OkMark class="mt-0.5 h-4 w-4" /><span>{copy.pair.promise_verified}</span></li>
+              <li class="flex items-start gap-2.5"><Icon name="server" class="mt-0.5 h-4 w-4 flex-none text-ink-3" /><span>{copy.pair.promise_revoke_prefix}{' '}<strong>{copy.pair.settings_workers}</strong>{copy.pair.promise_revoke_suffix}</span></li>
             </ul>
-            <p class="label mt-5">What this machine proved</p>
+            <p class="label mt-5">{copy.pair.proved_here}</p>
             {#if status.capabilities}
-              <div class="flex flex-wrap gap-1.5">{#each status.capabilities.videoEncoders as encoder}<Chip mono>{encoder}</Chip>{:else}<span class="text-sm text-ink-3">No working video encoder was found.</span>{/each}</div>
+              <div class="flex flex-wrap gap-1.5">{#each status.capabilities.videoEncoders as encoder}<Chip mono>{encoder}</Chip>{:else}<span class="text-sm text-ink-3">{copy.pair.no_video_encoder}</span>{/each}</div>
             {:else}
-              <p class="flex items-center gap-2 text-sm text-ink-3"><span class="h-1.5 w-1.5 live-marker animate-pulse rounded-full bg-accent" aria-hidden="true"></span>Running real test encodes…</p>
+              <p class="flex items-center gap-2 text-sm text-ink-3"><span class="h-1.5 w-1.5 live-marker animate-pulse rounded-full bg-accent" aria-hidden="true"></span>{copy.pair.testing_encodes}</p>
             {/if}
           </section>
         </div>
       {:else}
         <section class="card" aria-labelledby="work-title">
-          <PanelHeader title="In flight" id="work-title" as="h1">
+          <PanelHeader title={copy.flight.title} id="work-title" as="h1">
             {#snippet trailing()}
-              <span class="text-xs tabular-nums text-ink-3">{slotSummary}{#if host}{' · for '}<span class="break-all font-mono">{host}</span>{/if}</span>
+              <span class="text-xs tabular-nums text-ink-3">{slotSummary}{#if host}{' · '}{copy.flight.for_host}{' '}<span class="break-all font-mono">{host}</span>{/if}</span>
             {/snippet}
           </PanelHeader>
           {#each status.jobs as job (job.jobId)}
@@ -307,29 +313,29 @@
               </div>
               <div class="min-w-0">
                 <div class="flex flex-wrap items-center gap-2">
-                  <span class="inline-flex items-center gap-1.5 text-micro font-medium text-accent"><span class="h-1.5 w-1.5 live-marker animate-pulse rounded-full bg-accent" aria-hidden="true"></span>{STAGES[step].active}</span>
+                  <span class="inline-flex items-center gap-1.5 text-micro font-medium text-accent"><span class="h-1.5 w-1.5 live-marker animate-pulse rounded-full bg-accent" aria-hidden="true"></span>{stages[step].active}</span>
                   <Chip mono>{job.encoder}</Chip>
-                  {#if job.hardwareDecoder}<Chip tone="accent">GPU decode · <span class="font-mono">{job.hardwareDecoder}</span></Chip>{:else}<Chip tone="muted">Software decode</Chip>{/if}
-                  {#if job.startedAt}<span class="ml-auto text-micro tabular-nums text-ink-3">{sinceLabel(job.startedAt, now)} on this worker</span>{/if}
+                  {#if job.hardwareDecoder}<Chip tone="accent">{copy.flight.gpu_decode} <span class="font-mono">{job.hardwareDecoder}</span></Chip>{:else}<Chip tone="muted">{copy.flight.software_decode}</Chip>{/if}
+                  {#if job.startedAt}<span class="ml-auto text-micro tabular-nums text-ink-3">{t(copy.flight.on_this_worker, { time: sinceLabel(job.startedAt, now) })}</span>{/if}
                 </div>
                 <h2 class="job-title">{job.title}</h2>
-                <div class="progress-track" role="progressbar" aria-label={`Progress for ${job.title}`} aria-valuemin="0" aria-valuemax="100" aria-valuenow={progress != null ? Math.floor(progress) : undefined} aria-valuetext={progress == null ? STAGES[step].doing : undefined}>
+                <div class="progress-track" role="progressbar" aria-label={t(copy.flight.progress_for, { title: job.title })} aria-valuemin="0" aria-valuemax="100" aria-valuenow={progress != null ? Math.floor(progress) : undefined} aria-valuetext={progress == null ? stages[step].doing : undefined}>
                   {#if progress != null}<div class="progress-fill progress-fill-encoding" style:width={`${progress}%`}></div>{:else}<div class="progress-indeterminate"></div>{/if}
                 </div>
                 <div class="readout">
                   {#if progress != null}
-                    <strong>{Math.floor(progress)}% encoded</strong>
+                    <strong>{t(copy.flight.percent_encoded, { percent: Math.floor(progress) })}</strong>
                     <span>{timecode(job.encodedSeconds)} / {timecode(duration)}</span>
                     {#if speed != null}<span>{speed.toFixed(speed < 10 ? 2 : 1)}×</span>{/if}
-                    {#if left != null}<span class="ml-auto">{left < 60 ? `${Math.round(left)}s left` : `~${Math.round(left / 60)} min left`}</span>{/if}
+                    {#if left != null}<span class="ml-auto">{left < 60 ? t(copy.flight.left_seconds, { seconds: Math.round(left) }) : t(copy.flight.left_minutes, { minutes: Math.round(left / 60) })}</span>{/if}
                   {:else if job.stage === 'Encoding' && job.encodedSeconds != null}
-                    <strong>{timecode(job.encodedSeconds)} encoded</strong>
+                    <strong>{t(copy.flight.encoded_time, { time: timecode(job.encodedSeconds) })}</strong>
                   {/if}
                 </div>
-                <p class="text-xs text-ink-3">{STAGES[step].doing}</p>
-                <ol class="job-stages mt-4 max-sm:grid-cols-2" aria-label="Stages on this worker">
-                  {#each STAGES as stage, index}
-                    <li class:stage-done={index < step} class:stage-current={index === step} aria-current={index === step ? 'step' : undefined}>{#if index < step}<OkMark />{:else if index === step}<span class="stage-live" aria-hidden="true"></span>{:else}<span class="stage-pending" aria-hidden="true"></span>{/if}<span class="min-w-0">{stage.label}{#if index < step}<span class="sr-only"> (done)</span>{/if}</span></li>
+                <p class="text-xs text-ink-3">{stages[step].doing}</p>
+                <ol class="job-stages mt-4 max-sm:grid-cols-2" aria-label={copy.flight.stages_label}>
+                  {#each stages as stage, index}
+                    <li class:stage-done={index < step} class:stage-current={index === step} aria-current={index === step ? 'step' : undefined}>{#if index < step}<OkMark />{:else if index === step}<span class="stage-live" aria-hidden="true"></span>{:else}<span class="stage-pending" aria-hidden="true"></span>{/if}<span class="min-w-0">{stage.label}{#if index < step}<span class="sr-only"> {copy.flight.stage_done}</span>{/if}</span></li>
                   {/each}
                 </ol>
                 <div class="mt-4 flex flex-wrap gap-x-4 gap-y-1.5 text-caption tabular-nums text-ink-3">
@@ -338,33 +344,33 @@
                   {#if duration}<span>{timecode(duration)}</span>{/if}
                   {#if job.sourceBytes}<span>{formatSize(job.sourceBytes)}</span>{/if}
                   {#if job.sourceMedia?.pixelFormat}<span class="font-mono">{job.sourceMedia.pixelFormat}</span>{/if}
-                  {#if job.sourceMedia?.audioCodecs}<span>Audio <span class="font-mono">{job.sourceMedia.audioCodecs}</span></span>{/if}
+                  {#if job.sourceMedia?.audioCodecs}<span>{copy.flight.audio} <span class="font-mono">{job.sourceMedia.audioCodecs}</span></span>{/if}
                   {#if job.outputExtension}<span>→ <span class="font-mono">{job.outputExtension.toUpperCase()}</span></span>{/if}
-                  <span>Job {job.jobId}</span>
+                  <span>{t(copy.flight.job_number, { id: job.jobId })}</span>
                 </div>
               </div>
               <figure class="frame" class:audio-spectrum={job.kind === 'Audio'} class:frame-empty={job.previewRevision === 0 && job.kind !== 'Audio'}>
                 {#if job.previewRevision > 0}
-                  <img src={`/api/sidecar/jobs/${job.jobId}/preview?v=${job.previewRevision}`} alt={job.kind === 'Audio' ? `Source audio spectrogram of ${job.title}` : `Latest frame of ${job.title}`} />
-                  <figcaption class="scheme-dark"><span class="h-1.5 w-1.5 live-marker rounded-full bg-accent" aria-hidden="true"></span>{job.kind === 'Audio' ? 'Source spectrum' : 'Live frame'}</figcaption>
+                  <img src={`/api/sidecar/jobs/${job.jobId}/preview?v=${job.previewRevision}`} alt={job.kind === 'Audio' ? t(copy.flight.frame_alt_spectrogram, { title: job.title }) : t(copy.flight.frame_alt_latest, { title: job.title })} />
+                  <figcaption class="scheme-dark"><span class="h-1.5 w-1.5 live-marker rounded-full bg-accent" aria-hidden="true"></span>{job.kind === 'Audio' ? copy.flight.source_spectrum : copy.flight.live_frame}</figcaption>
                 {:else}
-                  <span class="text-xs text-ink-3">{job.kind === 'Audio' ? 'Spectrum appears once encoding starts' : job.stage === 'FetchingSource' ? 'Frames appear once encoding starts' : 'Waiting for a frame'}</span>
+                  <span class="text-xs text-ink-3">{job.kind === 'Audio' ? copy.flight.waiting_spectrum : job.stage === 'FetchingSource' ? copy.flight.waiting_frames : copy.flight.waiting_frame}</span>
                 {/if}
               </figure>
               {#if job.kind === 'Audio'}
-                <p class="spectrum-caption text-xs text-ink-3">Source spectrogram · up to 3 s · frequency 0–24 kHz (log). Brighter colour means stronger signal; verification runs separately.</p>
+                <p class="spectrum-caption text-xs text-ink-3">{copy.flight.spectrum_caption}</p>
               {/if}
             </article>
           {:else}
             <div class="px-5 py-8 text-center">
-              <p class="text-base font-semibold" class:text-accent={status.state === 'Connected'}>{status.state === 'Connected' ? 'Ready for work' : view.label}</p>
+              <p class="text-base font-semibold" class:text-accent={status.state === 'Connected'}>{status.state === 'Connected' ? copy.flight.ready_for_work : view.label}</p>
               <p class="mx-auto mt-1 max-w-xl text-sm text-ink-3">
-                {#if status.state === 'Connected'}Nothing assigned right now. Jobs arrive when a library allows workers and this machine can run its encoder.
-                {:else if status.state === 'Draining'}Taking no new jobs. Resume it from Settings → Workers on the server.
-                {:else if status.state === 'Starting'}Checking the media tools and hardware before accepting jobs.
-                {:else}Check this worker in Settings → Workers on the server, and its container log.{/if}
+                {#if status.state === 'Connected'}{copy.flight.empty_connected}
+                {:else if status.state === 'Draining'}{copy.flight.empty_draining}
+                {:else if status.state === 'Starting'}{copy.flight.empty_starting}
+                {:else}{copy.flight.empty_other}{/if}
               </p>
-              {#if workersPage}<a class="btn mt-4" href={workersPage}>Workers on {host}<Icon name="arrow-up-right" class="h-3.5 w-3.5" /></a>{/if}
+              {#if workersPage}<a class="btn mt-4" href={workersPage}>{t(copy.flight.workers_on, { host: host ?? '' })}<Icon name="arrow-up-right" class="h-3.5 w-3.5" /></a>{/if}
             </div>
           {/each}
         </section>
@@ -372,59 +378,59 @@
 
       <!-- How the work is split, so it is clear what happens here and what never does. -->
       <section class="card" aria-labelledby="flow-title">
-        <PanelHeader title="How this worker helps" id="flow-title" as="h2" />
+        <PanelHeader title={copy.flow.title} id="flow-title" as="h2" />
         <ol class="flow">
-          <li class="flow-server"><Icon name="server" class="h-4 w-4" /><span><strong>Server</strong> picks a job and keeps the original</span></li>
-          {#each STAGES as stage, index}
+          <li class="flow-server"><Icon name="server" class="h-4 w-4" /><span><strong>{copy.flow.server}</strong> {copy.flow.server_picks}</span></li>
+          {#each stages as stage, index}
             {@const active = status.jobs.some((job) => stageIndex(job.stage) === index)}
-            <li class:flow-active={active}><Icon name={index === 0 ? 'download' : index === 1 ? 'film' : index === 2 ? 'search' : 'upload'} class="h-4 w-4" /><span><strong>{stage.label}</strong> {index === 0 ? 'a copy here' : index === 1 ? 'on this hardware' : index === 2 ? 'requested quality and verification checks' : 'the candidate'}</span></li>
+            <li class:flow-active={active}><Icon name={index === 0 ? 'download' : index === 1 ? 'film' : index === 2 ? 'search' : 'upload'} class="h-4 w-4" /><span><strong>{stage.label}</strong> {index === 0 ? copy.flow.copy_here : index === 1 ? copy.flow.on_hardware : index === 2 ? copy.flow.quality_checks : copy.flow.candidate}</span></li>
           {/each}
-          <li class="flow-server"><Icon name="shield-check" class="h-4 w-4" /><span><strong>Server</strong> validates results, then replaces</span></li>
+          <li class="flow-server"><Icon name="shield-check" class="h-4 w-4" /><span><strong>{copy.flow.server}</strong> {copy.flow.server_validates}</span></li>
         </ol>
       </section>
 
       <div class="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
         <section class="card p-5" aria-labelledby="storage-title">
-          <p class="label">Working storage</p>
-          <h2 id="storage-title" class="text-base font-semibold text-ink">{status.storage.kind === 'RAM' ? 'In memory' : 'On disk'}</h2>
-          <p class="mt-3 text-2xl font-semibold tabular-nums tracking-tight text-ink" data-storage-free>{formatSize(status.storage.freeBytes)} <span class="text-sm font-normal text-ink-3">free</span></p>
-          <div class="progress-track mt-3" role="meter" aria-label="Working storage used" aria-valuemin="0" aria-valuemax="100" aria-valuenow={storagePercent}><div class="progress-fill" style:width={`${storagePercent}%`}></div></div>
-          <p class="mt-2 text-xs tabular-nums text-ink-3" data-storage-used>{formatSize(usedStorage)} used of {formatSize(status.storage.totalBytes)} · <span class="break-all font-mono">{status.scratchPath}</span></p>
-          <p class="mt-3 text-xs leading-relaxed text-ink-3">{status.storage.kind === 'RAM' ? 'Source copies and candidates live in RAM while a job runs, and vanish with it.' : 'Source copies and candidates are written here while a job runs, then removed.'}</p>
+          <p class="label">{copy.storage.label}</p>
+          <h2 id="storage-title" class="text-base font-semibold text-ink">{status.storage.kind === 'RAM' ? copy.storage.in_memory : copy.storage.on_disk}</h2>
+          <p class="mt-3 text-2xl font-semibold tabular-nums tracking-tight text-ink" data-storage-free>{formatSize(status.storage.freeBytes)} <span class="text-sm font-normal text-ink-3">{copy.storage.free}</span></p>
+          <div class="progress-track mt-3" role="meter" aria-label={copy.storage.used_aria} aria-valuemin="0" aria-valuemax="100" aria-valuenow={storagePercent}><div class="progress-fill" style:width={`${storagePercent}%`}></div></div>
+          <p class="mt-2 text-xs tabular-nums text-ink-3" data-storage-used>{t(copy.storage.used_of, { used: formatSize(usedStorage), total: formatSize(status.storage.totalBytes) })} · <span class="break-all font-mono">{status.scratchPath}</span></p>
+          <p class="mt-3 text-xs leading-relaxed text-ink-3">{status.storage.kind === 'RAM' ? copy.storage.ram_hint : copy.storage.disk_hint}</p>
         </section>
 
         <section class="card p-5" aria-labelledby="hardware-title">
-          <p class="label">Media hardware</p>
-          <h2 id="hardware-title" class="text-base font-semibold text-ink">Proved on this machine</h2>
+          <p class="label">{copy.hardware.label}</p>
+          <h2 id="hardware-title" class="text-base font-semibold text-ink">{copy.hardware.proved}</h2>
           {#if status.capabilities}
-            <p class="label mt-3">Video encoders</p>
-            <div class="flex flex-wrap gap-1.5">{#each status.capabilities.videoEncoders as encoder}<Chip mono>{encoder}</Chip>{:else}<span class="text-sm text-ink-3">None available</span>{/each}</div>
-            <p class="label mt-3">Audio encoders</p>
-            <div class="flex flex-wrap gap-1.5">{#each status.capabilities.audioEncoders ?? [] as encoder}<Chip mono>{encoder}</Chip>{:else}<span class="text-sm text-ink-3">None reported</span>{/each}</div>
-            <p class="label mt-3">Hardware decode</p>
-            <div class="flex flex-wrap gap-1.5">{#each status.capabilities.hardwareDecoders as decoder}<Chip tone="accent" mono>{decoder}</Chip>{:else}<span class="text-sm text-ink-3">Software only</span>{/each}</div>
-            <p class="label mt-3">Quality measurement</p>
-            <Chip>{status.capabilities.vmaf === 'Cuda' ? 'VMAF · CUDA' : status.capabilities.vmaf === 'Cpu' ? 'VMAF · CPU' : 'Unavailable'}</Chip>
+            <p class="label mt-3">{copy.hardware.video_encoders}</p>
+            <div class="flex flex-wrap gap-1.5">{#each status.capabilities.videoEncoders as encoder}<Chip mono>{encoder}</Chip>{:else}<span class="text-sm text-ink-3">{copy.hardware.none_available}</span>{/each}</div>
+            <p class="label mt-3">{copy.hardware.audio_encoders}</p>
+            <div class="flex flex-wrap gap-1.5">{#each status.capabilities.audioEncoders ?? [] as encoder}<Chip mono>{encoder}</Chip>{:else}<span class="text-sm text-ink-3">{copy.hardware.none_reported}</span>{/each}</div>
+            <p class="label mt-3">{copy.hardware.hardware_decode}</p>
+            <div class="flex flex-wrap gap-1.5">{#each status.capabilities.hardwareDecoders as decoder}<Chip tone="accent" mono>{decoder}</Chip>{:else}<span class="text-sm text-ink-3">{copy.hardware.software_only}</span>{/each}</div>
+            <p class="label mt-3">{copy.hardware.quality_measurement}</p>
+            <Chip>{status.capabilities.vmaf === 'Cuda' ? 'VMAF · CUDA' : status.capabilities.vmaf === 'Cpu' ? 'VMAF · CPU' : copy.hardware.unavailable}</Chip>
           {:else}
-            <p class="mt-3 flex items-center gap-2 text-sm text-ink-3"><span class="h-1.5 w-1.5 live-marker animate-pulse rounded-full bg-accent" aria-hidden="true"></span>Running real test encodes…</p>
+            <p class="mt-3 flex items-center gap-2 text-sm text-ink-3"><span class="h-1.5 w-1.5 live-marker animate-pulse rounded-full bg-accent" aria-hidden="true"></span>{copy.pair.testing_encodes}</p>
           {/if}
         </section>
 
         <section class="card p-5" aria-labelledby="recent-title">
-          <p class="label">Recent</p>
-          <h2 id="recent-title" class="text-base font-semibold text-ink">Since this worker started</h2>
+          <p class="label">{copy.recent.label}</p>
+          <h2 id="recent-title" class="text-base font-semibold text-ink">{copy.recent.since_started}</h2>
           {#if status.recent.length}
             <ul class="mt-3 flex flex-col gap-2.5">
               {#each status.recent as item (item.jobId + item.finishedAt)}
                 <li class="flex items-start gap-2 text-sm">
                   {#if item.delivered}<OkMark class="mt-0.5 h-4 w-4" />{:else}<Icon name="warning" class="mt-0.5 h-4 w-4 flex-none text-warn" />{/if}
-                  <span class="min-w-0 flex-1"><span class="line-clamp-2 break-words text-ink">{item.title}</span><span class="mt-0.5 block text-xs text-ink-3">{item.delivered ? 'Returned to the server' : 'Stopped here; the server has the details'}</span></span>
-                  <span class="whitespace-nowrap text-micro tabular-nums text-ink-3">{sinceLabel(item.finishedAt, now)} ago</span>
+                  <span class="min-w-0 flex-1"><span class="line-clamp-2 break-words text-ink">{item.title}</span><span class="mt-0.5 block text-xs text-ink-3">{item.delivered ? copy.recent.returned : copy.recent.stopped_here}</span></span>
+                  <span class="whitespace-nowrap text-micro tabular-nums text-ink-3">{t(copy.recent.ago, { time: sinceLabel(item.finishedAt, now) })}</span>
                 </li>
               {/each}
             </ul>
           {:else}
-            <p class="mt-3 text-sm text-ink-3">Nothing finished yet. Results are judged on the server, which keeps the full history.</p>
+            <p class="mt-3 text-sm text-ink-3">{copy.recent.empty}</p>
           {/if}
         </section>
       </div>
@@ -440,7 +446,7 @@
         </label>
         <Toggle bind:checked={theme.enhanced} label={i18n.m.settings.colour_blind_mode} />
         <span class="font-mono">{status.name} · v{status.version}</span>
-        <span>This page is read-only apart from pairing. Pause, drain and scheduling live on the server.</span>
+        <span>{copy.footer_note}</span>
       </footer>
     {/if}
   </main>
