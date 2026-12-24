@@ -42,6 +42,23 @@ test('sidecar shows focused RAM and GPU status without server navigation', async
   await noHorizontalScroll(page)
 })
 
+test('the worker page says the same things in Vietnamese once that language is chosen', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('optimisarr:locale', 'vi'))
+  await serve(page, { ...status, state: 'Working', jobs: [job] })
+  await page.goto('/sidecar.html')
+  await expect(page.locator('html')).toHaveAttribute('lang', 'vi')
+  await expect(page.getByText('sidecar Linux', { exact: true })).toBeVisible()
+  await expect(page.getByRole('region', { name: 'Trạng thái worker' })).toContainText('Đang làm việc')
+  await expect(page.locator('[data-gpu-engine]')).toHaveText('engine Video')
+  const card = page.getByRole('article', { name: 'Test clip' })
+  await expect(card.getByText('Đang mã hoá tại đây')).toBeVisible()
+  await expect(card.getByText('Đã mã hoá 12%')).toBeVisible()
+  await expect(card.locator('[aria-current="step"]')).toHaveText('Mã hoá')
+  // Vietnamese runs longer than English; the phone layout must not start scrolling sideways.
+  await page.setViewportSize({ width: 375, height: 812 })
+  await noHorizontalScroll(page)
+})
+
 test('sidecar shows a job with its stage, progress and decode path', async ({ page }) => {
   await serve(page, { ...status, state: 'Working', jobs: [job] })
   await page.goto('/sidecar.html')
