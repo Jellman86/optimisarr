@@ -407,7 +407,7 @@ test('the overview is two grouped lists with body-sized state and quiet icons', 
     await expect(group).toHaveClass(/\bcard\b/)
     expect(await group.locator(':scope > ul > li > button[data-settings-room]').count()).toBeGreaterThan(0)
   }
-  await expect(page.locator('[data-settings-room]')).toHaveCount(7)
+  await expect(page.locator('[data-settings-room]')).toHaveCount(8)
 
   // State is read at body size, never as micro-text, and nothing on a row wears the accent
   // fill: that is kept for the one action that advances the work.
@@ -495,7 +495,7 @@ for (const width of [320, 375, 2560]) {
     await mockSettings(page)
     await page.setViewportSize({ width, height: 900 })
     await page.goto('/#/settings')
-    await expect(page.locator('[data-settings-room]')).toHaveCount(7)
+    await expect(page.locator('[data-settings-room]')).toHaveCount(8)
     expect(await page.locator('main').evaluate(main => main.scrollWidth <= main.clientWidth)).toBe(true)
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
 

@@ -7,7 +7,7 @@ import type { Messages } from './i18n/en.ts'
 export const APP_TITLE = 'Optimisarr'
 
 export type SettingsRoomKey =
-  | 'encoding' | 'superResolution' | 'files' | 'servers' | 'downloads' | 'notifications' | 'workers' | 'system'
+  | 'encoding' | 'superResolution' | 'files' | 'servers' | 'downloads' | 'notifications' | 'workers' | 'system' | 'about'
 
 export const SETTINGS_ROOM_PATHS: Record<SettingsRoomKey, string> = {
   encoding: 'encoding',
@@ -18,6 +18,7 @@ export const SETTINGS_ROOM_PATHS: Record<SettingsRoomKey, string> = {
   notifications: 'notifications',
   workers: 'workers',
   system: 'system',
+  about: 'about',
 }
 
 function cleanPath(path: string): string {
@@ -44,6 +45,7 @@ export function settingsRoomTitle(room: SettingsRoomKey, m: Messages): string {
     notifications: m.settings.room_notifications,
     workers: m.settings.room_workers,
     system: m.settings.room_system,
+    about: m.settings.room_about,
   }
   return titles[room]
 }

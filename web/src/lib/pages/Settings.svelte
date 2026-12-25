@@ -22,7 +22,7 @@
     type ConnectionTestResult,
     type PlexDiscoveredServer,
   } from '../api'
-  import { formatSize } from '../format'
+  import { formatSize, formatVersionLabel } from '../format'
   // `t` is aliased to `tr` here because this component already uses `t`/`c`/`w` as local
   // names for notification-target, connection, and watcher records.
   import { i18n, plural, t as tr } from '../i18n/i18n.svelte'
@@ -44,6 +44,7 @@
   import WorkersPanel from '../components/WorkersPanel.svelte'
   import LoggingPanel from '../components/LoggingPanel.svelte'
   import ArrWebhookPanel from '../components/ArrWebhookPanel.svelte'
+  import AboutPanel from '../components/AboutPanel.svelte'
 
   // Settings is a set of rooms rather than a strip of tabs. The landing page is a grouped list,
   // one row per room, and each row reports what that room is currently set to — so
@@ -57,8 +58,18 @@
 
   const ROOM_ICONS: Record<RoomKey, string> = {
     encoding: 'gpu', superResolution: 'film', files: 'shield-check', servers: 'tv', downloads: 'download',
-    notifications: 'bell', workers: 'server', system: 'sliders',
+    notifications: 'bell', workers: 'server', system: 'sliders', about: 'info',
   }
+
+  const gitHash = typeof __GIT_HASH__ === 'string' ? __GIT_HASH__ : 'unknown'
+  let appVersion = $state<string | null>(null)
+  $effect(() => {
+    api.health().then((health) => (appVersion = health.version)).catch(() => {})
+  })
+  let aboutRoomState = $derived.by(() => {
+    const label = formatVersionLabel(appVersion)
+    return label ? `${label} · ${gitHash}` : tr(i18n.m.app.build, { hash: gitHash })
+  })
 
   // Setup shows one room's forms inside its own page, without the Settings frame around them.
   let { embeddedRoom = null, onEmbeddedChange = undefined, embeddedDraft = $bindable(false) }: {
@@ -727,6 +738,12 @@ let settings = $state<Settings>({
       title: i18n.m.settings.room_system,
       description: i18n.m.settings.room_system_desc,
       state: i18n.m.settings.room_system_state,
+    },
+    {
+      key: 'about' as RoomKey,
+      title: i18n.m.settings.room_about,
+      description: i18n.m.settings.room_about_desc,
+      state: aboutRoomState,
     },
   ])
 
@@ -1882,6 +1899,12 @@ let settings = $state<Settings>({
     </button>
   </ConfigSection>
   </div>
+  {/if}
+
+  {#if openRoom === 'about'}
+    <div class="min-w-0">
+      <AboutPanel />
+    </div>
   {/if}
 
   </div>
