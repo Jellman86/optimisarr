@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { containerLabel, floorTo, formatAbsoluteDateTime, formatDateTime, formatSize, formatSizeChangeBytes, formatSizeChangePercent, formatRelative, interlacedFieldOrder, languageList, mediaTitle, sizeBarShares, sizeChangePercent, sizeChangeStatus } from './format.ts'
+import { containerLabel, floorTo, formatAbsoluteDateTime, formatDateTime, formatSize, formatSizeChangeBytes, formatSizeChangePercent, formatRelative, formatVersionLabel, interlacedFieldOrder, isSemverVersion, languageList, mediaTitle, shortToolVersion, sizeBarShares, sizeChangePercent, sizeChangeStatus } from './format.ts'
 
 const now = new Date('2026-09-25T07:00:00Z')
 
@@ -205,4 +205,22 @@ test('rounding down cuts without falling a step for a binary fraction', () => {
   assert.equal(floorTo(4.999, 1), 4.9)
   assert.equal(floorTo(0.29, 2), 0.29)
   assert.equal(floorTo(5, 1), 5)
+})
+
+test('version labels prefix only numeric releases', () => {
+  assert.equal(isSemverVersion('0.2.31.0'), true)
+  assert.equal(isSemverVersion('audit'), false)
+  assert.equal(isSemverVersion(null), false)
+  assert.equal(formatVersionLabel('0.2.31.0'), 'v0.2.31')
+  assert.equal(formatVersionLabel('0.2.31'), 'v0.2.31')
+  assert.equal(formatVersionLabel('audit'), 'audit')
+  assert.equal(formatVersionLabel(''), null)
+  assert.equal(formatVersionLabel(null), null)
+})
+
+test('short tool version pulls the version token from tool banners', () => {
+  assert.equal(shortToolVersion('ffmpeg version 7.1.4-Jellyfin Copyright (c) 2000-2026 the FFmpeg developers'), '7.1.4-Jellyfin')
+  assert.equal(shortToolVersion('12.76'), '12.76')
+  assert.equal(shortToolVersion('libvmaf filter available'), null)
+  assert.equal(shortToolVersion(null), null)
 })

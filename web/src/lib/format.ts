@@ -202,3 +202,21 @@ const FIELD_SHOWN_FIRST = new Map<string, 'top' | 'bottom' | 'unstated'>([['tt',
 export function interlacedFieldOrder(fieldOrder: string | null | undefined): 'top' | 'bottom' | 'unstated' | null {
   return (fieldOrder && FIELD_SHOWN_FIRST.get(fieldOrder)) || null
 }
+
+/** True when a reported backend version starts with a numeric release string (e.g. "0.2.31.0"). */
+export function isSemverVersion(version: string | null | undefined): boolean {
+  return Boolean(version && /^\d/.test(version))
+}
+
+/** "0.2.31.0" -> "v0.2.31"; non-numeric labels such as "audit" pass through without a "v" prefix. */
+export function formatVersionLabel(version: string | null | undefined): string | null {
+  if (!version) return null
+  return isSemverVersion(version) ? `v${version.split('.').slice(0, 3).join('.')}` : version
+}
+
+/** Extract the compact version token from a tool banner (e.g. "ffmpeg version 7.1.4-Jellyfin ..." -> "7.1.4-Jellyfin"). */
+export function shortToolVersion(raw: string | null | undefined): string | null {
+  if (!raw) return null
+  const match = raw.match(/(?:version\s+)(\d+(?:\.\d+)+(?:-[\w.]+)?)/i) ?? raw.match(/\b(\d+(?:\.\d+)+(?:-[\w.]+)?)\b/)
+  return match ? match[1] : null
+}

@@ -56,6 +56,8 @@ test('settings rooms are read from their URL slug', () => {
   assert.equal(settingsRoomFromPath('/settings/super-resolution/'), 'superResolution')
   assert.equal(settingsRoomFromPath('/settings/download-managers?tab=1'), 'downloads')
   assert.equal(settingsRoomFromPath('/settings/system#logging'), 'system')
+  assert.equal(settingsRoomFromPath('/settings/about'), 'about')
+  assert.equal(settingsRoomFromPath('/settings/about/'), 'about')
   assert.equal(settingsRoomFromPath('/settings/unknown'), null)
   assert.equal(settingsRoomFromPath('/settingsencoding'), null)
   assert.equal(settingsRoomFromPath('encoding'), null)

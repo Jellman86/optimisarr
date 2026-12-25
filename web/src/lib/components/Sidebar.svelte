@@ -3,6 +3,7 @@
   import { activity } from '../stores/activity.svelte'
   import { counts } from '../stores/counts.svelte'
   import { api } from '../api'
+  import { formatVersionLabel } from '../format'
   import { i18n, t } from '../i18n/i18n.svelte'
   import { showsActiveWork } from '../route-meta'
   import BrandMark from './BrandMark.svelte'
@@ -20,8 +21,8 @@
   $effect(() => {
     api.health().then((health) => (version = health.version)).catch(() => {})
   })
-  // "0.2.0.0" -> "v0.2.0" for display.
-  let versionLabel = $derived(version ? `v${version.split('.').slice(0, 3).join('.')}` : null)
+  // "0.2.0.0" -> "v0.2.0" for display; non-numeric labels like "audit" stay unprefixed.
+  let versionLabel = $derived(formatVersionLabel(version))
 
   $effect(() => counts.start())
 
@@ -119,13 +120,15 @@
   {#if !railCollapsed}
     <!-- The running version and the build it came from, under the name rather than in the foot:
          they are the first thing anyone is asked for when something looks wrong. -->
-    <a
-      href="https://github.com/jellman86/optimisarr/commits/{gitHash}"
-      target="_blank"
-      rel="noopener noreferrer"
+    <button
+      type="button"
       class="mb-2 ml-[5rem] mr-3 self-start rounded px-1 font-mono text-micro text-ink-3 transition-colors hover:text-accent focus-ring"
       title={version ? t(i18n.m.app.version_build, { version, hash: gitHash }) : t(i18n.m.app.build, { hash: gitHash })}
-    >{versionLabel ? `${versionLabel} · ${gitHash}` : `build ${gitHash}`}</a>
+      onclick={() => {
+        router.go('/settings/about')
+        layout.closeMobile()
+      }}
+    >{versionLabel ? `${versionLabel} · ${gitHash}` : t(i18n.m.app.build, { hash: gitHash })}</button>
   {/if}
 
   <!-- Nav -->

@@ -199,7 +199,7 @@ test('Quick Jump lists every page, every settings room and each library, and onl
   ])
   assert.deepEqual(items.filter((item) => item.group === 'settings').map((item) => item.path), [
     '/settings/encoding', '/settings/super-resolution', '/settings/files', '/settings/media-servers',
-    '/settings/download-managers', '/settings/notifications', '/settings/workers', '/settings/system',
+    '/settings/download-managers', '/settings/notifications', '/settings/workers', '/settings/system', '/settings/about',
   ])
   assert.deepEqual(items.filter((item) => item.group === 'libraries').map((item) => item.path), ['/libraries/1/configure', '/libraries/4/configure'])
   assert.equal(items.find((item) => item.path === '/queue')?.chord, 'q')
@@ -211,7 +211,7 @@ test('Quick Jump lists every page, every settings room and each library, and onl
 test('Quick Jump works without libraries when they could not be loaded', () => {
   const items = quickJumpItems(en)
   assert.equal(items.filter((item) => item.group === 'libraries').length, 0)
-  assert.equal(items.length, 16)
+  assert.equal(items.length, 17)
 })
 
 test('Quick Jump filters by every word typed, ignoring case and accents', () => {
