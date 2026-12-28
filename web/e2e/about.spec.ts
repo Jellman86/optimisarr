@@ -126,6 +126,7 @@ test('Copy diagnostics falls back to selection copy when navigator.clipboard is 
 
 test('Copy diagnostics reveals selectable fallback text when copying is blocked', async ({ page }) => {
   const unexpected = await mockApp(page)
+  await page.setViewportSize({ width: 390, height: 844 })
   await page.addInitScript(() => {
     Object.defineProperty(navigator, 'clipboard', { configurable: true, value: undefined })
     document.execCommand = () => false
@@ -144,6 +145,7 @@ test('Copy diagnostics reveals selectable fallback text when copying is blocked'
   const selected = await manual.evaluate((area: HTMLTextAreaElement) => area.value.slice(area.selectionStart, area.selectionEnd))
   expect(selected).toBe(await manual.inputValue())
   // Selecting must not scroll the version, the first thing anyone needs, out of sight.
+  expect(await manual.evaluate((area) => area.scrollHeight > area.clientHeight)).toBe(true)
   expect(await manual.evaluate((area) => area.scrollTop)).toBe(0)
   const axe = await new AxeBuilder({ page }).include('main').analyze()
   expect(axe.violations).toEqual([])
@@ -174,7 +176,7 @@ test('The language grid is one tab stop and the arrow keys move through it', asy
   expect([...unexpected]).toEqual([])
 })
 
-for (const [locale, freed] of [['en', /^[\d.,]+ \w+ freed$/], ['pl', /^zwolniono [\d.,]+ \w+$/], ['ru', /^Освобождено [\d.,]+ \S+$/]] as const) {
+for (const [locale, freed] of [['en', /^[\d.,]+ \w+ freed$/], ['pl', /^Zwolniono [\d.,]+ \w+$/], ['ru', /^Освобождено [\d.,]+ \S+$/]] as const) {
   test(`The space freed reads as one phrase in ${locale}`, async ({ page }) => {
     const unexpected = await mockApp(page)
     await page.addInitScript((code) => localStorage.setItem('optimisarr:locale', code), locale)
@@ -230,6 +232,7 @@ test('About page degrades honestly when health and stats fail', async ({ page })
   await expect(page.locator('#about-identity-heading + span')).toHaveCount(0)
   await expect(page.locator('#about-pipeline')).not.toContainText('Tracked:')
   await expect(page.locator('#about-pipeline')).not.toContainText('Quarantine:')
+  await expect(page.locator('aside').getByRole('button', { name: /^build \S+ · About$/ })).toBeVisible()
   expect([...unexpected]).toEqual([])
 })
 
@@ -257,6 +260,12 @@ test('A released version links to its own release notes, and an empty server sho
   await expect(page.locator('#about-links').getByRole('link', { name: /Release notes/ })).toHaveAttribute('href', 'https://github.com/Jellman86/optimisarr/releases/tag/v0.2.31')
   await expect(page.locator('#about-pipeline')).toContainText('Tracked: 0')
   await expect(page.getByTestId('about-space-freed')).toHaveCount(0)
+  // A shortened version is followed by the exact one.
+  await page.evaluate(() => {
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async (text: string) => { document.body.dataset.copied = text } } })
+  })
+  await page.getByRole('button', { name: 'Copy diagnostics' }).click()
+  await expect(page.locator('body')).toHaveAttribute('data-copied', /^Optimisarr: v0\.2\.31 \(0\.2\.31\.0\)\n/)
   expect([...unexpected]).toEqual([])
 })
 
@@ -272,8 +281,61 @@ for (const locale of ['de', 'pl', 'ru'] as const) {
     const phone = await measure(page)
     expect(phone.documentOverflow).toBeLessThanOrEqual(2)
     expect(phone.mainOverflow).toBeLessThanOrEqual(2)
+    const languageHeights = await page.locator('#about-languages label').evaluateAll((labels) => labels.map((label) => label.getBoundingClientRect().height))
+    expect(languageHeights).toHaveLength(11)
+    expect(Math.min(...languageHeights)).toBeGreaterThanOrEqual(44)
     const axe = await new AxeBuilder({ page }).include('main').analyze()
     expect(axe.violations).toEqual([])
     expect([...unexpected]).toEqual([])
   })
 }
+
+test('A language that cannot load leaves the current one selected and says so', async ({ page }) => {
+  const unexpected = await mockApp(page)
+  const errors: string[] = []
+  page.on('pageerror', (error) => errors.push(error.message))
+  await page.route('**/i18n/fr.ts*', (route) => route.abort())
+  await page.goto('/#/settings/about')
+  const languages = page.locator('#about-languages')
+  await languages.getByRole('radio', { name: 'Français' }).click()
+
+  await expect(languages.getByRole('alert')).toHaveText('That language couldn’t load. Reload the page and try again.')
+  await expect(languages.getByRole('radio', { name: 'English' })).toBeChecked()
+  await expect(languages.locator('.choice-selected')).toHaveText('English')
+  await expect(page.locator('html')).toHaveAttribute('lang', 'en')
+
+  // Another language still works, and clears the message.
+  await languages.getByRole('radio', { name: 'Deutsch' }).click()
+  await expect(page.locator('html')).toHaveAttribute('lang', 'de')
+  await expect(languages.getByRole('alert')).toHaveCount(0)
+  expect(errors).toEqual([])
+  expect([...unexpected]).toEqual([])
+})
+
+test('A language that is slow to load is shown as the one chosen, once', async ({ page }) => {
+  const unexpected = await mockApp(page)
+  let release = () => {}
+  const held = new Promise<void>((resolve) => { release = resolve })
+  await page.route('**/i18n/de.ts*', async (route) => { await held; await route.continue() })
+  await page.goto('/#/settings/about')
+  const languages = page.locator('#about-languages')
+  await languages.getByRole('radio', { name: 'Deutsch' }).click()
+  await expect(languages.getByRole('radio', { name: 'Deutsch' })).toBeChecked()
+  await expect(languages.locator('.choice-selected')).toHaveText('Deutsch')
+  release()
+  await expect(page.locator('html')).toHaveAttribute('lang', 'de')
+  await expect(languages.locator('.choice-selected')).toHaveText('Deutsch')
+  expect([...unexpected]).toEqual([])
+})
+
+test('The sidebar version is easy to tap in the phone menu', async ({ page }) => {
+  const unexpected = await mockApp(page)
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.goto('/#/settings')
+  await page.getByRole('button', { name: 'Open menu' }).click()
+  const version = page.locator('aside').getByRole('button', { name: /^audit · \S+ · About$/ })
+  await expect(version).toBeInViewport()
+  const tapHeight = await version.evaluate((button) => parseFloat(getComputedStyle(button, '::after').height) || button.getBoundingClientRect().height)
+  expect(tapHeight).toBeGreaterThanOrEqual(44)
+  expect([...unexpected]).toEqual([])
+})

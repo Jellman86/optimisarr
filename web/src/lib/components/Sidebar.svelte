@@ -123,7 +123,7 @@
          they are the first thing anyone is asked for when something looks wrong. -->
     <button
       type="button"
-      class="mb-2 ml-[5rem] mr-3 self-start rounded px-1 font-mono text-micro text-ink-3 transition-colors hover:text-accent focus-ring"
+      class="touch-area mb-2 ml-[5rem] mr-3 self-start rounded px-1 font-mono text-micro text-ink-3 transition-colors hover:text-accent focus-ring"
       title={`${version ? t(i18n.m.app.version_build, { version, hash: gitHash }) : t(i18n.m.app.build, { hash: gitHash })} · ${i18n.m.settings.room_about}`}
       aria-label={`${versionText} · ${i18n.m.settings.room_about}`}
       onclick={() => {

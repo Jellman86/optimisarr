@@ -100,7 +100,7 @@
   }
 
   function selectLocale(code: string) {
-    i18n.set(code)
+    void i18n.set(code)
     open = false
     query = ''
     trigger.focus()

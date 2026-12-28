@@ -1918,6 +1918,18 @@ p {
 }
 
 @media (forced-colors: active) {
+  /* Tints and shadows are dropped here, and they are all that marks out a field or a callout. */
+  .input,
+  .callout {
+    outline: 1px solid CanvasText;
+    outline-offset: -1px;
+  }
+  .input:focus {
+    outline: 2px solid Highlight;
+  }
+  .input:disabled {
+    outline-color: GrayText;
+  }
   :is([role="option"][aria-selected="true"], .filter-toggle[aria-pressed="true"], .choice-selected, .nav-button-active, .filter-pill-on, .segment-on) {
     outline: 2px solid Highlight;
     outline-offset: -3px;

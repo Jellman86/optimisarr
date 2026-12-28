@@ -454,11 +454,20 @@ test('the presets say plainly that they are not the only options, and where the 
   const more = form.locator('[data-setup-more-options]')
   await expect(more).toContainText('These aren’t your only options')
   await expect(more).toContainText('without re-encoding')
-  await expect(more).toContainText('Libraries → Configure')
-  // It is read out with the question, and is as large as the options it follows.
-  await expect(form.getByRole('group', { name: 'How should its video be made smaller?' })).toHaveAccessibleDescription(/These aren’t your only options/)
+  // Configure offers four presets and setup shows three of them.
+  await expect(more).toContainText('one more preset')
+  await expect(more).toContainText('Libraries → ⋯ → Configure')
+  // The heading is read out with the question; the detail is left to be read in its place.
+  await expect(form.getByRole('group', { name: 'How should its video be made smaller?' })).toHaveAccessibleDescription('These aren’t your only options')
+  // Heading and text are as large as those of the options they follow.
   const size = (locator: Locator) => locator.evaluate((element) => parseFloat(getComputedStyle(element).fontSize))
+  expect(await size(more.locator('p').first())).toBeGreaterThanOrEqual(await size(form.getByText('Balanced', { exact: true })))
   expect(await size(more.locator('p').last())).toBeGreaterThanOrEqual(await size(form.locator('#setup-preset-ConservativeHevc')))
+
+  // High-contrast mode drops tints and shadows, so the note and the fields need a real edge.
+  await page.emulateMedia({ forcedColors: 'active' })
+  await expect(more).toHaveCSS('outline-style', 'solid')
+  await expect(form.getByLabel('Name')).toHaveCSS('outline-style', 'solid')
 
   await form.getByRole('group', { name: 'What’s in it' }).getByRole('button', { name: 'Music', exact: true }).click()
   await expect(more).toHaveCount(0)

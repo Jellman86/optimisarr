@@ -4,7 +4,7 @@
   import { copyText } from '../clipboard'
   import { contributors } from '../contributors'
   import { formatSize, formatVersionLabel, isSemverVersion, shortToolVersion } from '../format'
-  import { AVAILABLE_LOCALES, i18n, plural, t } from '../i18n/i18n.svelte'
+  import { AVAILABLE_LOCALES, i18n, plural, t, type LocaleCode } from '../i18n/i18n.svelte'
   import { activity } from '../stores/activity.svelte'
   import { router, theme } from '../stores/ui.svelte'
   import BrandCanvas from './BrandCanvas.svelte'
@@ -24,6 +24,9 @@
   let copyState = $state<'idle' | 'copied' | 'failed'>('idle')
   let lastDiagnostics = $state('')
   let copyTimer: ReturnType<typeof setTimeout> | null = null
+  // The language in use, or the one just chosen while its text is still on the way.
+  let chosenLocale = $derived(i18n.locale)
+  let languageFailed = $state(false)
 
   $effect(() => {
     let alive = true
@@ -41,6 +44,16 @@
       if (copyTimer) clearTimeout(copyTimer)
     }
   })
+
+  async function chooseLanguage(code: LocaleCode) {
+    chosenLocale = code
+    languageFailed = false
+    // Let the choice reach the page first, so that undoing it moves the radio back too.
+    await tick()
+    if (await i18n.set(code)) return
+    chosenLocale = i18n.locale
+    languageFailed = true
+  }
 
   const isSemver = $derived(isSemverVersion(health?.version))
   const versionLabel = $derived(formatVersionLabel(health?.version))
@@ -255,7 +268,7 @@
       <div class="surface-sunken px-3.5 py-3">
         <dt class="text-caption text-ink-3">{i18n.m.about.version_label}</dt>
         <dd class="mt-1 font-mono text-ink tabular-nums">
-          {health?.version ?? i18n.m.about.version_unknown}
+          {health?.version || i18n.m.about.version_unknown}
         </dd>
       </div>
       <div class="surface-sunken px-3.5 py-3">
@@ -444,20 +457,21 @@
       aria-labelledby="about-languages-heading"
     >
       {#each AVAILABLE_LOCALES as locale (locale.code)}
-        {@const active = locale.code === i18n.locale}
-        <label class="choice flex min-w-0 items-center gap-2 rounded-field px-3 py-2 text-xs {active ? 'choice-selected' : 'text-ink'}">
+        {@const active = locale.code === chosenLocale}
+        <label class="choice touch-target flex min-w-0 items-center gap-2 rounded-field px-3 py-2 text-xs {active ? 'choice-selected' : 'text-ink'}">
           <input
             class="radio"
             type="radio"
             name="about-language"
             value={locale.code}
             checked={active}
-            onchange={() => i18n.set(locale.code)}
+            onchange={() => chooseLanguage(locale.code)}
           />
           <LanguageFlag code={locale.code} />
           <span class="truncate font-medium">{locale.name}</span>
         </label>
       {/each}
     </div>
+    {#if languageFailed}<p class="callout tone-bad mt-3" role="alert">{i18n.m.about.languages_failed}</p>{/if}
   </ConfigSection>
 </div>
