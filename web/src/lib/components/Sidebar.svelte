@@ -23,6 +23,7 @@
   })
   // "0.2.0.0" -> "v0.2.0" for display; non-numeric labels like "audit" stay unprefixed.
   let versionLabel = $derived(formatVersionLabel(version))
+  const versionText = $derived(versionLabel ? `${versionLabel} · ${gitHash}` : t(i18n.m.app.build, { hash: gitHash }))
 
   $effect(() => counts.start())
 
@@ -123,12 +124,13 @@
     <button
       type="button"
       class="mb-2 ml-[5rem] mr-3 self-start rounded px-1 font-mono text-micro text-ink-3 transition-colors hover:text-accent focus-ring"
-      title={version ? t(i18n.m.app.version_build, { version, hash: gitHash }) : t(i18n.m.app.build, { hash: gitHash })}
+      title={`${version ? t(i18n.m.app.version_build, { version, hash: gitHash }) : t(i18n.m.app.build, { hash: gitHash })} · ${i18n.m.settings.room_about}`}
+      aria-label={`${versionText} · ${i18n.m.settings.room_about}`}
       onclick={() => {
         router.go('/settings/about')
         layout.closeMobile()
       }}
-    >{versionLabel ? `${versionLabel} · ${gitHash}` : t(i18n.m.app.build, { hash: gitHash })}</button>
+    >{versionText}</button>
   {/if}
 
   <!-- Nav -->

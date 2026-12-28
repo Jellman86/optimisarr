@@ -1,6 +1,8 @@
 <script lang="ts">
+  import { tick } from 'svelte'
   import { api, type Health, type Stats, type ToolCheck } from '../api'
   import { copyText } from '../clipboard'
+  import { contributors } from '../contributors'
   import { formatSize, formatVersionLabel, isSemverVersion, shortToolVersion } from '../format'
   import { AVAILABLE_LOCALES, i18n, plural, t } from '../i18n/i18n.svelte'
   import { activity } from '../stores/activity.svelte'
@@ -14,6 +16,8 @@
   const gitHash = typeof __GIT_HASH__ === 'string' ? __GIT_HASH__ : 'unknown'
 
   let panelEl = $state<HTMLDivElement | null>(null)
+  let copyButton = $state<HTMLButtonElement | null>(null)
+  let manualCopy = $state<HTMLTextAreaElement | null>(null)
   let health = $state<Health | null>(null)
   let stats = $state<Stats | null>(null)
   let tools = $state<ToolCheck[] | null>(null)
@@ -97,21 +101,6 @@
     },
   ])
 
-  // Mirrors GitHub contributors and CHANGELOG credits (excluding bots); update on releases.
-  const contributors: ReadonlyArray<{ login: string; role: 'maintainer' | 'code' | 'testing' }> = [
-    { login: 'Jellman86', role: 'maintainer' },
-    { login: 'smidley', role: 'code' },
-    { login: 'Sonnyvitus', role: 'code' },
-    { login: 'gnolnos', role: 'code' },
-    { login: 'ModestoHagney', role: 'code' },
-    { login: 'arbaleast', role: 'code' },
-    { login: 'balfourwong', role: 'code' },
-    { login: 'skeketo', role: 'testing' },
-    { login: 'maxs-rose', role: 'testing' },
-    { login: 'Blorti', role: 'testing' },
-    { login: 'shapeshiftyr', role: 'testing' },
-  ]
-
   const stack = $derived([
     { name: 'FFmpeg & libvmaf', role: i18n.m.about.stack_ffmpeg, version: detectedToolVersion('ffmpeg') },
     { name: 'ExifTool', role: i18n.m.about.stack_exiftool, version: detectedToolVersion('exiftool') },
@@ -144,7 +133,7 @@
   // Always English so pasted diagnostics read cleanly in upstream issue reports.
   function diagnosticsText(): string {
     const lines = [
-      `Optimisarr: ${versionLabel ?? 'unavailable'}${health?.version ? ` (${health.version})` : ''}`,
+      `Optimisarr: ${versionLabel ?? 'unavailable'}${health?.version && health.version !== versionLabel ? ` (${health.version})` : ''}`,
       `Build: ${gitHash}`,
       `Health endpoint: ${health?.status ?? 'unreachable'}`,
       `Checked: ${new Date().toISOString()}`,
@@ -171,7 +160,18 @@
     } catch {
       // Keep the manual copy box open until the user copies successfully or dismisses it.
       copyState = 'failed'
+      await tick()
+      manualCopy?.focus()
+      manualCopy?.select()
+      // Selecting scrolls to the end, which would hide the version on the first line.
+      if (manualCopy) manualCopy.scrollTop = 0
     }
+  }
+
+  async function closeManualCopy() {
+    copyState = 'idle'
+    await tick()
+    copyButton?.focus()
   }
 </script>
 
@@ -203,7 +203,7 @@
       </div>
 
       <div class="flex flex-none flex-col items-stretch sm:items-end">
-        <button type="button" class="btn w-full whitespace-nowrap sm:w-auto" onclick={copyDiagnostics}>
+        <button bind:this={copyButton} type="button" class="btn w-full whitespace-nowrap sm:w-auto" onclick={copyDiagnostics}>
           <Icon
             name={copyState === 'failed' ? 'warning' : copyState === 'copied' ? 'check' : 'copies'}
             class="h-4 w-4"
@@ -222,17 +222,27 @@
 
     {#if copyState === 'failed' && lastDiagnostics}
       <div class="surface-sunken mt-4 p-3.5" data-testid="about-diagnostics-fallback">
-        <p class="text-caption text-ink-2">{i18n.m.about.diagnostics_manual_hint}</p>
-        <pre class="mt-2 select-all overflow-x-auto rounded-field bg-panel px-3 py-2 font-mono text-caption text-ink whitespace-pre-wrap break-words">{lastDiagnostics}</pre>
+        <div class="flex items-start justify-between gap-3">
+          <label for="about-diagnostics-text" class="text-caption text-ink-2">{i18n.m.about.diagnostics_manual_hint}</label>
+          <button type="button" class="btn flex-none" onclick={closeManualCopy}>{i18n.m.common.close}</button>
+        </div>
+        <textarea
+          bind:this={manualCopy}
+          id="about-diagnostics-text"
+          class="input mt-2 w-full resize-y font-mono text-caption"
+          rows="11"
+          readonly
+          spellcheck="false"
+          value={lastDiagnostics}
+        ></textarea>
       </div>
     {/if}
 
     {#if hasServerSummary && stats}
       <div class="hairline-t mt-5 flex flex-wrap items-baseline justify-between gap-x-6 gap-y-2 pt-4">
-        <div class="flex flex-wrap items-baseline gap-2">
-          <span class="text-display font-bold tracking-tight text-accent-strong tabular-nums">{formatSize(stats.bytesSaved)}</span>
-          <span class="text-caption font-medium text-ink-3">{i18n.m.about.metric_saved}</span>
-        </div>
+        <p class="text-xl font-semibold tracking-tight text-accent-strong tabular-nums" data-testid="about-space-freed">
+          {t(i18n.m.dashboard.savings_freed, { size: formatSize(stats.bytesSaved) })}
+        </p>
         <div class="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-ink-2 tabular-nums">
           <span>{i18n.m.about.metric_optimised}: <strong class="font-semibold text-ink">{stats.filesOptimised.toLocaleString()}</strong></span>
           <span>{i18n.m.about.metric_libraries}: <strong class="font-semibold text-ink">{stats.libraries.toLocaleString()}</strong></span>
@@ -435,21 +445,18 @@
     >
       {#each AVAILABLE_LOCALES as locale (locale.code)}
         {@const active = locale.code === i18n.locale}
-        <button
-          type="button"
-          role="radio"
-          aria-checked={active}
-          class="focus-ring-inset flex min-w-0 items-center justify-between gap-2 rounded-field px-3 py-2 text-left text-xs transition-colors {active ? 'bg-accent-soft text-accent-strong' : 'surface-sunken text-ink hover:bg-lit'}"
-          onclick={() => i18n.set(locale.code)}
-        >
-          <span class="flex min-w-0 items-center gap-2">
-            <LanguageFlag code={locale.code} />
-            <span class="truncate font-medium">{locale.name}</span>
-          </span>
-          {#if active}
-            <Icon name="check" class="h-3.5 w-3.5 shrink-0" />
-          {/if}
-        </button>
+        <label class="choice flex min-w-0 items-center gap-2 rounded-field px-3 py-2 text-xs {active ? 'choice-selected' : 'text-ink'}">
+          <input
+            class="radio"
+            type="radio"
+            name="about-language"
+            value={locale.code}
+            checked={active}
+            onchange={() => i18n.set(locale.code)}
+          />
+          <LanguageFlag code={locale.code} />
+          <span class="truncate font-medium">{locale.name}</span>
+        </label>
       {/each}
     </div>
   </ConfigSection>

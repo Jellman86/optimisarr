@@ -89,6 +89,7 @@
   const w = $derived(i18n.m.wizard)
   const encoderNames: Record<SetupRecommendation['encoderMode'], string> = { Cpu: 'CPU', NvidiaNvenc: 'NVIDIA NVENC', AmdAmf: 'AMD AMF', IntelQsv: 'Intel Quick Sync', Vaapi: 'VAAPI' }
   const stepNames = $derived([w.step_machine, w.step_library, w.step_apps, w.step_files, w.step_try])
+  const configurePlace = $derived(`${i18n.m.nav.libraries} → ${i18n.m.libraries.configure}`)
   const settingsPlace = $derived(`${i18n.m.nav.settings} → ${i18n.m.settings.room_files}`)
   const missingTools = $derived(tools.filter((tool) => tool.required && !tool.available).map((tool) => tool.name))
   const requiredToolsReady = $derived(tools.length > 0 && missingTools.length === 0)
@@ -742,7 +743,7 @@
                 </div>
               </div>
               {#if isVideoLibrary(form.mediaType)}
-                <fieldset>
+                <fieldset aria-describedby="setup-more-options">
                   <legend class="label">{w.preset_legend}</legend>
                   <div class="grid gap-2">
                     {#each presets as preset (preset.profile)}
@@ -757,7 +758,15 @@
                       </label>
                     {/each}
                   </div>
-                  <p class="mt-2 text-xs leading-5 text-ink-3">{w.preset_more}</p>
+                  <!-- As large as the presets it follows: in small print it was missed, and three
+                       presets looked like everything Optimisarr can do. -->
+                  <div id="setup-more-options" class="callout tone-info mt-2 flex items-start gap-3" data-setup-more-options>
+                    <Icon name="sliders" class="mt-1 h-4 w-4 flex-none" />
+                    <div class="min-w-0">
+                      <p class="font-semibold text-ink">{w.preset_more_title}</p>
+                      <p class="mt-1 text-sm leading-6 text-ink-2">{t(w.preset_more, { place: configurePlace })}</p>
+                    </div>
+                  </div>
                 </fieldset>
               {/if}
               <LibrarySummary lines={summaryLines} headingId="setup-summary-heading" intro={t(w.summary_heading, { name: form.name.trim() || w.summary_unnamed })} />

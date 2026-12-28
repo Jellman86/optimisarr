@@ -1,4 +1,4 @@
-import { expect, test, type Page, type Route } from '@playwright/test'
+import { expect, test, type Locator, type Page, type Route } from '@playwright/test'
 import AxeBuilder from '@axe-core/playwright'
 
 const settings = {
@@ -272,6 +272,20 @@ for (const locale of ['en', 'de', 'es', 'fr', 'it', 'ja', 'pl', 'pt', 'ru', 'vi'
   })
 }
 
+for (const locale of ['en', 'de', 'es', 'fr', 'it', 'ja', 'pl', 'pt', 'ru', 'vi', 'zh']) {
+  test(`${locale} library step fits a 390px viewport and names where the other options are`, async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.addInitScript((value) => localStorage.setItem('optimisarr:locale', value), locale)
+    await mockSetup(page, { currentStep: 2, libraries: [] })
+    await page.goto('/')
+    await expect(page.locator('html')).toHaveAttribute('lang', locale)
+    const more = page.locator('[data-setup-more-options]')
+    await expect(more).toContainText(' → ')
+    await expect(more).not.toContainText('{place}')
+    await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
+  })
+}
+
 test('the five steps are named for what each one asks', async ({ page }) => {
   await mockSetup(page, { currentStep: 1 })
   await page.goto('/')
@@ -431,6 +445,23 @@ test('a library is three fields and one preset, summarised from what will be sav
   await expect(page.locator('[data-setup-library-form]')).toHaveCount(0)
   await expect(page.getByRole('button', { name: 'Add another library' })).toBeVisible()
   await expect(next(page)).toBeEnabled()
+})
+
+test('the presets say plainly that they are not the only options, and where the rest are', async ({ page }) => {
+  await mockSetup(page, { currentStep: 2, libraries: [] })
+  await page.goto('/')
+  const form = page.locator('[data-setup-library-form]')
+  const more = form.locator('[data-setup-more-options]')
+  await expect(more).toContainText('These aren’t your only options')
+  await expect(more).toContainText('without re-encoding')
+  await expect(more).toContainText('Libraries → Configure')
+  // It is read out with the question, and is as large as the options it follows.
+  await expect(form.getByRole('group', { name: 'How should its video be made smaller?' })).toHaveAccessibleDescription(/These aren’t your only options/)
+  const size = (locator: Locator) => locator.evaluate((element) => parseFloat(getComputedStyle(element).fontSize))
+  expect(await size(more.locator('p').last())).toBeGreaterThanOrEqual(await size(form.locator('#setup-preset-ConservativeHevc')))
+
+  await form.getByRole('group', { name: 'What’s in it' }).getByRole('button', { name: 'Music', exact: true }).click()
+  await expect(more).toHaveCount(0)
 })
 
 test('a music library is not asked how its video should be made smaller', async ({ page }) => {
