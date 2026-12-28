@@ -79,19 +79,30 @@ function createI18n() {
   let messages = $state<Messages>(en)
   let loadSequence = 0
 
-  async function apply(code: LocaleCode, persist: boolean) {
+  // Resolves to false only when the language could not load, which leaves the one on screen in
+  // place. A choice overtaken by a newer one has nothing to report.
+  async function apply(code: LocaleCode, persist: boolean): Promise<boolean> {
     const sequence = ++loadSequence
-    const loaded = await LOADERS[code]()
-    if (sequence !== loadSequence) return
+    let loaded: Messages
+    try {
+      loaded = await LOADERS[code]()
+    } catch {
+      if (sequence !== loadSequence) return true
+      // The language found at start-up is declared before it loads, so take that back.
+      setDocumentLanguage(locale)
+      return false
+    }
+    if (sequence !== loadSequence) return true
     locale = code
     messages = loaded
     setDocumentLanguage(code)
-    if (!persist) return
+    if (!persist) return true
     try {
       localStorage.setItem(STORAGE_KEY, code)
     } catch {
       // Persisting the choice is best-effort; the in-memory selection still applies.
     }
+    return true
   }
 
   const initial = detectInitial()
@@ -113,9 +124,9 @@ function createI18n() {
     get m(): Messages {
       return messages
     },
-    set(code: string) {
-      if (!isLocale(code)) return
-      void apply(code, true)
+    // Resolves to whether the choice could be honoured; it never rejects.
+    async set(code: string): Promise<boolean> {
+      return isLocale(code) && apply(code, true)
     },
   }
 }
