@@ -68,6 +68,9 @@ read from in its `MECHANICS.md` file:
 | Remux / cleanup | copied | MKV | no re-encode, no minimum size |
 | Scott's settings | HEVC | MP4 | CRF 24, stereo, audio AAC 96 kbps |
 
+The HEVC and H.264 profiles write MP4; when a film carries picture subtitles, such as the ones on
+a Blu-ray, the desktop app writes MKV instead so those subtitles are not lost, as the server does.
+
 Shared rules: a video needs to be at least 200 MB before a re-encode is worth
 it; audio is re-encoded only when it is lossless or at least 25 % of its bitrate
 would go; photos are written as JPEG at quality 80 and must be at least 200 KiB.
