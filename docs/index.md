@@ -24,6 +24,7 @@ verifies each output, and keeps originals in quarantine until you approve purge.
 - [Run the NVIDIA quality comparison](setup/nvenc-quality-comparison.md) - create an anonymous NVENC benchmark report without changing the supplied clips.
 - [Running behind a reverse proxy](setup/reverse-proxy.md)
 - [Media-server integrations](integrations/media-servers.md) - Plex, Jellyfin, Emby, Sonarr, Radarr, and notifications.
+- [Optimisarr Desktop (community app)](integrations/optimisarr-desktop.md) - the same scan, verify and quarantine rules in a Windows, macOS or Linux window, without Docker.
 
 ## Reference
 
