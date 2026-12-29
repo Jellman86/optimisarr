@@ -867,51 +867,140 @@ public sealed class MigrationTests : IDisposable
         var migrator = db.Database.GetService<Microsoft.EntityFrameworkCore.Migrations.IMigrator>();
         await migrator.MigrateAsync("20261202042125_AddMediaFileMp4TagRefusal");
 
-        var sessionId = Guid.NewGuid();
-        var now = new DateTimeOffset(2026, 12, 18, 12, 0, 0, TimeSpan.Zero);
-        db.DiagnosticCaptureSessions.Add(new DiagnosticCaptureSession
-        {
-            Id = sessionId, StartedAt = now, ExpiresAt = now.AddHours(1),
-            HasFailure = true, EventsStored = 1, BytesStored = 64
-        });
-        db.DiagnosticWorkerReceipts.Add(new DiagnosticWorkerReceipt
-        {
-            SessionId = sessionId, WorkerId = 1, LastUploadAt = now, DroppedEvents = 0
-        });
-        db.DiagnosticEvents.Add(new DiagnosticEvent
-        {
-            SessionId = sessionId, Source = "Server", OccurredAt = now, ReceivedAt = now,
-            JobId = 42, Attempt = 1, ReasonCode = "Failure.Verification", CurrentStatus = "Failed"
-        });
-        await db.SaveChangesAsync();
+        const string sessionId = "11111111-1111-1111-1111-111111111111";
+        const string now = "2026-12-18T12:00:00+00:00";
+        const string expires = "2026-12-18T13:00:00+00:00";
+        await db.Database.ExecuteSqlRawAsync($"""
+            INSERT INTO DiagnosticCaptureSessions
+                (Id, StartedAt, ExpiresAt, IncludePaths, PersistAcrossRestart, Pinned, HasFailure,
+                 RetentionDays, FailureRetentionDays, MaximumBytes, BytesStored, EventsStored, EventLimitReached)
+            VALUES ('{sessionId}', '{now}', '{expires}', 0, 0, 0, 1, 7, 30, 4194304, 64, 1, 0);
+            INSERT INTO DiagnosticWorkerReceipts (SessionId, WorkerId, LastUploadAt, DroppedEvents)
+            VALUES ('{sessionId}', 1, '{now}', 0);
+            INSERT INTO DiagnosticEvents
+                (SessionId, Source, OccurredAt, ReceivedAt, JobId, Attempt, ReasonCode, CurrentStatus)
+            VALUES ('{sessionId}', 'Server', '{now}', '{now}', 42, 1, 'Failure.Verification', 'Failed');
+            """);
 
-        await migrator.MigrateAsync();
-        await migrator.MigrateAsync();
-        db.ChangeTracker.Clear();
+        await migrator.MigrateAsync("20261219183000_ClearDiagnosticCaptures");
+        await migrator.MigrateAsync("20261219183000_ClearDiagnosticCaptures");
 
-        Assert.Empty(await db.DiagnosticCaptureSessions.AsNoTracking().ToListAsync());
-        Assert.Empty(await db.DiagnosticWorkerReceipts.AsNoTracking().ToListAsync());
-        Assert.Empty(await db.DiagnosticEvents.AsNoTracking().ToListAsync());
+        Assert.Equal(0L, await ScalarInt64Async(db, "SELECT COUNT(*) FROM DiagnosticCaptureSessions;"));
+        Assert.Equal(0L, await ScalarInt64Async(db, "SELECT COUNT(*) FROM DiagnosticWorkerReceipts;"));
+        Assert.Equal(0L, await ScalarInt64Async(db, "SELECT COUNT(*) FROM DiagnosticEvents;"));
 
         // Previous release (0.2.30) queries these tables on every worker check-in; verify the schema
-        // stays intact and readable/writable if an operator rolls back one version.
-        var rollbackSession = Guid.NewGuid();
-        db.DiagnosticCaptureSessions.Add(new DiagnosticCaptureSession
+        // stays intact and readable/writable at the 0.2.31 migration boundary.
+        const string rollbackSession = "22222222-2222-2222-2222-222222222222";
+        await db.Database.ExecuteSqlRawAsync($"""
+            INSERT INTO DiagnosticCaptureSessions
+                (Id, StartedAt, ExpiresAt, IncludePaths, PersistAcrossRestart, Pinned, HasFailure,
+                 RetentionDays, FailureRetentionDays, MaximumBytes, BytesStored, EventsStored, EventLimitReached)
+            VALUES ('{rollbackSession}', '{now}', '{expires}', 0, 0, 0, 0, 7, 30, 4194304, 0, 0, 0);
+            INSERT INTO DiagnosticWorkerReceipts (SessionId, WorkerId, LastUploadAt, DroppedEvents)
+            VALUES ('{rollbackSession}', 2, '{now}', 0);
+            INSERT INTO DiagnosticEvents
+                (SessionId, Source, OccurredAt, ReceivedAt, JobId, Attempt, ReasonCode, CurrentStatus)
+            VALUES ('{rollbackSession}', 'Server', '{now}', '{now}', 99, 1, 'Job.StatusChanged', 'Queued');
+            """);
+        Assert.Equal(1L, await ScalarInt64Async(db, "SELECT COUNT(*) FROM DiagnosticCaptureSessions;"));
+        Assert.Equal(1L, await ScalarInt64Async(db, "SELECT COUNT(*) FROM DiagnosticWorkerReceipts;"));
+        Assert.Equal(1L, await ScalarInt64Async(db, "SELECT COUNT(*) FROM DiagnosticEvents;"));
+    }
+
+    [Fact]
+    public async Task Drop_diagnostic_capture_tables_migration_removes_legacy_tables_and_is_idempotent()
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(_dbPath)!);
+        var options = new DbContextOptionsBuilder<OptimisarrDbContext>().UseSqlite($"Data Source={_dbPath};Pooling=False").Options;
+        await using var db = new OptimisarrDbContext(options);
+        var migrator = db.Database.GetService<Microsoft.EntityFrameworkCore.Migrations.IMigrator>();
+        await migrator.MigrateAsync("20261202042125_AddMediaFileMp4TagRefusal");
+
+        const string sessionId = "33333333-3333-3333-3333-333333333333";
+        const string now = "2026-12-18T12:00:00+00:00";
+        const string expires = "2026-12-18T13:00:00+00:00";
+        await db.Database.ExecuteSqlRawAsync($"""
+            INSERT INTO DiagnosticCaptureSessions
+                (Id, StartedAt, ExpiresAt, IncludePaths, PersistAcrossRestart, Pinned, HasFailure,
+                 RetentionDays, FailureRetentionDays, MaximumBytes, BytesStored, EventsStored, EventLimitReached)
+            VALUES ('{sessionId}', '{now}', '{expires}', 0, 0, 0, 1, 7, 30, 4194304, 64, 1, 0);
+            INSERT INTO DiagnosticWorkerReceipts (SessionId, WorkerId, LastUploadAt, DroppedEvents)
+            VALUES ('{sessionId}', 1, '{now}', 0);
+            INSERT INTO DiagnosticEvents
+                (SessionId, Source, OccurredAt, ReceivedAt, JobId, Attempt, ReasonCode, CurrentStatus)
+            VALUES ('{sessionId}', 'Server', '{now}', '{now}', 42, 1, 'Failure.Verification', 'Failed');
+            """);
+
+        await migrator.MigrateAsync();
+        await migrator.MigrateAsync();
+
+        Assert.Empty(await LegacyDiagnosticTablesAsync(db));
+        Assert.Equal(0L, await ScalarInt64Async(db, """
+            SELECT COUNT(*) FROM sqlite_master
+            WHERE tbl_name IN ('DiagnosticCaptureSessions', 'DiagnosticWorkerReceipts', 'DiagnosticEvents');
+            """));
+        Assert.False(db.Database.HasPendingModelChanges());
+        Assert.Equal(0L, await ScalarInt64Async(db, "SELECT COUNT(*) FROM pragma_foreign_key_check;"));
+        Assert.Equal("ok", await ScalarStringAsync(db, "PRAGMA integrity_check;"));
+
+        // Verify Down() recreates the tables cleanly if someone rolls back to 0.2.31, and re-applying Up()
+        // succeeds even if one of the legacy tables was already absent.
+        await migrator.MigrateAsync("20261219183000_ClearDiagnosticCaptures");
+        Assert.Equal(
+            ["DiagnosticCaptureSessions", "DiagnosticEvents", "DiagnosticWorkerReceipts"],
+            await LegacyDiagnosticTablesAsync(db));
+        await db.Database.ExecuteSqlRawAsync("DROP TABLE \"DiagnosticEvents\";");
+
+        await migrator.MigrateAsync();
+        await migrator.MigrateAsync();
+        Assert.Empty(await LegacyDiagnosticTablesAsync(db));
+    }
+
+    private static async Task<List<string>> LegacyDiagnosticTablesAsync(OptimisarrDbContext db)
+    {
+        var tables = new List<string>();
+        var connection = db.Database.GetDbConnection();
+        if (connection.State != System.Data.ConnectionState.Open)
         {
-            Id = rollbackSession, StartedAt = now, ExpiresAt = now.AddHours(1)
-        });
-        db.DiagnosticWorkerReceipts.Add(new DiagnosticWorkerReceipt
+            await connection.OpenAsync();
+        }
+        await using var command = connection.CreateCommand();
+        command.CommandText = """
+            SELECT name FROM sqlite_master
+            WHERE type = 'table'
+              AND name IN ('DiagnosticCaptureSessions', 'DiagnosticWorkerReceipts', 'DiagnosticEvents')
+            ORDER BY name;
+            """;
+        await using var reader = await command.ExecuteReaderAsync();
+        while (await reader.ReadAsync())
         {
-            SessionId = rollbackSession, WorkerId = 2, LastUploadAt = now
-        });
-        db.DiagnosticEvents.Add(new DiagnosticEvent
+            tables.Add(reader.GetString(0));
+        }
+        return tables;
+    }
+
+    private static async Task<long> ScalarInt64Async(OptimisarrDbContext db, string sql)
+    {
+        var connection = db.Database.GetDbConnection();
+        if (connection.State != System.Data.ConnectionState.Open)
         {
-            SessionId = rollbackSession, Source = "Server", OccurredAt = now, ReceivedAt = now,
-            JobId = 99, Attempt = 1, ReasonCode = "Job.StatusChanged", CurrentStatus = "Queued"
-        });
-        await db.SaveChangesAsync();
-        Assert.Single(await db.DiagnosticCaptureSessions.AsNoTracking().ToListAsync());
-        Assert.Single(await db.DiagnosticWorkerReceipts.AsNoTracking().ToListAsync());
-        Assert.Single(await db.DiagnosticEvents.AsNoTracking().ToListAsync());
+            await connection.OpenAsync();
+        }
+        await using var command = connection.CreateCommand();
+        command.CommandText = sql;
+        return Convert.ToInt64(await command.ExecuteScalarAsync());
+    }
+
+    private static async Task<string?> ScalarStringAsync(OptimisarrDbContext db, string sql)
+    {
+        var connection = db.Database.GetDbConnection();
+        if (connection.State != System.Data.ConnectionState.Open)
+        {
+            await connection.OpenAsync();
+        }
+        await using var command = connection.CreateCommand();
+        command.CommandText = sql;
+        return (await command.ExecuteScalarAsync())?.ToString();
     }
 }

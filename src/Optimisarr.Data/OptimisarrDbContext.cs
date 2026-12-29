@@ -115,12 +115,6 @@ public sealed class OptimisarrDbContext(DbContextOptions<OptimisarrDbContext> op
 
     public DbSet<JobLease> JobLeases => Set<JobLease>();
 
-    public DbSet<DiagnosticCaptureSession> DiagnosticCaptureSessions => Set<DiagnosticCaptureSession>();
-
-    public DbSet<DiagnosticWorkerReceipt> DiagnosticWorkerReceipts => Set<DiagnosticWorkerReceipt>();
-
-    public DbSet<DiagnosticEvent> DiagnosticEvents => Set<DiagnosticEvent>();
-
     public DbSet<ExactDuplicateScan> ExactDuplicateScans => Set<ExactDuplicateScan>();
     public DbSet<ExactFileFingerprint> ExactFileFingerprints => Set<ExactFileFingerprint>();
     public DbSet<ExactDuplicateObservation> ExactDuplicateObservations => Set<ExactDuplicateObservation>();
@@ -222,37 +216,6 @@ public sealed class OptimisarrDbContext(DbContextOptions<OptimisarrDbContext> op
             entity.HasKey(setting => setting.Key);
             entity.Property(setting => setting.Key).HasMaxLength(160);
             entity.Property(setting => setting.Value).IsRequired();
-        });
-
-        modelBuilder.Entity<DiagnosticCaptureSession>(entity =>
-        {
-            entity.HasKey(session => session.Id);
-            entity.Property(session => session.RetentionDays).HasDefaultValue(7);
-            entity.Property(session => session.FailureRetentionDays).HasDefaultValue(30);
-            entity.Property(session => session.MaximumBytes).HasDefaultValue(4L * 1024 * 1024);
-            entity.HasIndex(session => session.StartedAt);
-        });
-
-        modelBuilder.Entity<DiagnosticWorkerReceipt>(entity =>
-        {
-            entity.HasKey(receipt => new { receipt.SessionId, receipt.WorkerId });
-            entity.HasOne<DiagnosticCaptureSession>().WithMany().HasForeignKey(receipt => receipt.SessionId).OnDelete(DeleteBehavior.Cascade);
-        });
-
-        modelBuilder.Entity<DiagnosticEvent>(entity =>
-        {
-            entity.HasKey(entry => entry.Id);
-            entity.Property(entry => entry.ReasonCode).IsRequired().HasMaxLength(64);
-            entity.Property(entry => entry.PreviousStatus).HasMaxLength(32);
-            entity.Property(entry => entry.CurrentStatus).IsRequired().HasMaxLength(32);
-            entity.Property(entry => entry.Source).IsRequired().HasMaxLength(16).HasDefaultValue("Server");
-            entity.Property(entry => entry.DetailsJson).HasMaxLength(4096);
-            entity.HasIndex(entry => new { entry.SessionId, entry.JobId, entry.Id });
-            entity.HasIndex(entry => new { entry.SessionId, entry.WorkerId, entry.InstanceId, entry.SourceSequence }).IsUnique();
-            entity.HasOne<DiagnosticCaptureSession>()
-                .WithMany()
-                .HasForeignKey(entry => entry.SessionId)
-                .OnDelete(DeleteBehavior.Cascade);
         });
 
         modelBuilder.Entity<Library>(entity =>

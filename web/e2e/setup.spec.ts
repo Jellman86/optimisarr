@@ -1,4 +1,4 @@
-import { expect, test, type Page, type Route } from '@playwright/test'
+import { expect, test, type Locator, type Page, type Route } from '@playwright/test'
 import AxeBuilder from '@axe-core/playwright'
 
 const settings = {
@@ -253,7 +253,7 @@ const heading = (page: Page) => page.locator('#setup-content h1')
 const next = (page: Page) => page.getByRole('button', { name: 'Continue', exact: true })
 const check = (page: Page, key: string) => page.locator(`[data-setup-check="${key}"]`)
 
-for (const locale of ['en', 'de', 'es', 'fr', 'it', 'ja', 'pl', 'pt', 'ru', 'zh']) {
+for (const locale of ['en', 'de', 'es', 'fr', 'it', 'ja', 'pl', 'pt', 'ru', 'vi', 'zh']) {
   test(`${locale} last step fits a 390px viewport with usable controls`, async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 })
     await page.addInitScript(({ locale, dark }) => {
@@ -269,6 +269,20 @@ for (const locale of ['en', 'de', 'es', 'fr', 'it', 'ja', 'pl', 'pt', 'ru', 'zh'
     const undersized = await page.locator('#setup-content button:visible').evaluateAll((buttons) =>
       buttons.filter((button) => button.getBoundingClientRect().height < 44).length)
     expect(undersized).toBe(0)
+  })
+}
+
+for (const locale of ['en', 'de', 'es', 'fr', 'it', 'ja', 'pl', 'pt', 'ru', 'vi', 'zh']) {
+  test(`${locale} library step fits a 390px viewport and names where the other options are`, async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.addInitScript((value) => localStorage.setItem('optimisarr:locale', value), locale)
+    await mockSetup(page, { currentStep: 2, libraries: [] })
+    await page.goto('/')
+    await expect(page.locator('html')).toHaveAttribute('lang', locale)
+    const more = page.locator('[data-setup-more-options]')
+    await expect(more).toContainText(' → ')
+    await expect(more).not.toContainText('{place}')
+    await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
   })
 }
 
@@ -431,6 +445,32 @@ test('a library is three fields and one preset, summarised from what will be sav
   await expect(page.locator('[data-setup-library-form]')).toHaveCount(0)
   await expect(page.getByRole('button', { name: 'Add another library' })).toBeVisible()
   await expect(next(page)).toBeEnabled()
+})
+
+test('the presets say plainly that they are not the only options, and where the rest are', async ({ page }) => {
+  await mockSetup(page, { currentStep: 2, libraries: [] })
+  await page.goto('/')
+  const form = page.locator('[data-setup-library-form]')
+  const more = form.locator('[data-setup-more-options]')
+  await expect(more).toContainText('These aren’t your only options')
+  await expect(more).toContainText('without re-encoding')
+  // Configure offers four presets and setup shows three of them.
+  await expect(more).toContainText('one more preset')
+  await expect(more).toContainText('Libraries → ⋯ → Configure')
+  // The heading is read out with the question; the detail is left to be read in its place.
+  await expect(form.getByRole('group', { name: 'How should its video be made smaller?' })).toHaveAccessibleDescription('These aren’t your only options')
+  // Heading and text are as large as those of the options they follow.
+  const size = (locator: Locator) => locator.evaluate((element) => parseFloat(getComputedStyle(element).fontSize))
+  expect(await size(more.locator('p').first())).toBeGreaterThanOrEqual(await size(form.getByText('Balanced', { exact: true })))
+  expect(await size(more.locator('p').last())).toBeGreaterThanOrEqual(await size(form.locator('#setup-preset-ConservativeHevc')))
+
+  // High-contrast mode drops tints and shadows, so the note and the fields need a real edge.
+  await page.emulateMedia({ forcedColors: 'active' })
+  await expect(more).toHaveCSS('outline-style', 'solid')
+  await expect(form.getByLabel('Name')).toHaveCSS('outline-style', 'solid')
+
+  await form.getByRole('group', { name: 'What’s in it' }).getByRole('button', { name: 'Music', exact: true }).click()
+  await expect(more).toHaveCount(0)
 })
 
 test('a music library is not asked how its video should be made smaller', async ({ page }) => {

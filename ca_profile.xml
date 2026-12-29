@@ -2,7 +2,7 @@
 <CommunityApplications>
   <!-- Repository overview shown in Community Applications. Markdown is supported. -->
   <Profile>
-Optimisarr optimises video, audio and image libraries with verified FFmpeg output and quarantined originals for rollback. It supports CPU, Intel QSV/VA-API and NVIDIA NVENC processing, VMAF video quality checks, and paired Windows, macOS and Linux sidecars. The container remains the authority for replacement and integrates with Plex, Jellyfin, Emby, Sonarr and Radarr.
+Optimisarr optimises video, audio, and photo libraries (including HEVC/H.265, AV1, H.264, FLAC/AAC/MP3/Opus, and HEIC/JPEG/PNG/WebP) with verified FFmpeg output and quarantined originals for rollback. It supports CPU, Intel QSV/VA-API, and NVIDIA NVENC processing, VMAF/Zimtohrli/SSIM perceptual quality checks, 11 UI languages, and paired Windows, macOS, and Linux sidecars. The container remains the authority for replacement and integrates with Plex, Jellyfin, Emby, Sonarr, and Radarr.
 
 This repository provides the Unraid Community Applications template for the Docker image (`ghcr.io/jellman86/optimisarr`).
 

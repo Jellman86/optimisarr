@@ -144,7 +144,7 @@ test('translated controls stay inside their cards at phone width', async ({ page
   await page.emulateMedia({ reducedMotion: 'reduce' })
   await page.goto('/')
   const findings: string[] = []
-  for (const locale of ['en', 'de', 'es', 'fr', 'it', 'ja', 'pl', 'pt', 'ru', 'zh']) {
+  for (const locale of ['en', 'de', 'es', 'fr', 'it', 'ja', 'pl', 'pt', 'ru', 'vi', 'zh']) {
     await page.evaluate(code => localStorage.setItem('optimisarr:locale', code), locale)
     await page.reload()
     for (const [name, route] of routes.filter(([name]) =>

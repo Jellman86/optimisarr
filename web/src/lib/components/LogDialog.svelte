@@ -4,6 +4,7 @@
   // Log text is always drawn as text, never as markup: much of it comes from file names and tools.
   import { tick } from 'svelte'
   import { api, type LogEntry, type LogPage, type LogQuery, type LogSource } from '../api'
+  import { copyWithSelection } from '../clipboard'
   import { i18n, plural, t } from '../i18n/i18n.svelte'
   import { groupAttempts, highlight, logCategory, type LogAttempt } from '../job-log'
   import { modal } from '../modal'
@@ -193,27 +194,12 @@
       // Safari only allows copying while the click is being handled, so it is given the promise.
       if (navigator.clipboard && 'ClipboardItem' in window)
         await navigator.clipboard.write([new ClipboardItem({ 'text/plain': text.then(value => new Blob([value], { type: 'text/plain' })) })])
-      else copyWithSelection(await text)
+      else copyWithSelection(await text, scroller)
       copied = true
       window.setTimeout(() => (copied = false), 3000)
     } catch (cause) {
       actionError = cause instanceof DOMException ? i18n.m.log.copy_failed : message(cause)
     }
-  }
-
-  // Browsers offer the clipboard only over HTTPS, and most home servers are opened over HTTP.
-  function copyWithSelection(text: string) {
-    const area = document.createElement('textarea')
-    area.value = text
-    area.setAttribute('readonly', '')
-    area.style.cssText = 'position:fixed;opacity:0;pointer-events:none'
-    const focused = document.activeElement
-    scroller?.append(area)
-    area.select()
-    const worked = document.execCommand('copy')
-    area.remove()
-    if (focused instanceof HTMLElement) focused.focus({ preventScroll: true })
-    if (!worked) throw new DOMException('Copying was blocked')
   }
 
   async function download(format: 'text' | 'json') {

@@ -83,7 +83,9 @@ Nothing in setup encodes, replaces or deletes a file.
    music or photo library is saved without a picture check, which only video can have. A
    summary under the form says what the library will do, worked out from the values about to be
    saved. Saving a library looks through its folder for files straight away. That only reads them.
-   Every other setting is in the library's own settings after setup.
+   The three presets are starting points, and a note under them says so. After setup, **Libraries → ⋯ →
+   Configure** also has the clean-ups that don't re-encode, removing audio and subtitle languages you
+   don't want, one more preset and every individual setting.
 3. **Your other apps.** Optional. Sonarr and Radarr, and Plex, Jellyfin or Emby, each with what it
    prevents. The forms are the ones in **Settings → Download managers** and **Settings → Media
    servers**, and you can add them there later. A connection is counted as soon as it is saved.

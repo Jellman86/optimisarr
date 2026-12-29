@@ -1,4 +1,6 @@
 // What the Linux sidecar's own page says about the worker, kept free of Svelte so it is unit tested.
+import type { Messages } from './i18n/en'
+import { t } from './i18n/interpolate.ts'
 
 export type SidecarStage = 'FetchingSource' | 'Encoding' | 'Measuring' | 'Delivering'
 
@@ -6,39 +8,53 @@ export type WorkerTone = 'live' | 'ok' | 'warn' | 'bad' | 'idle'
 
 export type WorkerStateView = { label: string; detail: string; tone: WorkerTone }
 
+/** The sidecar page's copy, as the locale catalogue shapes it. */
+type SidecarCopy = Messages['sidecar']
+
 /** One line for the status strip: what the worker is doing, and what that means for the reader. */
-export function workerState(state: string, jobCount: number): WorkerStateView {
+export function workerState(state: string, jobCount: number, copy: SidecarCopy): WorkerStateView {
   // A check-in can land between a claim and the next status write; running jobs are the truth.
   switch (state === 'Connected' && jobCount > 0 ? 'Working' : state) {
     case 'Working':
-      return { label: 'Working', detail: jobCount === 1 ? 'Processing one job for the server.' : `Processing ${jobCount} jobs for the server.`, tone: 'live' }
+      return {
+        label: copy.state.working,
+        detail: t(jobCount === 1 ? copy.state.working_one : copy.state.working_many, { count: jobCount }),
+        tone: 'live',
+      }
     case 'Connected':
-      return { label: 'Ready', detail: 'Connected and waiting. The server offers work when a library allows workers.', tone: 'ok' }
+      return { label: copy.state.ready, detail: copy.state.ready_detail, tone: 'ok' }
     case 'Draining':
-      return { label: 'Draining', detail: 'Finishing what it holds and taking nothing new. Resume it on the server.', tone: 'warn' }
+      return { label: copy.state.draining, detail: copy.state.draining_detail, tone: 'warn' }
     case 'Unreachable':
-      return { label: 'Unreachable', detail: 'The last check-in did not get through. It keeps retrying on its own.', tone: 'warn' }
+      return { label: copy.state.unreachable, detail: copy.state.unreachable_detail, tone: 'warn' }
     case 'Faulted':
-      return { label: 'Needs attention', detail: 'Something on this machine failed. It keeps checking in; see the container log.', tone: 'bad' }
+      return { label: copy.state.needs_attention, detail: copy.state.needs_attention_detail, tone: 'bad' }
     case 'Stopped':
-      return { label: 'Stopped', detail: 'The server refused this worker. Pair it again to bring it back.', tone: 'bad' }
+      return { label: copy.state.stopped, detail: copy.state.stopped_detail, tone: 'bad' }
     case 'Unpaired':
-      return { label: 'Not paired', detail: 'Pair this worker with your Optimisarr server to start helping.', tone: 'idle' }
+      return { label: copy.state.unpaired, detail: copy.state.unpaired_detail, tone: 'idle' }
     default:
-      return { label: 'Starting', detail: 'Proving which encoders and decoders really work on this machine.', tone: 'idle' }
+      return { label: copy.state.starting, detail: copy.state.starting_detail, tone: 'idle' }
   }
 }
 
 /** The four things a worker does with a job, in order; the server does everything either side. */
-export const STAGES: { key: SidecarStage; label: string; active: string; doing: string }[] = [
-  { key: 'FetchingSource', label: 'Receive', active: 'Receiving the source', doing: 'Receiving a copy of the source. The original stays on the server.' },
-  { key: 'Encoding', label: 'Encode', active: 'Encoding here', doing: 'Encoding the copy.' },
-  { key: 'Measuring', label: 'Measure', active: 'Measuring quality', doing: 'Comparing the encode with the source so the server can judge its quality.' },
-  { key: 'Delivering', label: 'Return', active: 'Returning the candidate', doing: 'Sending the candidate back. The server verifies it before anything is replaced.' },
-]
+export const STAGE_KEYS: readonly SidecarStage[] = ['FetchingSource', 'Encoding', 'Measuring', 'Delivering']
+
+export type StageView = { key: SidecarStage; label: string; active: string; doing: string }
+
+/** The stage strip's copy, in job order. */
+export function stageViews(copy: SidecarCopy): StageView[] {
+  return [
+    { key: 'FetchingSource', label: copy.stage.receive, active: copy.stage.receive_active, doing: copy.stage.receive_doing },
+    { key: 'Encoding', label: copy.stage.encode, active: copy.stage.encode_active, doing: copy.stage.encode_doing },
+    { key: 'Measuring', label: copy.stage.measure, active: copy.stage.measure_active, doing: copy.stage.measure_doing },
+    { key: 'Delivering', label: copy.stage.return, active: copy.stage.return_active, doing: copy.stage.return_doing },
+  ]
+}
 
 export function stageIndex(stage: string): number {
-  const index = STAGES.findIndex((candidate) => candidate.key === stage)
+  const index = STAGE_KEYS.indexOf(stage as SidecarStage)
   return index < 0 ? 0 : index
 }
 

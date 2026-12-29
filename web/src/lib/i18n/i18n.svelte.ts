@@ -19,6 +19,7 @@ const LOADERS = {
   pl: async () => (await import('./pl')).pl,
   pt: async () => (await import('./pt')).pt,
   ru: async () => (await import('./ru')).ru,
+  vi: async () => (await import('./vi')).vi,
   zh: async () => (await import('./zh')).zh,
 } satisfies Record<string, () => Promise<Messages>>
 
@@ -35,6 +36,7 @@ export const AVAILABLE_LOCALES: ReadonlyArray<{ code: LocaleCode; name: string }
   { code: 'pl', name: 'Polski' },
   { code: 'pt', name: 'Português' },
   { code: 'ru', name: 'Русский' },
+  { code: 'vi', name: 'Tiếng Việt' },
   { code: 'zh', name: '简体中文' },
 ]
 
@@ -77,19 +79,30 @@ function createI18n() {
   let messages = $state<Messages>(en)
   let loadSequence = 0
 
-  async function apply(code: LocaleCode, persist: boolean) {
+  // Resolves to false only when the language could not load, which leaves the one on screen in
+  // place. A choice overtaken by a newer one has nothing to report.
+  async function apply(code: LocaleCode, persist: boolean): Promise<boolean> {
     const sequence = ++loadSequence
-    const loaded = await LOADERS[code]()
-    if (sequence !== loadSequence) return
+    let loaded: Messages
+    try {
+      loaded = await LOADERS[code]()
+    } catch {
+      if (sequence !== loadSequence) return true
+      // The language found at start-up is declared before it loads, so take that back.
+      setDocumentLanguage(locale)
+      return false
+    }
+    if (sequence !== loadSequence) return true
     locale = code
     messages = loaded
     setDocumentLanguage(code)
-    if (!persist) return
+    if (!persist) return true
     try {
       localStorage.setItem(STORAGE_KEY, code)
     } catch {
       // Persisting the choice is best-effort; the in-memory selection still applies.
     }
+    return true
   }
 
   const initial = detectInitial()
@@ -111,9 +124,9 @@ function createI18n() {
     get m(): Messages {
       return messages
     },
-    set(code: string) {
-      if (!isLocale(code)) return
-      void apply(code, true)
+    // Resolves to whether the choice could be honoured; it never rejects.
+    async set(code: string): Promise<boolean> {
+      return isLocale(code) && apply(code, true)
     },
   }
 }
@@ -132,22 +145,7 @@ export function mediaTypeLabel(mediaType: string, messages: Messages): string {
   }
 }
 
-// Fill `{token}` placeholders in a resolved message. Unknown tokens are left as-is
-// so a missing value is visible rather than silently dropped.
-export function t(template: string, params: Record<string, string | number>): string {
-  return template.replace(/\{(\w+)\}/g, (_, key: string) =>
-    key in params ? String(params[key]) : `{${key}}`,
-  )
-}
+// Interpolation is rune-free so pure logic modules (and their node tests) can format a message
+// without importing this reactive registry; re-exported here as the public i18n entry point.
+export { plural, t } from './interpolate.ts'
 
-// Pick the singular/plural message for a count and interpolate `{count}`. English and
-// German share the one/other split; locales with richer plural rules can be handled when
-// they are added. Pass a preformatted `display` when the number needs locale grouping.
-export function plural(
-  count: number,
-  one: string,
-  other: string,
-  display: string | number = count,
-): string {
-  return t(count === 1 ? one : other, { count: display })
-}

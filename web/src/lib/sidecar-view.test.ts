@@ -1,25 +1,44 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { en } from './i18n/en.ts'
+import { vi } from './i18n/vi.ts'
 import {
   createSpeedTracker, encodedPercent, formatPairingCode, isCompletePairingCode, remainingSeconds,
-  serverHost, sinceLabel, stageIndex, timecode, workerState,
+  serverHost, sinceLabel, STAGE_KEYS, stageIndex, stageViews, timecode, workerState,
 } from './sidecar-view.ts'
 
 test('each worker state says what it means and how loud to be', () => {
-  assert.equal(workerState('Working', 2).tone, 'live')
-  assert.match(workerState('Working', 2).detail, /2 jobs/)
-  assert.equal(workerState('Connected', 0).label, 'Ready')
-  assert.equal(workerState('Connected', 1).label, 'Working')
-  assert.equal(workerState('Draining', 0).tone, 'warn')
-  assert.equal(workerState('Stopped', 0).tone, 'bad')
-  assert.equal(workerState('Unpaired', 0).label, 'Not paired')
-  assert.equal(workerState('SomethingNew', 0).label, 'Starting')
+  assert.equal(workerState('Working', 2, en.sidecar).tone, 'live')
+  assert.match(workerState('Working', 2, en.sidecar).detail, /2 jobs/)
+  assert.equal(workerState('Connected', 0, en.sidecar).label, 'Ready')
+  assert.equal(workerState('Connected', 1, en.sidecar).label, 'Working')
+  assert.equal(workerState('Draining', 0, en.sidecar).tone, 'warn')
+  assert.equal(workerState('Stopped', 0, en.sidecar).tone, 'bad')
+  assert.equal(workerState('Unpaired', 0, en.sidecar).label, 'Not paired')
+  assert.equal(workerState('SomethingNew', 0, en.sidecar).label, 'Starting')
 })
 
-test('stages are ordered and an unknown stage reads as the first', () => {
+test('the status strip speaks the reader language and keeps the job count', () => {
+  const working = workerState('Working', 2, vi.sidecar)
+  assert.equal(working.label, 'Đang làm việc')
+  assert.match(working.detail, /2 tác vụ/)
+  assert.equal(workerState('Connected', 0, vi.sidecar).label, 'Sẵn sàng')
+  assert.equal(workerState('Connected', 1, vi.sidecar).detail, vi.sidecar.state.working_one)
+})
+
+test('stages are ordered, labelled from the catalogue, and an unknown stage reads as the first', () => {
   assert.equal(stageIndex('FetchingSource'), 0)
   assert.equal(stageIndex('Delivering'), 3)
   assert.equal(stageIndex('Claimed'), 0)
+
+  const english = stageViews(en.sidecar)
+  assert.deepEqual(english.map((stage) => stage.key), [...STAGE_KEYS])
+  assert.deepEqual(english.map((stage) => stage.label), ['Receive', 'Encode', 'Measure', 'Return'])
+
+  const vietnamese = stageViews(vi.sidecar)
+  assert.deepEqual(vietnamese.map((stage) => stage.key), [...STAGE_KEYS])
+  assert.deepEqual(vietnamese.map((stage) => stage.label), ['Nhận', 'Mã hoá', 'Đo', 'Trả về'])
+  assert.equal(vietnamese[1].active, 'Đang mã hoá tại đây')
 })
 
 test('encode progress needs a known duration and stays within bounds', () => {
