@@ -153,6 +153,12 @@ RUN /usr/local/lib/optimisarr/ffmpeg-vmaf -hide_banner -filters 2>&1 \
     && /usr/local/lib/optimisarr/ffprobe-vmaf -version >/dev/null
 
 FROM media-runtime AS sidecar-runtime
+LABEL org.opencontainers.image.title="Optimisarr Linux Sidecar" \
+      org.opencontainers.image.description="Paired Linux container worker for Optimisarr with CPU, Intel QSV, VA-API, and NVIDIA NVENC transcoding and strict media verification." \
+      org.opencontainers.image.url="https://github.com/Jellman86/optimisarr" \
+      org.opencontainers.image.source="https://github.com/Jellman86/optimisarr" \
+      org.opencontainers.image.documentation="https://github.com/Jellman86/optimisarr/blob/main/docs/setup/linux-sidecar.md" \
+      org.opencontainers.image.licenses="GPL-3.0-only"
 COPY --from=sidecar-build /app/sidecar/ /app/
 COPY --from=sidecar-web-build /src/sidecars/linux/src/Optimisarr.Sidecar.Linux/wwwroot/ /app/wwwroot/
 COPY --chmod=0755 sidecars/linux/entrypoint.sh /entrypoint.sh
@@ -172,6 +178,12 @@ ENTRYPOINT ["/entrypoint.sh"]
 
 # Keep the server as the default target for existing builds.
 FROM media-runtime AS runtime
+LABEL org.opencontainers.image.title="Optimisarr" \
+      org.opencontainers.image.description="Safety-first, self-hosted FFmpeg media library optimiser for video, audio, and photos with VMAF/SSIM verification, GPU transcoding, and quarantine rollback." \
+      org.opencontainers.image.url="https://github.com/Jellman86/optimisarr" \
+      org.opencontainers.image.source="https://github.com/Jellman86/optimisarr" \
+      org.opencontainers.image.documentation="https://github.com/Jellman86/optimisarr/blob/main/docs/index.md" \
+      org.opencontainers.image.licenses="GPL-3.0-only"
 # Super-resolution runs on the server only. The engine needs the Vulkan loader and OpenMP; Mesa's
 # drivers cover Intel and AMD GPUs. NVIDIA injects its Vulkan ICD (libGLX_nvidia.so.0) through the
 # container runtime, which also requires libEGL.so.1 (libegl1) in the container to expose

@@ -8,6 +8,7 @@ verifies each output, and keeps originals in quarantine until you approve purge.
 ## New users
 
 - [Getting started](setup/getting-started.md) - deploy the container and run the first dry-run workflow.
+- [Unraid setup](setup/unraid.md) - install the server and optional Linux sidecar from the Unraid Community Applications templates.
 - [User workflow](usage/workflow.md) - a friendly walkthrough of the app, from first library to quarantine review.
 - [Screenshot gallery](usage/screenshots.md) - the main app and Mac, Windows and Linux sidecars, including light and phone views.
 
@@ -58,7 +59,7 @@ verifies each output, and keeps originals in quarantine until you approve purge.
 | [Exact copies](usage/exact-copies.md) | Review identical complete files in one library without changing media. |
 | Queue | Search, filter by library, and sort jobs, watch or manually pause work, read verification reports and job logs, compare save-elsewhere outputs, retry or exclude failures, and replace verified outputs. |
 | Quarantine | Compare replacements with originals, open the job log or job details, roll back, approve, or clear finished history. |
-| Settings | Tune queue and hardware limits, server-synced colour schemes, replacement policy, integrations, notifications, worker pairing and operational logs, logging retention, tools, and backup/import. |
+| Settings | Tune queue and hardware limits, server-synced colour schemes, language selection (11 languages), replacement policy, integrations, notifications, worker pairing and operational logs, logging retention, tools, backup/import, and the **About** page (version, live pipeline, diagnostics copy, and credits). |
 
 ## A note on screenshots
 
