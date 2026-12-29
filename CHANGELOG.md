@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.32 - 2026-12-29
 
 - Drop the three empty legacy diagnostic capture tables (`DiagnosticEvents`, `DiagnosticWorkerReceipts`, and `DiagnosticCaptureSessions`) and remove their unused EF Core entities now that 0.2.31 has shipped the replacement per-job and worker log files (#677). Rolling back one release to 0.2.31 continues to work; rolling back directly to 0.2.30 or earlier is no longer supported after this migration. Migration: `DropDiagnosticCaptureTables` (idempotent).
 - Make it plain in first-run setup that the three presets aren't the only options. The small print under them is now a note as large as the presets, saying what **Libraries → ⋯ → Configure** adds after setup: cleaning up files without re-encoding them, removing audio and subtitle languages, one more preset and every individual setting. Thanks to [@SickProdigy](https://github.com/SickProdigy) for describing where setup lost them (#519). No migration.
