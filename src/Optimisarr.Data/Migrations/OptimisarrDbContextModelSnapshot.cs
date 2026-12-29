@@ -15,7 +15,7 @@ namespace Optimisarr.Data.Migrations
         protected override void BuildModel(ModelBuilder modelBuilder)
         {
 #pragma warning disable 612, 618
-            modelBuilder.HasAnnotation("ProductVersion", "10.0.15");
+            modelBuilder.HasAnnotation("ProductVersion", "10.0.16");
 
             modelBuilder.Entity("Optimisarr.Data.ActivityWatcher", b =>
                 {
@@ -272,157 +272,6 @@ namespace Optimisarr.Data.Migrations
                     b.HasIndex("ActionId");
 
                     b.ToTable("DedupeFileClaims");
-                });
-
-            modelBuilder.Entity("Optimisarr.Data.DiagnosticCaptureSession", b =>
-                {
-                    b.Property<Guid>("Id")
-                        .ValueGeneratedOnAdd()
-                        .HasColumnType("TEXT");
-
-                    b.Property<long>("BytesStored")
-                        .HasColumnType("INTEGER");
-
-                    b.Property<bool>("EventLimitReached")
-                        .HasColumnType("INTEGER");
-
-                    b.Property<int>("EventsStored")
-                        .HasColumnType("INTEGER");
-
-                    b.Property<DateTimeOffset?>("ExpiresAt")
-                        .HasColumnType("TEXT");
-
-                    b.Property<int>("FailureRetentionDays")
-                        .ValueGeneratedOnAdd()
-                        .HasColumnType("INTEGER")
-                        .HasDefaultValue(30);
-
-                    b.Property<bool>("HasFailure")
-                        .HasColumnType("INTEGER");
-
-                    b.Property<bool>("IncludePaths")
-                        .HasColumnType("INTEGER");
-
-                    b.Property<long>("MaximumBytes")
-                        .ValueGeneratedOnAdd()
-                        .HasColumnType("INTEGER")
-                        .HasDefaultValue(4194304L);
-
-                    b.Property<bool>("PersistAcrossRestart")
-                        .HasColumnType("INTEGER");
-
-                    b.Property<bool>("Pinned")
-                        .HasColumnType("INTEGER");
-
-                    b.Property<int>("RetentionDays")
-                        .ValueGeneratedOnAdd()
-                        .HasColumnType("INTEGER")
-                        .HasDefaultValue(7);
-
-                    b.Property<int?>("ScopedJobId")
-                        .HasColumnType("INTEGER");
-
-                    b.Property<DateTimeOffset>("StartedAt")
-                        .HasColumnType("TEXT");
-
-                    b.Property<DateTimeOffset?>("StoppedAt")
-                        .HasColumnType("TEXT");
-
-                    b.HasKey("Id");
-
-                    b.HasIndex("StartedAt");
-
-                    b.ToTable("DiagnosticCaptureSessions");
-                });
-
-            modelBuilder.Entity("Optimisarr.Data.DiagnosticEvent", b =>
-                {
-                    b.Property<long>("Id")
-                        .ValueGeneratedOnAdd()
-                        .HasColumnType("INTEGER");
-
-                    b.Property<int>("Attempt")
-                        .HasColumnType("INTEGER");
-
-                    b.Property<string>("CurrentStatus")
-                        .IsRequired()
-                        .HasMaxLength(32)
-                        .HasColumnType("TEXT");
-
-                    b.Property<string>("DetailsJson")
-                        .HasMaxLength(4096)
-                        .HasColumnType("TEXT");
-
-                    b.Property<Guid?>("InstanceId")
-                        .HasColumnType("TEXT");
-
-                    b.Property<int>("JobId")
-                        .HasColumnType("INTEGER");
-
-                    b.Property<Guid?>("LeaseId")
-                        .HasColumnType("TEXT");
-
-                    b.Property<DateTimeOffset>("OccurredAt")
-                        .HasColumnType("TEXT");
-
-                    b.Property<string>("PreviousStatus")
-                        .HasMaxLength(32)
-                        .HasColumnType("TEXT");
-
-                    b.Property<string>("ReasonCode")
-                        .IsRequired()
-                        .HasMaxLength(64)
-                        .HasColumnType("TEXT");
-
-                    b.Property<DateTimeOffset>("ReceivedAt")
-                        .HasColumnType("TEXT");
-
-                    b.Property<Guid>("SessionId")
-                        .HasColumnType("TEXT");
-
-                    b.Property<string>("Source")
-                        .IsRequired()
-                        .ValueGeneratedOnAdd()
-                        .HasMaxLength(16)
-                        .HasColumnType("TEXT")
-                        .HasDefaultValue("Server");
-
-                    b.Property<long?>("SourceSequence")
-                        .HasColumnType("INTEGER");
-
-                    b.Property<int?>("WorkerId")
-                        .HasColumnType("INTEGER");
-
-                    b.HasKey("Id");
-
-                    b.HasIndex("SessionId", "JobId", "Id");
-
-                    b.HasIndex("SessionId", "WorkerId", "InstanceId", "SourceSequence")
-                        .IsUnique();
-
-                    b.ToTable("DiagnosticEvents");
-                });
-
-            modelBuilder.Entity("Optimisarr.Data.DiagnosticWorkerReceipt", b =>
-                {
-                    b.Property<Guid>("SessionId")
-                        .HasColumnType("TEXT");
-
-                    b.Property<int>("WorkerId")
-                        .HasColumnType("INTEGER");
-
-                    b.Property<long>("DroppedEvents")
-                        .HasColumnType("INTEGER");
-
-                    b.Property<DateTimeOffset?>("FinalUploadAt")
-                        .HasColumnType("TEXT");
-
-                    b.Property<DateTimeOffset>("LastUploadAt")
-                        .HasColumnType("TEXT");
-
-                    b.HasKey("SessionId", "WorkerId");
-
-                    b.ToTable("DiagnosticWorkerReceipts");
                 });
 
             modelBuilder.Entity("Optimisarr.Data.ExactDuplicateObservation", b =>
@@ -1802,24 +1651,6 @@ namespace Optimisarr.Data.Migrations
                         .WithMany()
                         .HasForeignKey("ActionId")
                         .OnDelete(DeleteBehavior.Restrict)
-                        .IsRequired();
-                });
-
-            modelBuilder.Entity("Optimisarr.Data.DiagnosticEvent", b =>
-                {
-                    b.HasOne("Optimisarr.Data.DiagnosticCaptureSession", null)
-                        .WithMany()
-                        .HasForeignKey("SessionId")
-                        .OnDelete(DeleteBehavior.Cascade)
-                        .IsRequired();
-                });
-
-            modelBuilder.Entity("Optimisarr.Data.DiagnosticWorkerReceipt", b =>
-                {
-                    b.HasOne("Optimisarr.Data.DiagnosticCaptureSession", null)
-                        .WithMany()
-                        .HasForeignKey("SessionId")
-                        .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
                 });
 
