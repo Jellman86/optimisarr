@@ -17,14 +17,51 @@ the replacement workflow is trustworthy.
 - Code and tests remain the source of truth. Never present roadmap work as
   shipped until the repository proves it. The converse matters too: an entry left
   describing finished work as outstanding sends effort at an item that has none.
-- Current delivery status reconciled against `dev` and the 0.2.28 release: **2026-12-05**.
+- Current delivery status reconciled against `dev` and the 0.2.32 release: **2026-12-30**.
   Earlier reconciliation notes below retain their own dates and scope.
 
-## Current delivery status, reconciled 2026-12-05
+## Current delivery status, reconciled 2026-12-30
 
-[0.2.28 is released](https://github.com/Jellman86/optimisarr/releases/tag/v0.2.28) on `main`.
-`dev` carries 15 unreleased changes in [`../CHANGELOG.md`](../CHANGELOG.md) ready for release
-0.2.29, with all `dev` CI workflows (`CI`, `Linux sidecar`, `CodeQL`, `Secret scan`) passing:
+[0.2.32 is released](https://github.com/Jellman86/optimisarr/releases/tag/v0.2.32) on `main` and
+synced back to `dev`. Four releases shipped since the previous December 5 checkpoint:
+
+- **0.2.29 (2026-12-05):** verbatim MP4/M4V/MOV movie tags and cover art (#598), verbatim MP3
+  ID3v2/ID3v1 preservation during trim-only silence removal (#595), `av1_vaapi` quality mapping
+  (#605), FFmpeg 9.1 for VMAF (#622), four-thread frame counting (#626), Unraid Linux sidecar
+  template (#617), and nine reliability/performance PRs from Sonnyvitus (#631 to #639).
+- **0.2.30 (2026-12-11):** 10-bit and 12-bit black-bar crop detection (#644), 12-bit HEVC `Rext`
+  verification, .NET 10.0.16 macOS codesigning fix, Windows long-path image measurement, and
+  expanded fleet release verification.
+- **0.2.31 (2026-12-21):** tiled HEIC/EXIF portrait rotation and 26-megapixel SSIMULACRA2 (#688),
+  uncapped NVENC `-maxrate 500000k` (#666), per-job/server/worker operational log files replacing
+  diagnostic capture (#677), GPU-accelerated output frame counting (#665), Pulse/Green/Blue colour
+  schemes, Polish (`pl`) plus an audit of all eight existing non-English translations, Dashboard
+  redesign and tooltips, custom theme-styled controls, Windows tray work-folder/concurrency settings
+  (carried over from #603), and safe library deletion with quarantine protection.
+- **0.2.32 (2026-12-29):** **Settings → About** page, Vietnamese (`vi`) and searchable inline-SVG
+  flag language selector (#701, #702), Linux sidecar page translated into all 11 languages (#703),
+  clearer first-run setup guidance (#519), legacy diagnostic capture tables dropped (#677), and
+  OCI image labels plus Unraid/README discoverability updates.
+
+**Active open work on `dev` (2026-12-30):**
+
+- In progress in open PRs: macOS `$TMPDIR` capability-probe isolation (#713 / PR #714),
+  sampled VMAF window seeking on identical-timestamp MKVs (#671 / PR #716), HTTP security headers
+  and tested CSP (PR #717), and per-lease worker candidate upload byte budgets (PR #718).
+- Open community/feature issues: reusable profiles and simpler setup (#519, awaiting contributor
+  design input on the open questions posted after setup feedback), additional super-resolution
+  models beyond Real-CUGAN and Real-ESRGAN (#491), and perceptual non-identical duplicate matching
+  (D4 to D6 under #397; D3 exact-copy quarantine, restore, and opt-in Film/TV daily cleanup have
+  shipped).
+- Open Dependabot PRs: #539, #540, #661, and #662 (.NET 11 major-version bumps; held while the
+  project targets .NET 10).
+
+## Historical delivery reconciliation, 2026-12-05 (0.2.28 to 0.2.29)
+
+On 2026-12-05, [0.2.28 was released](https://github.com/Jellman86/optimisarr/releases/tag/v0.2.28)
+on `main` and `dev` carried 15 unreleased changes in [`../CHANGELOG.md`](../CHANGELOG.md) ready
+for release 0.2.29, with all `dev` CI workflows (`CI`, `Linux sidecar`, `CodeQL`, `Secret scan`)
+passing:
 
 - Verbatim MP4/M4V/MOV movie tags and embedded cover art preservation (#630, #598) and verbatim
   MP3 ID3v2/ID3v1 preservation during trim-only silence removal (#629, #595).
@@ -52,9 +89,9 @@ the replacement workflow is trustworthy.
   `#507`, `#536`, `#454`, and `#458`; plus Unraid Community Apps status `#552` and maintainer
   tracking issues `#519`, `#491`, and `#397`.
 
-Next recommended actions from `dev`: cut release 0.2.29 to `main` following
-[`development/releasing.md`](development/releasing.md), and decide whether to carry over or wait
-on `#603`.
+Next recommended actions from `dev` on 2026-12-05 were to cut release 0.2.29 to `main` following
+[`development/releasing.md`](development/releasing.md) and decide whether to carry over or wait
+on `#603` (both since completed).
 
 ## Historical delivery reconciliation, 2026-10-28 (0.2.24 to 0.2.27)
 
@@ -1365,30 +1402,24 @@ The release check closes that gap:
       Thresholds are explicit policies, not a conversion from VMAF or SSIM's numeric scale.
       No listening-panel programme or promised release date is required.
 
-15. **Duplicate detection and safe dedupe for every library type: durable exact-copy
-    review released, broader matching and cleanup planned, 2026-10-28.** The manual
+15. **Duplicate detection and safe dedupe for every library type: exact-copy review, reversible
+    D3 quarantine/restore, and opt-in Film/TV daily exact-copy cleanup shipped; D4 to D6 perceptual
+    matching remains planned (reconciled 2026-12-30).** The
     [Exact copies review](usage/exact-copies.md) hashes same-sized inventory files within explicitly
-    selected libraries. Released support includes durable results, versioned incremental hashes, completed-file
-    checkpoints, explicit full-content refresh, original read dates and result pagination. Scans
-    remain cancellable, rate limited and bounded, and make no changes to media. Libraries now
-    provide a direct review entry, explicit cross-library scope, physical-reference deduplication
-    and generation-bound keeper/ignore preferences. Manual, keep-all and preferred-library
-    choices are available; quality/size strategies await non-identical matching. Safe cleanup
-    remains future work. D3a adds a separate durable intent journal, retained reservations and
-    shared replacement/rollback claims; it enables no file action. D3b fencing since then —
-    most recently owned verification scratch in
-    [#414](https://github.com/Jellman86/optimisarr/pull/414) (merged 2026-10-18) — hardens
-    cleanup ownership without enabling any file action. #332 has closed, so D3 work is active
-    again. The
-    [journal foundation and remaining D3 gates](development/exact-copy-journal-foundation.md)
-    separate this groundwork from qualified quarantine and restore. The staged research and
-    implementation plan is tracked in [#397](https://github.com/Jellman86/optimisarr/issues/397).
-    The preflight rule and read-only file observer are in place; no cleanup action is enabled yet.
-    Cover image, audio, video and mixed libraries. Find exact file copies first,
-    then offer review of matching content saved in different formats or qualities. Make
-    scanning opt-in per library, with cross-library comparisons selected explicitly.
+    selected libraries (including cross-library scope, physical-reference deduplication, hard-link
+    preservation, and generation-bound keeper/ignore preferences). Released support includes durable
+    results, versioned incremental hashes, completed-file checkpoints, explicit full-content
+    refresh, original read dates, result pagination, D3 journal-backed reversible quarantine/restore
+    (`ExactDuplicateEndpoints`, `DedupeQuarantineService`, `DedupeCleanupRunner`), and opt-in
+    scheduled daily exact-copy cleanup (`AutoDedupeService`), which is limited to Film and TV
+    libraries, off by default, skips Music/Photo/Other libraries, and quarantines spare copies
+    before normal retention expiry. Quality/size keeper strategies and non-identical perceptual
+    matching (D4 images, D5 audio, D6 video) remain planned in
+    [#397](https://github.com/Jellman86/optimisarr/issues/397). The historical
+    [journal foundation and D3 gates](development/exact-copy-journal-foundation.md)
+    record the concurrency and safety groundwork that qualified exact-copy cleanup.
     The [research and delivery plan](development/perceptual-audio-image-quality-plan.md#duplicate-detection-for-all-library-types)
-    records the candidate tools, resource costs and safety requirements.
+    records the candidate tools, resource costs and safety requirements for D4 to D6.
 
     - **Shared foundation:** cached full-file SHA-256, file-size filtering, change detection,
       incremental indexing and cancellable background work. Keep exact copies, matching
@@ -1403,11 +1434,14 @@ The release check closes that gap:
     - **Video:** evaluate TMK+PDQF and vPDQ for candidate retrieval, with ordered timeline
       checks and audio/stream comparisons. Protect alternate cuts, episodes sharing an intro,
       clips, HDR/SDR editions, languages and subtitles. A matching poster is insufficient.
-    - **Review and cleanup:** show previews, differences, paths, estimated recoverable space
-      and why each file is suggested for keeping. Allow keeping several versions and ignoring
-      a group. Require explicit selection, a verified retained copy and a recorded rollback
-      path before quarantine. Respect read-only libraries and connected media-manager records.
-      Detection never starts an automatic deletion or hard-link conversion.
+    - **Review and cleanup (D4 to D6 non-identical matching):** show previews, differences, paths,
+      estimated recoverable space and why each file is suggested for keeping. Allow keeping several
+      versions and ignoring a group. Require explicit selection, a verified retained copy and a
+      recorded rollback path before quarantine, and respect read-only libraries and connected
+      media-manager records. Non-identical detection never starts an automatic deletion or hard-link
+      conversion (unlike opt-in Film/TV daily exact-copy cleanup above, where identical-byte spare
+      copies quarantine automatically and age out under Quarantine retention once explicitly
+      enabled).
     - **Evidence to call it complete:** TDD-backed matching and safe-action policies; measured
       false positives, scan cost and incremental performance on representative media; platform
       parity and cancellation/recovery tests on available hosts; no unintended removal in
