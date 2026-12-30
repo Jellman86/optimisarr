@@ -1460,6 +1460,10 @@ public sealed class AdminTokenAuthEndpointTests
                 // A webhook test that holds a library's inventory should not wait the production few seconds.
                 services.RemoveAll<ArrWebhookIntakeOptions>();
                 services.AddSingleton(new ArrWebhookIntakeOptions { LibraryLockWait = TimeSpan.FromMilliseconds(200) });
+                // Decouple worker/claim integration tests from host free disk space (1 TiB default);
+                // dedicated staging-space tests override WorkerUploadOptions.AvailableFreeSpace explicitly.
+                services.RemoveAll<WorkerUploadOptions>();
+                services.AddSingleton(new WorkerUploadOptions { AvailableFreeSpace = static _ => 1L << 40 });
             });
         }
 

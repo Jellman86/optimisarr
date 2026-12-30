@@ -858,7 +858,11 @@ public sealed partial class WorkerResultUploadTests
         builder.Services.AddSignalR();
         builder.Services.AddDbContext<OptimisarrDbContext>(options => options.UseSqlite($"Data Source={dbPath};Pooling=False"));
         builder.Services.AddSingleton(new RemoteWorkersFeature(true));
-        builder.Services.AddSingleton(new WorkerUploadOptions { IdleReadTimeout = TimeSpan.FromSeconds(60) });
+        builder.Services.AddSingleton(new WorkerUploadOptions
+        {
+            IdleReadTimeout = TimeSpan.FromSeconds(60),
+            AvailableFreeSpace = static _ => 1L << 40
+        });
         builder.Services.AddScoped<SettingsStore>();
         builder.Services.AddSingleton<FileOperationClaims>();
 
@@ -1035,24 +1039,17 @@ public sealed partial class WorkerResultUploadTests
         await EnableRemoteWorkers();
         const string workerName = "Claim low space";
         using var worker = await PairWorker(workerName);
-        await QueueAJob();
+        await QueueSizedJobAsync(20L * 1024 * 1024, "big-20m.mkv");
         var uploadOptions = _api.Services.GetRequiredService<WorkerUploadOptions>();
         var originalProbe = uploadOptions.AvailableFreeSpace;
 
         try
         {
-            // Below the 10 GiB reserve -> claim must pause with 204 so workers do not loop re-encoding.
-            uploadOptions.AvailableFreeSpace = _ => SettingsStore.DefaultMinFreeDiskBytes - 1;
+            // Free space is reserve + 10 MiB: above reserve, but not enough for the 20 MiB queued file.
+            uploadOptions.AvailableFreeSpace = _ => SettingsStore.DefaultMinFreeDiskBytes + 10L * 1024 * 1024;
             using (var blocked = await worker.PostAsJsonAsync("/api/workers/claim", new { }))
             {
                 Assert.Equal(HttpStatusCode.NoContent, blocked.StatusCode);
-            }
-
-            // At exactly the reserve (0 bytes of upload headroom) -> still refuses to lease.
-            uploadOptions.AvailableFreeSpace = _ => SettingsStore.DefaultMinFreeDiskBytes;
-            using (var exactReserve = await worker.PostAsJsonAsync("/api/workers/claim", new { }))
-            {
-                Assert.Equal(HttpStatusCode.NoContent, exactReserve.StatusCode);
             }
 
             using (var check = _api.Services.CreateScope())
@@ -1063,7 +1060,8 @@ public sealed partial class WorkerResultUploadTests
                 Assert.False(await db.JobLeases.AnyAsync(l => l.JobId == job.Id));
             }
 
-            // Operator sees why remote claims paused on the worker's card.
+            // Operator sees the real required file size (never "1 B") on the worker's card.
+            DateTimeOffset firstProblemAt;
             using (var workers = await Admin().GetAsync("/api/workers"))
             {
                 var card = (await workers.Content.ReadFromJsonAsync<JsonElement>())
@@ -1072,18 +1070,256 @@ public sealed partial class WorkerResultUploadTests
                         && w.GetProperty("revokedAt").ValueKind == JsonValueKind.Null);
                 var problem = card.GetProperty("lastProblem").GetString()!;
                 Assert.Contains("staging storage", problem, StringComparison.OrdinalIgnoreCase);
+                Assert.Contains("20 MiB", problem, StringComparison.OrdinalIgnoreCase);
+                Assert.DoesNotContain("1 B", problem, StringComparison.OrdinalIgnoreCase);
                 Assert.Contains("reserve", problem, StringComparison.OrdinalIgnoreCase);
+                firstProblemAt = card.GetProperty("lastProblemAt").GetDateTimeOffset();
+            }
+
+            // Age LastProblemAt past the 1-hour refresh cadence while low space persists; the next
+            // blocked poll must refresh LastProblemAt so the UI does not grey out an active shortage.
+            var agedAt = DateTimeOffset.UtcNow.AddHours(-2);
+            using (var ageScope = _api.Services.CreateScope())
+            {
+                var db = ageScope.ServiceProvider.GetRequiredService<OptimisarrDbContext>();
+                var storedWorker = await db.Workers.SingleAsync(w => w.Name == workerName && w.RevokedAt == null);
+                storedWorker.LastProblemAt = agedAt;
+                await db.SaveChangesAsync();
+            }
+
+            using (var stillBlocked = await worker.PostAsJsonAsync("/api/workers/claim", new { }))
+            {
+                Assert.Equal(HttpStatusCode.NoContent, stillBlocked.StatusCode);
+            }
+
+            using (var workers = await Admin().GetAsync("/api/workers"))
+            {
+                var card = (await workers.Content.ReadFromJsonAsync<JsonElement>())
+                    .EnumerateArray()
+                    .Single(w => w.GetProperty("name").GetString() == workerName
+                        && w.GetProperty("revokedAt").ValueKind == JsonValueKind.Null);
+                var refreshedAt = card.GetProperty("lastProblemAt").GetDateTimeOffset();
+                Assert.True(refreshedAt > agedAt.AddMinutes(30), $"Expected LastProblemAt to refresh past {agedAt}, got {refreshedAt}.");
+                Assert.True(refreshedAt >= firstProblemAt);
+            }
+
+            // Once space recovers, claiming succeeds (200) and clears the stale staging-storage problem.
+            uploadOptions.AvailableFreeSpace = originalProbe;
+            using (var recovered = await worker.PostAsJsonAsync("/api/workers/claim", new { }))
+            {
+                Assert.Equal(HttpStatusCode.OK, recovered.StatusCode);
+            }
+
+            using (var workers = await Admin().GetAsync("/api/workers"))
+            {
+                var card = (await workers.Content.ReadFromJsonAsync<JsonElement>())
+                    .EnumerateArray()
+                    .Single(w => w.GetProperty("name").GetString() == workerName
+                        && w.GetProperty("revokedAt").ValueKind == JsonValueKind.Null);
+                Assert.Equal(JsonValueKind.Null, card.GetProperty("lastProblem").ValueKind);
+                Assert.Equal(JsonValueKind.Null, card.GetProperty("lastProblemAt").ValueKind);
             }
 
             // Unknown / unreadable free space stays fail-open and still allows claiming.
+            await QueueSizedJobAsync(4096, "unknown-space.mkv");
             uploadOptions.AvailableFreeSpace = _ => null;
-            using var allowed = await worker.PostAsJsonAsync("/api/workers/claim", new { });
+            using var workerUnknown = await PairWorker("Claim unknown space");
+            using var allowed = await workerUnknown.PostAsJsonAsync("/api/workers/claim", new { });
             Assert.Equal(HttpStatusCode.OK, allowed.StatusCode);
         }
         finally
         {
             uploadOptions.AvailableFreeSpace = originalProbe;
         }
+    }
+
+    [Fact]
+    public async Task Claim_still_enforces_staging_headroom_when_min_free_disk_bytes_is_zero()
+    {
+        await EnableRemoteWorkers();
+        const string workerName = "Claim zero reserve";
+        using var worker = await PairWorker(workerName);
+        await QueueSizedJobAsync(10L * 1024 * 1024, "zero-reserve-10m.mkv");
+        var uploadOptions = _api.Services.GetRequiredService<WorkerUploadOptions>();
+        var originalProbe = uploadOptions.AvailableFreeSpace;
+        string? previousMinFree = null;
+
+        using (var scope = _api.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<OptimisarrDbContext>();
+            var existing = await db.AppSettings.FindAsync(SettingKeys.MinFreeDiskBytes);
+            previousMinFree = existing?.Value;
+            if (existing is null)
+            {
+                db.AppSettings.Add(new AppSetting { Key = SettingKeys.MinFreeDiskBytes, Value = "0" });
+            }
+            else
+            {
+                existing.Value = "0";
+            }
+            await db.SaveChangesAsync();
+        }
+
+        try
+        {
+            uploadOptions.AvailableFreeSpace = _ => 0;
+            using var blocked = await worker.PostAsJsonAsync("/api/workers/claim", new { });
+            Assert.Equal(HttpStatusCode.NoContent, blocked.StatusCode);
+
+            using var workers = await Admin().GetAsync("/api/workers");
+            var card = (await workers.Content.ReadFromJsonAsync<JsonElement>())
+                .EnumerateArray()
+                .Single(w => w.GetProperty("name").GetString() == workerName
+                    && w.GetProperty("revokedAt").ValueKind == JsonValueKind.Null);
+            var problem = card.GetProperty("lastProblem").GetString()!;
+            Assert.Contains("0 B free", problem, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("10 MiB", problem, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("reserve", problem, StringComparison.OrdinalIgnoreCase);
+        }
+        finally
+        {
+            uploadOptions.AvailableFreeSpace = originalProbe;
+            using var scope = _api.Services.CreateScope();
+            var db = scope.ServiceProvider.GetRequiredService<OptimisarrDbContext>();
+            var setting = await db.AppSettings.FindAsync(SettingKeys.MinFreeDiskBytes);
+            if (previousMinFree is null)
+            {
+                if (setting is not null) db.AppSettings.Remove(setting);
+            }
+            else if (setting is not null)
+            {
+                setting.Value = previousMinFree;
+            }
+            await db.SaveChangesAsync();
+        }
+    }
+
+    [Fact]
+    public async Task Claim_subtracts_held_lease_commitments_and_skips_oversized_jobs_for_smaller_ones()
+    {
+        await EnableRemoteWorkers();
+        using var holder = await PairWorker("Committed holder");
+        using var secondWorker = await PairWorker("Committed peer");
+        var uploadOptions = _api.Services.GetRequiredService<WorkerUploadOptions>();
+        var originalProbe = uploadOptions.AvailableFreeSpace;
+
+        try
+        {
+            // Lease a 20 MiB job on holder so 20 MiB of staging headroom is committed while held.
+            var heldJobId = await QueueSizedJobAsync(20L * 1024 * 1024, "held-20m.mkv");
+            using (var firstClaim = await holder.PostAsJsonAsync("/api/workers/claim", new { }))
+            {
+                Assert.Equal(HttpStatusCode.OK, firstClaim.StatusCode);
+                Assert.Equal(heldJobId, (await firstClaim.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("jobId").GetInt32());
+            }
+
+            // Free space is reserve + 25 MiB; subtracting the 20 MiB held lease leaves 5 MiB available.
+            // A 10 MiB queued job does not fit -> 204.
+            var tenMiBJobId = await QueueSizedJobAsync(10L * 1024 * 1024, "queued-10m.mkv");
+            uploadOptions.AvailableFreeSpace = _ => SettingsStore.DefaultMinFreeDiskBytes + 25L * 1024 * 1024;
+            using (var blockedTen = await secondWorker.PostAsJsonAsync("/api/workers/claim", new { }))
+            {
+                Assert.Equal(HttpStatusCode.NoContent, blockedTen.StatusCode);
+            }
+
+            // Queue a 4 MiB job alongside the 10 MiB job: claim must skip the 10 MiB job and lease
+            // the 4 MiB job (which fits inside the remaining 5 MiB headroom).
+            var fourMiBJobId = await QueueSizedJobAsync(4L * 1024 * 1024, "queued-4m.mkv");
+            using (var claimedFour = await secondWorker.PostAsJsonAsync("/api/workers/claim", new { }))
+            {
+                Assert.Equal(HttpStatusCode.OK, claimedFour.StatusCode);
+                var assignment = await claimedFour.Content.ReadFromJsonAsync<JsonElement>();
+                Assert.Equal(fourMiBJobId, assignment.GetProperty("jobId").GetInt32());
+            }
+
+            // The 10 MiB job remains cleanly queued.
+            using var scope = _api.Services.CreateScope();
+            var tenJob = await scope.ServiceProvider.GetRequiredService<OptimisarrDbContext>()
+                .Jobs.AsNoTracking().SingleAsync(j => j.Id == tenMiBJobId);
+            Assert.Equal(JobStatus.Queued, tenJob.Status);
+        }
+        finally
+        {
+            uploadOptions.AvailableFreeSpace = originalProbe;
+        }
+    }
+
+    [Fact]
+    public async Task Claim_skips_queued_job_exceeding_staging_headroom_and_leases_smaller_fitting_job()
+    {
+        await EnableRemoteWorkers();
+        using var worker = await PairWorker("Skip oversized for smaller");
+        var uploadOptions = _api.Services.GetRequiredService<WorkerUploadOptions>();
+        var originalProbe = uploadOptions.AvailableFreeSpace;
+
+        try
+        {
+            var bigJobId = await QueueSizedJobAsync(20L * 1024 * 1024, "skip-20m.mkv");
+            var smallJobId = await QueueSizedJobAsync(5L * 1024 * 1024, "fit-5m.mkv");
+
+            // Free space is reserve + 10 MiB: skips the 20 MiB job and leases the 5 MiB job.
+            uploadOptions.AvailableFreeSpace = _ => SettingsStore.DefaultMinFreeDiskBytes + 10L * 1024 * 1024;
+            using var claimed = await worker.PostAsJsonAsync("/api/workers/claim", new { });
+            Assert.Equal(HttpStatusCode.OK, claimed.StatusCode);
+            var assignment = await claimed.Content.ReadFromJsonAsync<JsonElement>();
+            Assert.Equal(smallJobId, assignment.GetProperty("jobId").GetInt32());
+
+            using var scope = _api.Services.CreateScope();
+            var bigJob = await scope.ServiceProvider.GetRequiredService<OptimisarrDbContext>()
+                .Jobs.AsNoTracking().SingleAsync(j => j.Id == bigJobId);
+            Assert.Equal(JobStatus.Queued, bigJob.Status);
+        }
+        finally
+        {
+            uploadOptions.AvailableFreeSpace = originalProbe;
+        }
+    }
+
+    private async Task<int> QueueSizedJobAsync(long sizeBytes, string fileName, bool requireSizeReduction = true)
+    {
+        using var scope = _api.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<OptimisarrDbContext>();
+        var library = new Library
+        {
+            Name = "ClaimSpaceBudget",
+            Path = Path.Combine(_api.LibraryDirectory, Guid.NewGuid().ToString("N")),
+            RequireSizeReduction = requireSizeReduction,
+        };
+        db.Libraries.Add(library);
+        await db.SaveChangesAsync();
+        _createdLibraries.Add(library.Id);
+
+        Directory.CreateDirectory(library.Path);
+        var sourcePath = Path.Combine(library.Path, fileName);
+        await using (var fs = new FileStream(sourcePath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+        {
+            fs.SetLength(sizeBytes);
+        }
+
+        var file = new MediaFile
+        {
+            LibraryId = library.Id,
+            Path = sourcePath,
+            RelativePath = fileName,
+            SizeBytes = sizeBytes,
+            DurationSeconds = 60,
+            Width = 1920,
+            Height = 1080,
+        };
+        db.MediaFiles.Add(file);
+        await db.SaveChangesAsync();
+
+        var job = new Job
+        {
+            MediaFileId = file.Id,
+            LibraryId = library.Id,
+            Status = JobStatus.Queued,
+            Type = JobType.Normal,
+            VideoEncoder = "libx265",
+        };
+        db.Jobs.Add(job);
+        await db.SaveChangesAsync();
+        return job.Id;
     }
 
     [Fact]
@@ -1233,6 +1469,7 @@ public sealed partial class WorkerResultUploadTests
         using var worker = await PairWorker("Release behind stalled patch");
         await QueueAJob();
         var (leaseId, sourceHash) = await ClaimAndFetch(worker);
+        var (_, staging) = await DeliveryPathsAsync(leaseId);
         var uploadOptions = _api.Services.GetRequiredService<WorkerUploadOptions>();
         var originalLockTimeout = uploadOptions.ReleaseCleanupLockTimeout;
         var patchEnteredRead = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -1241,6 +1478,10 @@ public sealed partial class WorkerResultUploadTests
 
         try
         {
+            // Stage an initial 512-byte partial on disk before starting the stalled continuation PATCH.
+            (await worker.SendAsync(Chunk(leaseId, CandidateBytes[..512], 0))).EnsureSuccessStatusCode();
+            Assert.True(File.Exists(staging));
+
             uploadOptions.ReleaseCleanupLockTimeout = TimeSpan.FromMilliseconds(200);
 
             var stalledPatch = Task.Run(async () =>
@@ -1252,7 +1493,8 @@ public sealed partial class WorkerResultUploadTests
                     leaseId,
                     sourceHash,
                     resumable: true,
-                    new BlockingStream(patchEnteredRead, releasePatch.Task));
+                    new BlockingStream(patchEnteredRead, releasePatch.Task),
+                    offset: 512);
                 context.RequestAborted = patchCts.Token;
                 try
                 {
@@ -1274,9 +1516,18 @@ public sealed partial class WorkerResultUploadTests
             Assert.True(sw.Elapsed < TimeSpan.FromSeconds(5),
                 $"/release waited {sw.Elapsed.TotalSeconds:0.##}s behind a stalled PATCH instead of respecting the bounded cleanup lock wait.");
 
+            // Once the stalled PATCH exits, its finally handler cleans up the unsealed partial while
+            // still holding LeaseUploadLock so nothing is left orphaned on disk.
             releasePatch.TrySetResult();
             patchCts.Cancel();
             await stalledPatch.WaitAsync(TimeSpan.FromSeconds(5));
+
+            Assert.False(File.Exists(staging), "Exiting PATCH must clean up the released lease's unsealed partial file.");
+            using var checkScope = _api.Services.CreateScope();
+            var lease = await checkScope.ServiceProvider.GetRequiredService<OptimisarrDbContext>()
+                .JobLeases.AsNoTracking().SingleAsync(l => l.Id == Guid.Parse(leaseId));
+            Assert.Equal(LeaseState.Released, lease.State);
+            Assert.Null(lease.ResultUploadPath);
         }
         finally
         {

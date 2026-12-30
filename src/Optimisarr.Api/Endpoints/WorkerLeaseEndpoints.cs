@@ -300,49 +300,39 @@ internal static class WorkerLeaseEndpoints
                 .ToListAsync(cancellationToken);
             if (queued.Count == 0) return Results.NoContent();
 
-            // Do not lease remote work when server staging storage is already at or below the
-            // configured free-space reserve: otherwise workers would download, encode, fail upload
-            // with 507, hand back, and loop forever with no operator visibility.
+            var history = claimHistory.GetOrAdd(worker.Id, _ => new ClaimHistory());
+
+            // Probe staging free space once per claim poll (even when MinFreeDiskBytes == 0) and
+            // subtract remaining bytes committed by currently held leases on this server so we
+            // never lease work that cannot fit on staging without looping through 507 handbacks.
             var stagingRoot = WorkPaths.Resolve(environment);
             var stagingFreeBytes = uploadOptions.AvailableFreeSpace(stagingRoot);
+            long committedStagingBytes = 0;
+            long? effectiveAvailableStagingBytes = null;
             if (stagingFreeBytes is null)
             {
-                logger.LogWarning(
-                    "Staging free space for '{StagingDirectory}' could not be read; skipping free-space reserve check before remote claim for worker {WorkerId}.",
-                    stagingRoot,
-                    worker.Id);
-            }
-            else if (queueSettings.MinFreeDiskBytes > 0)
-            {
-                var reserveCheck = CandidateUploadBudget.CheckFreeSpace(
-                    stagingFreeBytes,
-                    queueSettings.MinFreeDiskBytes,
-                    incomingBytes: 1);
-                if (!reserveCheck.Allowed)
+                if (history.ShouldWarnUnknownStagingSpace(now))
                 {
                     logger.LogWarning(
-                        "Server staging storage '{StagingDirectory}' is below the configured free-space reserve ({AvailableBytes} free, {ReserveBytes} required); pausing remote claims for worker {WorkerId}.",
+                        "Staging free space for '{StagingDirectory}' could not be read; skipping free-space reserve check before remote claim for worker {WorkerId}.",
                         stagingRoot,
-                        stagingFreeBytes.Value,
-                        queueSettings.MinFreeDiskBytes,
                         worker.Id);
-                    var problem = WorkerProblems.StagingStorageLow(reserveCheck.Reason);
-                    if (!string.Equals(worker.LastProblem, problem, StringComparison.Ordinal))
-                    {
-                        WorkerProblems.Record(worker, problem, now);
-                        await db.SaveChangesAsync(cancellationToken);
-                    }
-                    return Results.NoContent();
                 }
             }
+            else
+            {
+                committedStagingBytes = await ComputeCommittedStagingBytesAsync(db, cancellationToken);
+                effectiveAvailableStagingBytes = Math.Max(0L, stagingFreeBytes.Value - committedStagingBytes);
+            }
 
-            var history = claimHistory.GetOrAdd(worker.Id, _ => new ClaimHistory());
             var ordered = JobScheduler.FairOrder(queued.Select(job => new QueuedJob(
                 job.Id, job.LibraryId, job.Priority, job.EnqueuedAt)), history.LastLibraryId)
                 .Select(job => job.Id).ToList();
             var skipped = 0;
             string? lastReason = null;
+            long? smallestStagingSkippedRequiredBytes = null;
             var keyframeRefusalRecorded = false;
+            var recordedOtherProblemThisPoll = false;
             foreach (var batch in ordered.Chunk(25))
             {
                 var shortlist = batch.ToList();
@@ -419,6 +409,7 @@ internal static class WorkerLeaseEndpoints
                             WorkerProblems.Record(worker, lastReason, now);
                             await db.SaveChangesAsync(cancellationToken);
                             keyframeRefusalRecorded = true;
+                            recordedOtherProblemThisPoll = true;
                         }
                         continue;
                     }
@@ -523,6 +514,7 @@ internal static class WorkerLeaseEndpoints
                             : "This job converts MP4 timed-text subtitles to Matroska. Update the sidecar to support protocol 4.";
                         WorkerProblems.Record(worker, lastReason, now);
                         await db.SaveChangesAsync(cancellationToken);
+                        recordedOtherProblemThisPoll = true;
                         continue;
                     }
 
@@ -532,12 +524,35 @@ internal static class WorkerLeaseEndpoints
                         lastReason = "Sidecar-only verification requires an updated sidecar (protocol 2).";
                         WorkerProblems.Record(worker, "Sidecar-only verification requires an updated sidecar (protocol 2).", now);
                         await db.SaveChangesAsync(cancellationToken);
+                        recordedOtherProblemThisPoll = true;
                         continue;
                     }
 
                     var maximumOutputBytes = SizeBudget.MaxCandidateBytes(assignment.SourceBytes ?? job.MediaFile.SizeBytes,
                         assignment.Verification.RequireSizeReduction, job.Type is JobType.Preview or JobType.Calibration,
                         assignment.Verification.MinimumSizeSavingPercent);
+                    var requiredStagingBytes = Math.Max(1L, maximumOutputBytes ?? assignment.SourceBytes ?? job.MediaFile.SizeBytes);
+                    if (effectiveAvailableStagingBytes is { } availableStaging)
+                    {
+                        var stagingDecision = CandidateUploadBudget.CheckFreeSpace(
+                            availableStaging,
+                            queueSettings.MinFreeDiskBytes,
+                            requiredStagingBytes);
+                        if (!stagingDecision.Allowed)
+                        {
+                            skipped++;
+                            smallestStagingSkippedRequiredBytes = smallestStagingSkippedRequiredBytes is { } currentSmallest
+                                ? Math.Min(currentSmallest, requiredStagingBytes)
+                                : requiredStagingBytes;
+                            lastReason = WorkerProblems.StagingStorageClaimBlocked(
+                                stagingFreeBytes!.Value,
+                                committedStagingBytes,
+                                smallestStagingSkippedRequiredBytes.Value,
+                                queueSettings.MinFreeDiskBytes);
+                            continue;
+                        }
+                    }
+
                     var scratchBytes = WorkerScratchBudget.RequiredBytes(assignment.SourceBytes ?? job.MediaFile.SizeBytes, maximumOutputBytes, assignment.PerceptualSearch?.Contract);
                     if (scratchBytes is null)
                     {
@@ -594,6 +609,29 @@ internal static class WorkerLeaseEndpoints
                         {
                             db.Entry(job).State = EntityState.Detached;
                             return new ClaimAttempt(null);
+                        }
+                        if (stagingFreeBytes is { } freeNow)
+                        {
+                            // Re-check held-lease commitments inside the serialized claim commit gate so
+                            // concurrent workers cannot double-book the last available staging headroom.
+                            var committedNow = await ComputeCommittedStagingBytesAsync(db, cancellationToken);
+                            var effectiveNow = Math.Max(0L, freeNow - committedNow);
+                            if (!CandidateUploadBudget.CheckFreeSpace(effectiveNow, queueSettings.MinFreeDiskBytes, requiredStagingBytes).Allowed)
+                            {
+                                committedStagingBytes = committedNow;
+                                effectiveAvailableStagingBytes = effectiveNow;
+                                smallestStagingSkippedRequiredBytes = smallestStagingSkippedRequiredBytes is { } currentSmallest
+                                    ? Math.Min(currentSmallest, requiredStagingBytes)
+                                    : requiredStagingBytes;
+                                skipped++;
+                                lastReason = WorkerProblems.StagingStorageClaimBlocked(
+                                    freeNow,
+                                    committedNow,
+                                    smallestStagingSkippedRequiredBytes.Value,
+                                    queueSettings.MinFreeDiskBytes);
+                                db.Entry(job).State = EntityState.Detached;
+                                return new ClaimAttempt(null);
+                            }
                         }
                         var lease = WorkerLease.Acquire(Guid.NewGuid(), job.Id, worker.Id, now);
                         var maxCandidateBytes = SizeBudget.MaxCandidateBytes(
@@ -669,6 +707,15 @@ internal static class WorkerLeaseEndpoints
                         job.VideoQualityMode = assignment.VideoQualityMode;
                         job.VmafModel = assignment.VmafModel;
 
+                        if (WorkerProblems.IsStagingStorageProblem(worker.LastProblem))
+                        {
+                            var trackedWorker = await db.Workers.SingleOrDefaultAsync(w => w.Id == worker.Id, cancellationToken);
+                            if (trackedWorker is not null && WorkerProblems.IsStagingStorageProblem(trackedWorker.LastProblem))
+                            {
+                                WorkerProblems.Clear(trackedWorker);
+                            }
+                        }
+
                         try
                         {
                             await db.SaveChangesAsync(cancellationToken);
@@ -689,6 +736,7 @@ internal static class WorkerLeaseEndpoints
                         }
 
                         history.LastLibraryId = job.LibraryId;
+                        history.ResetExplanation();
                         logger.LogInformation("Job {JobId} offered to worker {Worker} after skipping {Skipped} unsuitable jobs.",
                             job.Id, worker.Name, skipped);
                         var policy = assignment.Verification;
@@ -734,10 +782,46 @@ internal static class WorkerLeaseEndpoints
                 }
 
             }
-            if (history.ShouldExplain(now))
+            var shouldExplain = history.ShouldExplain(now);
+            if (smallestStagingSkippedRequiredBytes is { } requiredForNext && stagingFreeBytes is { } measuredFree)
+            {
+                var stagingProblem = WorkerProblems.StagingStorageClaimBlocked(
+                    measuredFree,
+                    committedStagingBytes,
+                    requiredForNext,
+                    queueSettings.MinFreeDiskBytes);
+                var existingIsStaging = WorkerProblems.IsStagingStorageProblem(worker.LastProblem);
+                var problemAged = existingIsStaging
+                    && (worker.LastProblemAt is null || now - worker.LastProblemAt.Value >= WorkerProblems.StagingRefreshInterval);
+
+                if (shouldExplain)
+                {
+                    logger.LogWarning(
+                        "Server staging storage '{StagingDirectory}' cannot fit the next queued file for worker {Worker} ({AvailableBytes} free, {CommittedBytes} committed, {RequiredBytes} required, {ReserveBytes} reserve).",
+                        stagingRoot,
+                        worker.Name,
+                        measuredFree,
+                        committedStagingBytes,
+                        requiredForNext,
+                        queueSettings.MinFreeDiskBytes);
+                }
+
+                if (!recordedOtherProblemThisPoll && (shouldExplain || problemAged))
+                {
+                    var trackedWorker = await db.Workers.SingleOrDefaultAsync(w => w.Id == worker.Id, cancellationToken);
+                    if (trackedWorker is not null)
+                    {
+                        WorkerProblems.Record(trackedWorker, stagingProblem, now);
+                        await db.SaveChangesAsync(cancellationToken);
+                    }
+                }
+            }
+            else if (shouldExplain)
+            {
                 logger.LogInformation(
                     "Worker {Worker} has free capacity, but none of {Queued} queued jobs can be offered. {Reason}",
                     worker.Name, queued.Count, lastReason ?? "Current eligibility, source timeline or verification requirements prevent an offer.");
+            }
 
             return Results.NoContent();
         })
@@ -1604,6 +1688,37 @@ internal static class WorkerLeaseEndpoints
                 avoidIntelQsv: job.AvoidIntelQsv).Succeeded;
     }
 
+    private static async Task<long> ComputeCommittedStagingBytesAsync(
+        OptimisarrDbContext db,
+        CancellationToken cancellationToken)
+    {
+        var heldLeases = await db.JobLeases
+            .AsNoTracking()
+            .Where(lease => lease.State == LeaseState.Held)
+            .Select(lease => new
+            {
+                lease.MaxCandidateBytes,
+                JobSourceBytes = lease.Job != null ? lease.Job.SourceSizeBytes : null,
+                MediaSizeBytes = lease.Job != null && lease.Job.MediaFile != null ? lease.Job.MediaFile.SizeBytes : 0L,
+                lease.ResultUploadPath,
+                lease.ResultUploadSealedBytes
+            })
+            .ToListAsync(cancellationToken);
+
+        long committed = 0;
+        foreach (var lease in heldLeases)
+        {
+            var sourceBytes = lease.JobSourceBytes is > 0 ? lease.JobSourceBytes.Value : lease.MediaSizeBytes;
+            var estimatedTotal = lease.MaxCandidateBytes ?? sourceBytes;
+            if (estimatedTotal <= 0) continue;
+            var alreadyStaged = lease.ResultUploadSealedBytes ?? WorkerResultEndpoints.SafeStagedBytes(lease.ResultUploadPath);
+            var remaining = Math.Max(0L, estimatedTotal - Math.Max(0L, alreadyStaged));
+            committed = committed <= long.MaxValue - remaining ? committed + remaining : long.MaxValue;
+        }
+
+        return committed;
+    }
+
     private sealed class ClaimHistory
     {
         private int _lastLibraryId = -1;
@@ -1613,12 +1728,22 @@ internal static class WorkerLeaseEndpoints
             set => Volatile.Write(ref _lastLibraryId, value ?? -1);
         }
         private long _lastExplanationTicks;
+        private long _lastUnknownSpaceWarnTicks;
 
         public bool ShouldExplain(DateTimeOffset now)
         {
             var previous = Interlocked.Read(ref _lastExplanationTicks);
             return now.UtcTicks - previous >= TimeSpan.FromMinutes(5).Ticks
                 && Interlocked.CompareExchange(ref _lastExplanationTicks, now.UtcTicks, previous) == previous;
+        }
+
+        public void ResetExplanation() => Interlocked.Exchange(ref _lastExplanationTicks, 0);
+
+        public bool ShouldWarnUnknownStagingSpace(DateTimeOffset now)
+        {
+            var previous = Interlocked.Read(ref _lastUnknownSpaceWarnTicks);
+            return now.UtcTicks - previous >= TimeSpan.FromMinutes(5).Ticks
+                && Interlocked.CompareExchange(ref _lastUnknownSpaceWarnTicks, now.UtcTicks, previous) == previous;
         }
     }
 

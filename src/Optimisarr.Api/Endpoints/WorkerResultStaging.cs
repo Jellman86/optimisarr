@@ -970,8 +970,49 @@ internal static partial class WorkerResultEndpoints
         try
         {
             using var uploadLock = await LeaseUploadLock.AcquireAsync(leaseId, lockTimeoutCts.Token);
+            await TryCleanupReleasedStagingLockedAsync(db, claims, environment, leaseId, isDirectoryReserved, cancellationToken);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or DbException or DbUpdateException or OperationCanceledException or ObjectDisposedException)
+        {
+            // Release itself already succeeded; StartupWorkRecovery handles any remaining orphan.
+        }
+    }
+
+    /// <summary>
+    /// Cleans up an unsealed, unreserved partial file for an already-released lease while the
+    /// caller already holds <see cref="LeaseUploadLock"/>. Used both by
+    /// <see cref="TryCleanupReleasedStagingAsync"/> and by in-flight upload handlers on exit when
+    /// <c>/release</c> timed out waiting for the upload lock so no partial is left orphaned.
+    /// </summary>
+    internal static async Task TryCleanupReleasedStagingLockedAsync(
+        OptimisarrDbContext db,
+        FileOperationClaims claims,
+        IHostEnvironment environment,
+        Guid leaseId,
+        Func<string, bool>? isDirectoryReserved = null,
+        CancellationToken cancellationToken = default)
+    {
+        try
+        {
             using var dbTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-            var dbToken = cancellationToken.IsCancellationRequested ? dbTimeout.Token : cancellationToken;
+            var dbToken = cancellationToken.IsCancellationRequested || cancellationToken == CancellationToken.None
+                ? dbTimeout.Token
+                : cancellationToken;
+
+            // Fast read-only precheck so normal happy-path PATCH exits never open a SQLite write
+            // transaction unless the lease was actually released with an unsealed partial file.
+            var candidate = await db.JobLeases.AsNoTracking()
+                .Where(l => l.Id == leaseId)
+                .Select(l => new { l.State, l.ResultUploadSealedBytes, l.ResultUploadPath })
+                .SingleOrDefaultAsync(dbToken);
+            if (candidate is null
+                || candidate.State != LeaseState.Released
+                || candidate.ResultUploadSealedBytes is not null
+                || candidate.ResultUploadPath is null)
+            {
+                return;
+            }
+
             string? prunedPath = null;
             var siblingActive = false;
             await using (var write = await db.Database.BeginTransactionAsync(dbToken))
@@ -1018,9 +1059,22 @@ internal static partial class WorkerResultEndpoints
                 WorkPaths.PruneEmptyAncestors(WorkPaths.Resolve(environment), prunedPath, isDirectoryReserved);
             }
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or DbException or DbUpdateException or OperationCanceledException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or DbException or DbUpdateException or OperationCanceledException or ObjectDisposedException)
         {
             // Release itself already succeeded; StartupWorkRecovery handles any remaining orphan.
+        }
+    }
+
+    internal static long SafeStagedBytes(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return 0;
+        try
+        {
+            return File.Exists(path) ? new FileInfo(path).Length : 0;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return 0;
         }
     }
 

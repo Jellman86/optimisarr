@@ -291,12 +291,15 @@ public sealed record CandidateUploadBudget(
 
         if (effectiveAvailable < effectiveReserve || effectiveAvailable - effectiveReserve < requiredIncoming)
         {
+            var reason = effectiveReserve > 0
+                ? $"Staging volume has {FormatBytes(free)} free, which is not enough for {FormatBytes(requiredIncoming)} while keeping the {FormatBytes(effectiveReserve)} free-space reserve."
+                : $"Staging volume has {FormatBytes(free)} free, which is not enough for {FormatBytes(requiredIncoming)}.";
             return new StagingSpaceDecision(
                 false,
                 free,
                 effectiveReserve,
                 requiredIncoming,
-                $"Staging volume has {FormatBytes(free)} free, which is not enough for {FormatBytes(requiredIncoming)} while keeping the {FormatBytes(effectiveReserve)} free-space reserve.",
+                reason,
                 reclaimable);
         }
 
@@ -339,7 +342,7 @@ public sealed record CandidateUploadBudget(
         return Math.Max(0, a + b);
     }
 
-    private static string FormatBytes(long bytes)
+    public static string FormatBytes(long bytes)
     {
         string[] units = ["B", "KiB", "MiB", "GiB", "TiB"];
         double value = Math.Max(0, bytes);
