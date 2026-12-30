@@ -974,7 +974,7 @@ public final class SidecarSession: ObservableObject {
             return .pairingFailed(reason: "The server replied unexpectedly (HTTP \(status)).")
         case let .unreachable(description):
             return .pairingFailed(reason: description)
-        case let .leaseLost(reason), let .transferFailed(reason), let .deliveryRefused(reason):
+        case let .leaseLost(reason), let .transferFailed(reason), let .deliveryRefused(reason), let .storageFull(reason):
             // Job-time errors never reach pairing or check-in, but the mapping stays total so a
             // new case cannot be forgotten silently.
             return .unreachable(reason: reason)

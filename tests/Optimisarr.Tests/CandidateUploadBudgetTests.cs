@@ -91,108 +91,132 @@ public sealed class CandidateUploadBudgetTests
     }
 
     [Fact]
-    public void Size_gate_off_and_disposable_jobs_permit_bounded_expansion()
+    public void Size_gate_off_video_permits_high_expansion_compatibility_encodes_bounded_by_duration_and_resolution()
     {
-        var sourceBytes = 5L * GiB;
+        // Reproduces Opus Blocking #2: a 60s 1080p AV1 film-grain source (~30 MiB) re-encoded to
+        // x264 at CRF 20 (~7.8x = 234 MiB) or CRF 16 (~24x = 720 MiB) must comfortably fit while
+        // still rejecting multi-hundred-gigabyte runaway uploads.
+        var av1SourceBytes = 30L * MiB;
+        var budget = CandidateUploadBudget.Compute(new CandidateUploadContract(
+            SourceBytes: av1SourceBytes,
+            RequireSizeReduction: false,
+            Kind: MediaKind.Video,
+            DurationSeconds: 60,
+            Width: 1920,
+            Height: 1080));
 
-        var unconstrained = CandidateUploadBudget.Compute(new CandidateUploadContract(
-            SourceBytes: sourceBytes,
-            RequireSizeReduction: false));
-
-        var disposable = CandidateUploadBudget.Compute(new CandidateUploadContract(
-            SourceBytes: sourceBytes,
-            RequireSizeReduction: true,
-            IsDisposable: true));
-
-        Assert.NotNull(unconstrained);
-        Assert.NotNull(disposable);
-        Assert.Equal(CandidateUploadBudgetMode.Expanding, unconstrained.Mode);
-        Assert.Equal(CandidateUploadBudgetMode.Expanding, disposable.Mode);
-        Assert.Equal(sourceBytes * 4 + CandidateUploadBudget.ExpandingHeadroomBytes, unconstrained.MaxBytes);
-        Assert.Equal(unconstrained.MaxBytes, disposable.MaxBytes);
+        Assert.NotNull(budget);
+        Assert.Equal(CandidateUploadBudgetMode.Unconstrained, budget.Mode);
+        Assert.Equal(
+            av1SourceBytes + 60L * CandidateUploadBudget.Video1080pCeilingBytesPerSecond + CandidateUploadBudget.ExpandingHeadroomBytes,
+            budget.MaxBytes);
+        Assert.True(budget.MaxBytes > av1SourceBytes * 24);
+        Assert.True(budget.MaxBytes < 4L * GiB);
     }
 
     [Fact]
-    public void Expanding_still_image_outputs_retain_the_native_image_floor()
+    public void Size_gate_off_falls_back_to_absolute_ceiling_when_duration_or_image_dimensions_are_unknown()
     {
-        var image = CandidateUploadBudget.Compute(new CandidateUploadContract(
-            SourceBytes: 512 * KiB,
+        var unknownVideo = CandidateUploadBudget.Compute(new CandidateUploadContract(
+            SourceBytes: 50L * MiB,
+            RequireSizeReduction: false,
+            Kind: MediaKind.Video));
+
+        var unknownAudio = CandidateUploadBudget.Compute(new CandidateUploadContract(
+            SourceBytes: 10L * MiB,
+            RequireSizeReduction: false,
+            Kind: MediaKind.Audio));
+
+        var unknownImage = CandidateUploadBudget.Compute(new CandidateUploadContract(
+            SourceBytes: 1L * MiB,
             RequireSizeReduction: false,
             Kind: MediaKind.Image));
 
-        Assert.NotNull(image);
-        Assert.Equal(CandidateUploadBudgetMode.Expanding, image.Mode);
-        Assert.Equal(CandidateUploadBudget.ExpandingImageFloorBytes, image.MaxBytes);
+        Assert.Equal(CandidateUploadBudget.AbsoluteCeilingBytes, unknownVideo!.MaxBytes);
+        Assert.Equal(CandidateUploadBudget.AbsoluteCeilingBytes, unknownAudio!.MaxBytes);
+        Assert.Equal(CandidateUploadBudget.AbsoluteCeilingBytes, unknownImage!.MaxBytes);
     }
 
     [Fact]
-    public void Remux_and_lossless_outputs_without_size_gate_use_explicit_finite_ceilings()
+    public void Size_gate_off_audio_and_still_images_bound_cleanly_when_metadata_is_known()
     {
-        var sourceBytes = 40L * GiB;
-
-        var remux = CandidateUploadBudget.Compute(new CandidateUploadContract(
-            SourceBytes: sourceBytes,
-            RequireSizeReduction: false,
-            IsRemux: true));
-
-        var losslessAudio = CandidateUploadBudget.Compute(new CandidateUploadContract(
-            SourceBytes: 50L * MiB,
+        var audio = CandidateUploadBudget.Compute(new CandidateUploadContract(
+            SourceBytes: 20L * MiB,
             RequireSizeReduction: false,
             Kind: MediaKind.Audio,
-            IsLosslessOutput: true));
+            DurationSeconds: 180));
 
-        Assert.NotNull(remux);
-        Assert.Equal(CandidateUploadBudgetMode.Remux, remux.Mode);
-        Assert.Equal(sourceBytes * 2 + CandidateUploadBudget.ExpandingHeadroomBytes, remux.MaxBytes);
+        Assert.NotNull(audio);
+        Assert.Equal(CandidateUploadBudgetMode.Unconstrained, audio.Mode);
+        Assert.Equal(
+            20L * MiB + 180L * CandidateUploadBudget.AudioCeilingBytesPerSecond + CandidateUploadBudget.ExpandingHeadroomBytes,
+            audio.MaxBytes);
 
-        Assert.NotNull(losslessAudio);
-        Assert.Equal(CandidateUploadBudgetMode.Lossless, losslessAudio.Mode);
-        Assert.Equal(50L * MiB * 8 + CandidateUploadBudget.ExpandingHeadroomBytes, losslessAudio.MaxBytes);
-    }
+        var smallImage = CandidateUploadBudget.Compute(new CandidateUploadContract(
+            SourceBytes: 512 * KiB,
+            RequireSizeReduction: false,
+            Kind: MediaKind.Image,
+            Width: 1920,
+            Height: 1080));
 
-    [Theory]
-    [InlineData(2, 4)]
-    [InlineData(3, 9)]
-    [InlineData(4, 16)]
-    [InlineData(null, 4)]
-    [InlineData(1, 4)]
-    [InlineData(8, 16)]
-    public void Super_resolution_upscales_scale_budget_quadratically_up_to_the_absolute_ceiling(
-        int? requestedScale, long expectedMultiplier)
-    {
-        var sourceBytes = 2L * GiB;
+        Assert.NotNull(smallImage);
+        Assert.Equal(CandidateUploadBudget.ExpandingImageFloorBytes, smallImage.MaxBytes);
 
-        var budget = CandidateUploadBudget.Compute(new CandidateUploadContract(
-            SourceBytes: sourceBytes,
-            RequireSizeReduction: true,
-            IsSuperResolution: true,
-            SuperResolutionScale: requestedScale));
+        var large26MpImage = CandidateUploadBudget.Compute(new CandidateUploadContract(
+            SourceBytes: 5L * MiB,
+            RequireSizeReduction: false,
+            Kind: MediaKind.Image,
+            Width: 6240,
+            Height: 4160));
 
-        Assert.NotNull(budget);
-        Assert.Equal(CandidateUploadBudgetMode.SuperResolution, budget.Mode);
-        Assert.Equal(sourceBytes * expectedMultiplier + CandidateUploadBudget.ExpandingHeadroomBytes, budget.MaxBytes);
+        Assert.NotNull(large26MpImage);
+        Assert.Equal(6240L * 4160 * 16 + CandidateUploadBudget.ExpandingHeadroomBytes, large26MpImage.MaxBytes);
     }
 
     [Fact]
-    public void Huge_sources_and_extreme_expansions_clamp_to_absolute_ceiling_without_overflow()
+    public void Disposable_jobs_use_unconstrained_mode_with_duration_bounds()
     {
-        var hugeUpscale = CandidateUploadBudget.Compute(new CandidateUploadContract(
+        var preview = CandidateUploadBudget.Compute(new CandidateUploadContract(
+            SourceBytes: 5L * MiB,
+            RequireSizeReduction: true,
+            IsDisposable: true,
+            Kind: MediaKind.Video,
+            DurationSeconds: 20,
+            Width: 1920,
+            Height: 1080));
+
+        Assert.NotNull(preview);
+        Assert.Equal(CandidateUploadBudgetMode.Unconstrained, preview.Mode);
+        Assert.Equal(
+            5L * MiB + 20L * CandidateUploadBudget.Video1080pCeilingBytesPerSecond + CandidateUploadBudget.ExpandingHeadroomBytes,
+            preview.MaxBytes);
+    }
+
+    [Fact]
+    public void Huge_sources_and_long_4k_videos_clamp_to_absolute_ceiling_without_overflow()
+    {
+        var long4k = CandidateUploadBudget.Compute(new CandidateUploadContract(
             SourceBytes: 100L * GiB,
             RequireSizeReduction: false,
-            IsSuperResolution: true,
-            SuperResolutionScale: 4));
+            Kind: MediaKind.Video,
+            DurationSeconds: 10_000,
+            Width: 3840,
+            Height: 2160));
 
         var overflowSource = CandidateUploadBudget.Compute(new CandidateUploadContract(
             SourceBytes: long.MaxValue,
             RequireSizeReduction: false,
-            IsLosslessOutput: true));
+            Kind: MediaKind.Video,
+            DurationSeconds: 60,
+            Width: 1920,
+            Height: 1080));
 
         var hugeSizeSaving = CandidateUploadBudget.Compute(new CandidateUploadContract(
             SourceBytes: long.MaxValue,
             FrozenMaxCandidateBytes: long.MaxValue - 1,
             RequireSizeReduction: true));
 
-        Assert.Equal(CandidateUploadBudget.AbsoluteCeilingBytes, hugeUpscale!.MaxBytes);
+        Assert.Equal(CandidateUploadBudget.AbsoluteCeilingBytes, long4k!.MaxBytes);
         Assert.Equal(CandidateUploadBudget.AbsoluteCeilingBytes, overflowSource!.MaxBytes);
         Assert.Equal(CandidateUploadBudget.AbsoluteCeilingBytes, hugeSizeSaving!.MaxBytes);
     }
@@ -233,7 +257,7 @@ public sealed class CandidateUploadBudgetTests
     }
 
     [Fact]
-    public void Free_space_reserve_check_protects_reserve_without_overflow()
+    public void Free_space_reserve_check_protects_reserve_and_credits_reclaimable_partial_without_overflow()
     {
         var reserve = 10L * GiB;
 
@@ -245,6 +269,22 @@ public sealed class CandidateUploadBudgetTests
         Assert.False(dipsBelow.Allowed);
         Assert.NotNull(dipsBelow.Reason);
 
+        // Single-shot retry replacing its own unsealed 500 MiB partial succeeds even when
+        // current free space sits 200 MiB below reserve before deletion.
+        var credited = CandidateUploadBudget.CheckFreeSpace(
+            reserve - 200L * MiB,
+            reserve,
+            incomingBytes: 100L * MiB,
+            reclaimableBytes: 500L * MiB);
+        Assert.True(credited.Allowed);
+
+        var creditedStillTooTight = CandidateUploadBudget.CheckFreeSpace(
+            reserve - 200L * MiB,
+            reserve,
+            incomingBytes: 400L * MiB,
+            reclaimableBytes: 500L * MiB);
+        Assert.False(creditedStillTooTight.Allowed);
+
         var alreadyBelow = CandidateUploadBudget.CheckFreeSpace(reserve - 1, reserve, 0);
         Assert.False(alreadyBelow.Allowed);
 
@@ -253,6 +293,9 @@ public sealed class CandidateUploadBudgetTests
 
         var extremeReserveNoOverflow = CandidateUploadBudget.CheckFreeSpace(100L * GiB, long.MaxValue, MiB);
         Assert.False(extremeReserveNoOverflow.Allowed);
+
+        var extremeReclaimNoOverflow = CandidateUploadBudget.CheckFreeSpace(long.MaxValue - 10, reserve, MiB, reclaimableBytes: 1000);
+        Assert.True(extremeReclaimNoOverflow.Allowed);
 
         var unknownFreeSpace = CandidateUploadBudget.CheckFreeSpace(null, reserve, MiB);
         Assert.True(unknownFreeSpace.Allowed);

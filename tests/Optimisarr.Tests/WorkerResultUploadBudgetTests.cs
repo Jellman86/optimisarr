@@ -1,14 +1,26 @@
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
+using System.Net.Sockets;
+using System.Text;
 using System.Text.Json;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Hosting.Server;
+using Microsoft.AspNetCore.Hosting.Server.Features;
+using Microsoft.AspNetCore.Server.Kestrel.Core;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using Optimisarr.Api.Deduplication;
 using Optimisarr.Api.Endpoints;
 using Optimisarr.Api.Library;
+using Optimisarr.Api.Queue;
 using Optimisarr.Api.Workers;
+using Optimisarr.Core.Queue;
 using Optimisarr.Core.Workers;
 using Optimisarr.Data;
+using Optimisarr.Sidecar.Core.Session;
 
 namespace Optimisarr.Tests;
 
@@ -44,6 +56,9 @@ public sealed partial class WorkerResultUploadTests
             Path = sourcePath,
             RelativePath = "film.mkv",
             SizeBytes = sourceBytes.Length,
+            DurationSeconds = 60,
+            Width = 1920,
+            Height = 1080,
         };
         db.MediaFiles.Add(file);
         await db.SaveChangesAsync();
@@ -85,7 +100,7 @@ public sealed partial class WorkerResultUploadTests
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public async Task Single_shot_upload_exceeding_budget_is_rejected_cleaned_up_and_remains_retryable(bool sendContentLength)
+    public async Task Single_shot_upload_exceeding_budget_fails_job_releases_lease_and_cleans_staging(bool sendContentLength)
     {
         await EnableRemoteWorkers();
         var workerName = sendContentLength ? "Single-shot over budget (length)" : "Single-shot over budget (stream)";
@@ -109,7 +124,7 @@ public sealed partial class WorkerResultUploadTests
         Assert.Equal("worker.result.payloadTooLarge", error.GetProperty("code").GetString());
         Assert.Equal(maxBytes, error.GetProperty("details").GetProperty("maxBytes").GetInt64());
 
-        // No candidate promoted and no partial file left behind; source and lease remain intact.
+        // No candidate promoted and no partial file left behind; source remains byte-for-byte intact.
         Assert.False(File.Exists(final));
         var workDir = Path.GetDirectoryName(final)!;
         if (Directory.Exists(workDir))
@@ -117,30 +132,54 @@ public sealed partial class WorkerResultUploadTests
             Assert.Empty(Directory.GetFiles(workDir, $"remote-*.{Guid.Parse(leaseId):N}*.partial"));
         }
 
+        int jobId;
         using (var check = _api.Services.CreateScope())
         {
             var db = check.ServiceProvider.GetRequiredService<OptimisarrDbContext>();
             var lease = await db.JobLeases.AsNoTracking().Include(l => l.Job).ThenInclude(j => j!.MediaFile)
                 .SingleAsync(l => l.Id == Guid.Parse(leaseId));
-            Assert.Equal(LeaseState.Held, lease.State);
-            Assert.Equal(JobStatus.Leased, lease.Job!.Status);
+            jobId = lease.JobId;
+            // Over-budget is terminal: lease released and job failed so already-deployed sidecars
+            // receive 409 worker.lease.notHeld instead of retrying 413 forever.
+            Assert.Equal(LeaseState.Released, lease.State);
+            Assert.Equal(JobStatus.Failed, lease.Job!.Status);
+            Assert.Equal(FailureCategory.SizeSaving, lease.Job.FailureCategory);
+            Assert.Contains("upload budget", lease.Job.ErrorMessage, StringComparison.OrdinalIgnoreCase);
+            Assert.NotNull(lease.SizeBudgetExceededAtBytes);
             Assert.Null(lease.ResultUploadGeneration);
             Assert.Null(lease.ResultUploadPath);
             Assert.Equal(SourceBytes, await File.ReadAllBytesAsync(lease.Job.MediaFile!.Path));
         }
 
-        // Safe retry semantics: a valid smaller upload on the same held lease still succeeds.
-        using var retry = await worker.SendAsync(Upload(leaseId, CandidateBytes, sourceHash));
-        Assert.Equal(HttpStatusCode.Accepted, retry.StatusCode);
-        Assert.Equal(CandidateBytes, await File.ReadAllBytesAsync(final));
+        // An already-deployed sidecar retrying the same lease receives 409 worker.lease.notHeld and exits.
+        using (var staleRetry = await worker.SendAsync(Upload(leaseId, CandidateBytes, sourceHash)))
+        {
+            Assert.Equal(HttpStatusCode.Conflict, staleRetry.StatusCode);
+            Assert.Equal("worker.lease.notHeld",
+                (await staleRetry.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("code").GetString());
+        }
 
         // The operator sees why the oversized upload was rejected on the worker's card.
-        using var workers = await Admin().GetAsync("/api/workers");
-        var card = (await workers.Content.ReadFromJsonAsync<JsonElement>())
-            .EnumerateArray()
-            .Single(w => w.GetProperty("name").GetString() == workerName
-                && w.GetProperty("revokedAt").ValueKind == JsonValueKind.Null);
-        Assert.Contains("upload budget", card.GetProperty("lastProblem").GetString());
+        using (var workers = await Admin().GetAsync("/api/workers"))
+        {
+            var card = (await workers.Content.ReadFromJsonAsync<JsonElement>())
+                .EnumerateArray()
+                .Single(w => w.GetProperty("name").GetString() == workerName
+                    && w.GetProperty("revokedAt").ValueKind == JsonValueKind.Null);
+            Assert.Contains("upload budget", card.GetProperty("lastProblem").GetString());
+        }
+
+        // Operator retry cleanly requeues the failed job; a healthy worker can claim and complete it
+        // (while the offending worker remains in handback cooldown).
+        (await Admin().PostAsync($"/api/jobs/{jobId}/retry", null)).EnsureSuccessStatusCode();
+        using var retryWorker = await PairWorker(sendContentLength
+            ? "Single-shot retry (CL)"
+            : "Single-shot retry (chunked)");
+        var (freshLeaseId, freshSourceHash) = await ClaimAndFetch(retryWorker);
+        var (freshFinal, _) = await DeliveryPathsAsync(freshLeaseId);
+        using var accepted = await retryWorker.SendAsync(Upload(freshLeaseId, CandidateBytes, freshSourceHash));
+        Assert.Equal(HttpStatusCode.Accepted, accepted.StatusCode);
+        Assert.Equal(CandidateBytes, await File.ReadAllBytesAsync(freshFinal));
     }
 
     [Fact]
@@ -159,7 +198,7 @@ public sealed partial class WorkerResultUploadTests
         var workDir = Path.GetDirectoryName(final)!;
 
         // Place a dedupe reservation on the 5th read (the overflowing read past 4 MiB) so
-        // 413 triggers CleanupInterruptedUploadAsync while the reservation is held.
+        // terminal 413 handling sees the reservation and preserves the reserved partial file.
         var triggerAt = 4 * WorkerResultEndpoints.UploadBufferBytes;
         using var scope = _api.Services.CreateScope();
         var context = UploadContext(
@@ -179,9 +218,15 @@ public sealed partial class WorkerResultUploadTests
             await UploadEndpoint(resumable: false).RequestDelegate!(context);
             Assert.Equal(413, context.Response.StatusCode);
             Assert.False(File.Exists(final));
-            // Cleanup was fenced by the dedupe reservation, so the valid 4 MiB prefix stays intact.
+            // Cleanup was fenced by the dedupe reservation, so the valid 4 MiB prefix stays intact
+            // even while the lease is released and the job is marked failed.
             var retained = Assert.Single(Directory.GetFiles(workDir, Path.GetFileName(final) + ".*.partial"));
             Assert.Equal(triggerAt, new FileInfo(retained).Length);
+            using var check = _api.Services.CreateScope();
+            var lease = await check.ServiceProvider.GetRequiredService<OptimisarrDbContext>()
+                .JobLeases.AsNoTracking().Include(l => l.Job).SingleAsync(l => l.Id == Guid.Parse(leaseId));
+            Assert.Equal(LeaseState.Released, lease.State);
+            Assert.Equal(JobStatus.Failed, lease.Job!.Status);
         }
         finally
         {
@@ -269,10 +314,10 @@ public sealed partial class WorkerResultUploadTests
     }
 
     [Fact]
-    public async Task Resumable_chunks_and_overlaps_cannot_grow_staged_bytes_past_budget()
+    public async Task Replayed_overlapping_and_sparse_chunks_cannot_grow_staged_bytes_past_budget()
     {
         await EnableRemoteWorkers();
-        using var worker = await PairWorker("Resumable budget");
+        using var worker = await PairWorker("Resumable overlaps");
         await QueueAJob();
         var (leaseId, sourceHash) = await ClaimAndFetch(worker);
         var (final, staging) = await DeliveryPathsAsync(leaseId);
@@ -291,25 +336,7 @@ public sealed partial class WorkerResultUploadTests
         var remaining = (int)(maxBytes - stagedSoFar);
         Assert.True(remaining > 0);
 
-        // Over-limit append with Content-Length is rejected before writing.
-        var tooLarge = new byte[remaining + 1];
-        Array.Fill(tooLarge, (byte)0x44);
-        using (var rejected = await worker.SendAsync(Chunk(leaseId, tooLarge, stagedSoFar)))
-        {
-            Assert.Equal(HttpStatusCode.RequestEntityTooLarge, rejected.StatusCode);
-            var error = await rejected.Content.ReadFromJsonAsync<JsonElement>();
-            Assert.Equal("worker.result.payloadTooLarge", error.GetProperty("code").GetString());
-            Assert.Equal(stagedSoFar, new FileInfo(staging).Length);
-        }
-
-        // Over-limit append without Content-Length (chunked stream) also cannot grow staged bytes past budget.
-        using (var streamRejected = await worker.SendAsync(StreamingChunk(leaseId, tooLarge, stagedSoFar)))
-        {
-            Assert.Equal(HttpStatusCode.RequestEntityTooLarge, streamRejected.StatusCode);
-            Assert.Equal(stagedSoFar, new FileInfo(staging).Length);
-        }
-
-        // Replayed, overlapping, and sparse-offset chunks cannot grow staged bytes either.
+        // Replayed, overlapping, and sparse-offset chunks return 409 offsetMismatch without writing bytes.
         using (var replay = await worker.SendAsync(Chunk(leaseId, firstHalf[..4096], 0)))
         {
             Assert.Equal(HttpStatusCode.Conflict, replay.StatusCode);
@@ -329,7 +356,7 @@ public sealed partial class WorkerResultUploadTests
             Assert.Equal(stagedSoFar, new FileInfo(staging).Length);
         }
 
-        // Offset query still reports the true prefix; an exact-fit final chunk succeeds.
+        // Offset query reports the true prefix; an exact-fit tail completes cleanly at maxBytes.
         using (var offsetResponse = await worker.GetAsync($"/api/workers/leases/{leaseId}/result/offset"))
         {
             Assert.Equal(stagedSoFar, (await offsetResponse.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("bytes").GetInt64());
@@ -339,13 +366,6 @@ public sealed partial class WorkerResultUploadTests
         Array.Fill(exactTail, (byte)0x55);
         (await worker.SendAsync(Chunk(leaseId, exactTail, stagedSoFar))).EnsureSuccessStatusCode();
         Assert.Equal(maxBytes, new FileInfo(staging).Length);
-
-        // One single extra byte beyond the exact budget is rejected and does not modify staging.
-        using (var oneByteOver = await worker.SendAsync(Chunk(leaseId, new byte[] { 0x66 }, maxBytes)))
-        {
-            Assert.Equal(HttpStatusCode.RequestEntityTooLarge, oneByteOver.StatusCode);
-            Assert.Equal(maxBytes, new FileInfo(staging).Length);
-        }
 
         var assembled = new byte[maxBytes];
         firstHalf.CopyTo(assembled, 0);
@@ -357,8 +377,156 @@ public sealed partial class WorkerResultUploadTests
         Assert.Equal(maxBytes, new FileInfo(final).Length);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Resumable_over_budget_chunk_terminates_lease_fails_job_and_removes_staging(bool sendContentLength)
+    {
+        await EnableRemoteWorkers();
+        using var worker = await PairWorker(sendContentLength ? "Resumable 413 (length)" : "Resumable 413 (stream)");
+        await QueueAJob();
+        var (leaseId, _) = await ClaimAndFetch(worker);
+        var (final, staging) = await DeliveryPathsAsync(leaseId);
+        var snapshot = await Snapshot(leaseId);
+        var maxBytes = snapshot.Budget!.MaxBytes;
+
+        var prefix = new byte[4 * WorkerResultEndpoints.UploadBufferBytes];
+        Array.Fill(prefix, (byte)0x19);
+        (await worker.SendAsync(Chunk(leaseId, prefix, 0))).EnsureSuccessStatusCode();
+        Assert.Equal(prefix.Length, new FileInfo(staging).Length);
+
+        var remaining = (int)(maxBytes - prefix.Length);
+        var tooLarge = new byte[remaining + 1];
+        Array.Fill(tooLarge, (byte)0x44);
+
+        using var request = sendContentLength
+            ? Chunk(leaseId, tooLarge, prefix.Length)
+            : StreamingChunk(leaseId, tooLarge, prefix.Length);
+        using var rejected = await worker.SendAsync(request);
+        Assert.Equal(HttpStatusCode.RequestEntityTooLarge, rejected.StatusCode);
+        Assert.Equal("worker.result.payloadTooLarge",
+            (await rejected.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("code").GetString());
+
+        // Staging file is cleaned up and lease/job are terminally ended.
+        Assert.False(File.Exists(staging));
+        Assert.False(File.Exists(final));
+        using (var scope = _api.Services.CreateScope())
+        {
+            var lease = await scope.ServiceProvider.GetRequiredService<OptimisarrDbContext>()
+                .JobLeases.AsNoTracking().Include(l => l.Job).SingleAsync(l => l.Id == Guid.Parse(leaseId));
+            Assert.Equal(LeaseState.Released, lease.State);
+            Assert.Equal(JobStatus.Failed, lease.Job!.Status);
+            Assert.Null(lease.ResultUploadPath);
+        }
+
+        // Subsequent retry on the ended lease gets 409 worker.lease.notHeld.
+        using var followup = await worker.SendAsync(Chunk(leaseId, new byte[] { 1 }, prefix.Length));
+        Assert.Equal(HttpStatusCode.Conflict, followup.StatusCode);
+        Assert.Equal("worker.lease.notHeld",
+            (await followup.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("code").GetString());
+    }
+
     [Fact]
-    public async Task Completing_an_already_oversized_staging_file_is_refused()
+    public async Task Real_JobTransfer_stops_cleanly_on_over_budget_413_without_looping_or_stranding_staging()
+    {
+        await EnableRemoteWorkers();
+        using var worker = await PairWorker("Real JobTransfer 413");
+        await QueueAJob();
+        var (leaseId, sourceHash) = await ClaimAndFetch(worker);
+        var (final, staging) = await DeliveryPathsAsync(leaseId);
+        var snapshot = await Snapshot(leaseId);
+        var maxBytes = snapshot.Budget!.MaxBytes;
+
+        var tempCandidate = Path.Combine(Path.GetTempPath(), $"optimisarr-oversized-{Guid.NewGuid():N}.mp4");
+        try
+        {
+            // Larger than JobTransfer's 8 MiB chunk size (so multiple chunks would run if uncapped),
+            // exceeding the 4 KiB source's ~4 MiB size-saving budget on the very first chunk.
+            var oversized = new byte[maxBytes + 64 * 1024];
+            Array.Fill(oversized, (byte)0x5C);
+            await File.WriteAllBytesAsync(tempCandidate, oversized);
+
+            var credential = worker.DefaultRequestHeaders.Authorization!.Parameter!;
+            var pairing = new StoredPairing(worker.BaseAddress!.ToString(), credential, 1);
+            var transfer = new JobTransfer(worker, retryPause: TimeSpan.FromMilliseconds(20));
+
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            var error = await Assert.ThrowsAsync<SidecarException>(() =>
+                transfer.DeliverAsync(pairing, Guid.Parse(leaseId), tempCandidate, sourceHash, cancellationToken: deadline.Token));
+
+            Assert.False(error.Recoverable);
+            Assert.Contains("413", error.Message);
+            Assert.False(File.Exists(staging));
+            Assert.False(File.Exists(final));
+
+            using var scope = _api.Services.CreateScope();
+            var lease = await scope.ServiceProvider.GetRequiredService<OptimisarrDbContext>()
+                .JobLeases.AsNoTracking().Include(l => l.Job).SingleAsync(l => l.Id == Guid.Parse(leaseId));
+            Assert.Equal(LeaseState.Released, lease.State);
+            Assert.Equal(JobStatus.Failed, lease.Job!.Status);
+        }
+        finally
+        {
+            if (File.Exists(tempCandidate)) File.Delete(tempCandidate);
+        }
+    }
+
+    [Fact]
+    public async Task Real_JobTransfer_exits_bounded_507_and_capacity_handback_frees_partial_staging()
+    {
+        await EnableRemoteWorkers();
+        using var worker = await PairWorker("Real JobTransfer 507");
+        await QueueAJob();
+        var (leaseId, sourceHash) = await ClaimAndFetch(worker);
+        var (final, staging) = await DeliveryPathsAsync(leaseId);
+        var uploadOptions = _api.Services.GetRequiredService<WorkerUploadOptions>();
+        var originalProbe = uploadOptions.AvailableFreeSpace;
+        var tempCandidate = Path.Combine(Path.GetTempPath(), $"optimisarr-507-{Guid.NewGuid():N}.mp4");
+
+        try
+        {
+            await File.WriteAllBytesAsync(tempCandidate, CandidateBytes);
+            // Stage a valid prefix before free space runs out.
+            (await worker.SendAsync(Chunk(leaseId, CandidateBytes[..512], 0))).EnsureSuccessStatusCode();
+            Assert.Equal(512, new FileInfo(staging).Length);
+
+            uploadOptions.AvailableFreeSpace = _ => SettingsStore.DefaultMinFreeDiskBytes - 1;
+            var credential = worker.DefaultRequestHeaders.Authorization!.Parameter!;
+            var pairing = new StoredPairing(worker.BaseAddress!.ToString(), credential, 1);
+            var transfer = new JobTransfer(worker, retryPause: TimeSpan.FromMilliseconds(15), maxInsufficientStorageAttempts: 3);
+
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            var error = await Assert.ThrowsAsync<SidecarException>(() =>
+                transfer.DeliverAsync(pairing, Guid.Parse(leaseId), tempCandidate, sourceHash, cancellationToken: deadline.Token));
+
+            Assert.False(error.Recoverable);
+            Assert.True(error.CapacityBlocked);
+            Assert.Contains("507", error.Message);
+
+            // Worker hands the lease back via /capacity-unavailable; server requeues the job and
+            // immediately deletes the unsealed partial file so concurrent uploads cannot deadlock.
+            using var handback = await worker.PostAsync($"/api/workers/leases/{leaseId}/capacity-unavailable", null);
+            Assert.Equal(HttpStatusCode.NoContent, handback.StatusCode);
+            Assert.False(File.Exists(staging));
+            Assert.False(File.Exists(final));
+
+            using var scope = _api.Services.CreateScope();
+            var lease = await scope.ServiceProvider.GetRequiredService<OptimisarrDbContext>()
+                .JobLeases.AsNoTracking().Include(l => l.Job).SingleAsync(l => l.Id == Guid.Parse(leaseId));
+            Assert.Equal(LeaseState.Released, lease.State);
+            Assert.Equal(LeaseEndReason.CapacityUnavailable, lease.EndReason);
+            Assert.Equal(JobStatus.Queued, lease.Job!.Status);
+            Assert.Null(lease.ResultUploadPath);
+        }
+        finally
+        {
+            uploadOptions.AvailableFreeSpace = originalProbe;
+            if (File.Exists(tempCandidate)) File.Delete(tempCandidate);
+        }
+    }
+
+    [Fact]
+    public async Task Completing_an_already_oversized_staging_file_terminates_lease_with_413()
     {
         await EnableRemoteWorkers();
         using var worker = await PairWorker("Oversized complete");
@@ -378,6 +546,60 @@ public sealed partial class WorkerResultUploadTests
         using var complete = await worker.SendAsync(Complete(leaseId, sourceHash, new string('a', 64)));
         Assert.Equal(HttpStatusCode.RequestEntityTooLarge, complete.StatusCode);
         Assert.False(File.Exists(final));
+        Assert.False(File.Exists(staging));
+    }
+
+    [Fact]
+    public async Task Single_shot_retry_credits_its_own_unsealed_partial_against_free_space_reserve()
+    {
+        await EnableRemoteWorkers();
+        using var worker = await PairWorker("Retry partial credit");
+        await QueueAJob();
+        var (leaseId, sourceHash) = await ClaimAndFetch(worker);
+        var (final, staging) = await DeliveryPathsAsync(leaseId);
+        var uploadOptions = _api.Services.GetRequiredService<WorkerUploadOptions>();
+        var originalProbe = uploadOptions.AvailableFreeSpace;
+
+        try
+        {
+            // Stage a 2 MiB unsealed partial on this lease first.
+            var priorPartial = new byte[2 * 1024 * 1024];
+            Array.Fill(priorPartial, (byte)0x31);
+            (await worker.SendAsync(Chunk(leaseId, priorPartial, 0))).EnsureSuccessStatusCode();
+            Assert.Equal(priorPartial.Length, new FileInfo(staging).Length);
+
+            // Report free space 512 KiB BELOW the reserve: without crediting the lease's own
+            // 2 MiB unsealed partial, a 1 MiB single-shot retry would fail with 507; with credit,
+            // net free space after replacement is reserve + 512 KiB, so it succeeds.
+            uploadOptions.AvailableFreeSpace = _ => SettingsStore.DefaultMinFreeDiskBytes - 512 * 1024;
+
+            var retryCandidate = new byte[1024 * 1024];
+            Array.Fill(retryCandidate, (byte)0x42);
+
+            // First confirm a retry larger than reclaimable - deficit (e.g. 1.75 MiB) is still refused.
+            var tooBigRetry = new byte[1792 * 1024];
+            Array.Fill(tooBigRetry, (byte)0x43);
+            using (var refused = await worker.SendAsync(Upload(leaseId, tooBigRetry, sourceHash)))
+            {
+                Assert.Equal(HttpStatusCode.InsufficientStorage, refused.StatusCode);
+                Assert.Equal(priorPartial.Length, new FileInfo(staging).Length);
+            }
+
+            // Once StartUploadAsync deletes the old 2 MiB partial, simulated free space reflects the reclaim.
+            uploadOptions.AvailableFreeSpace = _ =>
+                File.Exists(staging)
+                    ? SettingsStore.DefaultMinFreeDiskBytes - 512 * 1024
+                    : SettingsStore.DefaultMinFreeDiskBytes + 1536 * 1024;
+
+            using var accepted = await worker.SendAsync(Upload(leaseId, retryCandidate, sourceHash));
+            Assert.Equal(HttpStatusCode.Accepted, accepted.StatusCode);
+            Assert.Equal(retryCandidate, await File.ReadAllBytesAsync(final));
+            Assert.False(File.Exists(staging));
+        }
+        finally
+        {
+            uploadOptions.AvailableFreeSpace = originalProbe;
+        }
     }
 
     [Fact]
@@ -439,13 +661,103 @@ public sealed partial class WorkerResultUploadTests
         }
     }
 
+    [Fact]
+    public async Task Slow_but_steady_stream_exceeding_idle_timeout_duration_succeeds()
+    {
+        await EnableRemoteWorkers();
+        using var worker = await PairWorker("Slow steady stream");
+        await QueueAJob();
+        var (leaseId, sourceHash) = await ClaimAndFetch(worker);
+        var (final, _) = await DeliveryPathsAsync(leaseId);
+        var uploadOptions = _api.Services.GetRequiredService<WorkerUploadOptions>();
+        var originalTimeout = uploadOptions.IdleReadTimeout;
+        var payload = new byte[256 * 1024];
+        Array.Fill(payload, (byte)0x63);
+
+        try
+        {
+            // Idle timeout is 180 ms, while total transfer takes ~400 ms in 32 KiB steps every 50 ms.
+            // Because each ReadAsync resets the idle timer, slow-but-steady progress must succeed.
+            uploadOptions.IdleReadTimeout = TimeSpan.FromMilliseconds(180);
+            using var scope = _api.Services.CreateScope();
+            var context = UploadContext(
+                scope.ServiceProvider,
+                worker,
+                leaseId,
+                sourceHash,
+                resumable: false,
+                new PacedStream(payload, sliceBytes: 32 * 1024, delay: TimeSpan.FromMilliseconds(50)));
+            context.Request.Headers["X-Optimisarr-Candidate-Sha256"] = Sha256(payload);
+
+            await UploadEndpoint(resumable: false).RequestDelegate!(context);
+            Assert.Equal(202, context.Response.StatusCode);
+            Assert.Equal(payload, await File.ReadAllBytesAsync(final));
+        }
+        finally
+        {
+            uploadOptions.IdleReadTimeout = originalTimeout;
+        }
+    }
+
+    [Fact]
+    public async Task Resumable_stall_after_partial_buffer_flushes_received_bytes_before_returning_408()
+    {
+        await EnableRemoteWorkers();
+        using var worker = await PairWorker("Partial stall flush");
+        await QueueAJob();
+        var (leaseId, sourceHash) = await ClaimAndFetch(worker);
+        var (final, staging) = await DeliveryPathsAsync(leaseId);
+        var uploadOptions = _api.Services.GetRequiredService<WorkerUploadOptions>();
+        var originalTimeout = uploadOptions.IdleReadTimeout;
+        var payload = new byte[16 * 1024];
+        Array.Fill(payload, (byte)0x71);
+
+        try
+        {
+            uploadOptions.IdleReadTimeout = TimeSpan.FromMilliseconds(150);
+            using (var scope = _api.Services.CreateScope())
+            {
+                // Delivers 8 KiB (well under the 1 MiB buffer) and then stalls forever.
+                var context = UploadContext(
+                    scope.ServiceProvider,
+                    worker,
+                    leaseId,
+                    sourceHash,
+                    resumable: true,
+                    new StallAfterPrefixStream(payload, prefixBytes: 8 * 1024));
+
+                await UploadEndpoint(resumable: true).RequestDelegate!(context);
+                Assert.Equal(408, context.Response.StatusCode);
+                context.Response.Body.Position = 0;
+                var error = await JsonSerializer.DeserializeAsync<JsonElement>(context.Response.Body);
+                Assert.Equal("worker.result.uploadTimeout", error.GetProperty("code").GetString());
+                Assert.Equal(8 * 1024, error.GetProperty("details").GetProperty("bytes").GetInt64());
+            }
+
+            uploadOptions.IdleReadTimeout = originalTimeout;
+            Assert.Equal(8 * 1024, new FileInfo(staging).Length);
+
+            using var offset = await worker.GetAsync($"/api/workers/leases/{leaseId}/result/offset");
+            Assert.Equal(8 * 1024, (await offset.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("bytes").GetInt64());
+
+            (await worker.SendAsync(Chunk(leaseId, payload[(8 * 1024)..], 8 * 1024))).EnsureSuccessStatusCode();
+            using var complete = await worker.SendAsync(Complete(leaseId, sourceHash, Sha256(payload)));
+            Assert.Equal(HttpStatusCode.Accepted, complete.StatusCode);
+            Assert.Equal(payload, await File.ReadAllBytesAsync(final));
+        }
+        finally
+        {
+            uploadOptions.IdleReadTimeout = originalTimeout;
+        }
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task Stalled_upload_stream_hits_idle_read_timeout_with_safe_cleanup_and_resume(bool resumable)
     {
         await EnableRemoteWorkers();
-        using var worker = await PairWorker("Idle timeout");
+        using var worker = await PairWorker(resumable ? "Idle timeout resumable" : "Idle timeout single");
         await QueueAJob();
         var (leaseId, sourceHash) = await ClaimAndFetch(worker);
         var (final, staging) = await DeliveryPathsAsync(leaseId);
@@ -509,6 +821,145 @@ public sealed partial class WorkerResultUploadTests
     }
 
     [Fact]
+    public async Task Real_Kestrel_early_body_stall_returns_structured_408_uploadTimeout_json()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"optimisarr-kestrel-408-{Guid.NewGuid():N}");
+        var workDir = Path.Combine(tempRoot, "work");
+        var libDir = Path.Combine(tempRoot, "library");
+        Directory.CreateDirectory(workDir);
+        Directory.CreateDirectory(libDir);
+        var dbPath = Path.Combine(tempRoot, "kestrel.db");
+        var sourcePath = Path.Combine(libDir, "clip.mkv");
+        await File.WriteAllBytesAsync(sourcePath, SourceBytes);
+
+        var previousWorkDir = Environment.GetEnvironmentVariable("OPTIMISARR_WORK_DIR");
+        Environment.SetEnvironmentVariable("OPTIMISARR_WORK_DIR", workDir);
+
+        var builder = WebApplication.CreateBuilder();
+        builder.Logging.ClearProviders();
+        builder.WebHost.UseKestrel(kestrel =>
+        {
+            kestrel.Listen(IPAddress.Loopback, 0);
+            // Short grace period (Kestrel requires > 1s) so MinRequestBodyDataRate fires well before IdleReadTimeout.
+            kestrel.Limits.MinRequestBodyDataRate = new MinDataRate(240, TimeSpan.FromMilliseconds(1100));
+        });
+        builder.Services.AddSignalR();
+        builder.Services.AddDbContext<OptimisarrDbContext>(options => options.UseSqlite($"Data Source={dbPath};Pooling=False"));
+        builder.Services.AddSingleton(new RemoteWorkersFeature(true));
+        builder.Services.AddSingleton(new WorkerUploadOptions { IdleReadTimeout = TimeSpan.FromSeconds(60) });
+        builder.Services.AddScoped<SettingsStore>();
+        builder.Services.AddSingleton<FileOperationClaims>();
+
+        await using var app = builder.Build();
+        app.MapWorkerResultEndpoints();
+
+        const string credential = "kestrel-test-worker-credential";
+        Guid leaseId;
+        var sourceHash = Sha256(SourceBytes);
+
+        try
+        {
+            using (var scope = app.Services.CreateScope())
+            {
+                var db = scope.ServiceProvider.GetRequiredService<OptimisarrDbContext>();
+                await db.Database.MigrateAsync();
+                db.AppSettings.Add(new AppSetting { Key = SettingKeys.RemoteWorkersEnabled, Value = "True" });
+                var library = new Library { Name = "Kestrel", Path = libDir };
+                db.Libraries.Add(library);
+                var worker = new Worker { Name = "KestrelWorker", CredentialFingerprint = WorkerCredential.Fingerprint(credential) };
+                db.Workers.Add(worker);
+                await db.SaveChangesAsync();
+
+                var media = new MediaFile { LibraryId = library.Id, Path = sourcePath, RelativePath = "clip.mkv", SizeBytes = SourceBytes.Length };
+                db.MediaFiles.Add(media);
+                await db.SaveChangesAsync();
+
+                var job = new Job { MediaFileId = media.Id, LibraryId = library.Id, Status = JobStatus.Leased, SourceSha256 = sourceHash, VideoEncoder = "libx265" };
+                db.Jobs.Add(job);
+                await db.SaveChangesAsync();
+
+                var lease = new JobLease
+                {
+                    Id = Guid.NewGuid(),
+                    JobId = job.Id,
+                    WorkerId = worker.Id,
+                    AcquiredAt = DateTimeOffset.UtcNow,
+                    ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(10),
+                    State = LeaseState.Held,
+                    OutputExtension = "mp4",
+                    MaxCandidateBytes = SourceBytes.Length - 1,
+                };
+                db.JobLeases.Add(lease);
+                await db.SaveChangesAsync();
+                leaseId = lease.Id;
+            }
+
+            await app.StartAsync();
+            var address = new Uri(app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.First());
+
+            using var tcp = new TcpClient();
+            await tcp.ConnectAsync(address.Host, address.Port);
+            await using var stream = tcp.GetStream();
+            var headers =
+                $"POST /api/workers/leases/{leaseId}/result HTTP/1.1\r\n" +
+                $"Host: {address.Host}:{address.Port}\r\n" +
+                $"Authorization: Bearer {credential}\r\n" +
+                $"Content-Type: application/octet-stream\r\n" +
+                $"X-Optimisarr-Source-Sha256: {sourceHash}\r\n" +
+                $"X-Optimisarr-Candidate-Sha256: {Sha256(CandidateBytes)}\r\n" +
+                $"Content-Length: 4096\r\n" +
+                "Connection: close\r\n\r\n";
+            await stream.WriteAsync(Encoding.ASCII.GetBytes(headers));
+            await stream.FlushAsync();
+
+            // Send no body bytes; Kestrel's MinRequestBodyDataRate aborts the read with BadHttpRequestException(408),
+            // which must be mapped to our structured JSON worker.result.uploadTimeout response.
+            using var readTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            using var reader = new StreamReader(stream, Encoding.UTF8);
+            var rawResponse = await reader.ReadToEndAsync(readTimeout.Token);
+
+            Assert.StartsWith("HTTP/1.1 408", rawResponse, StringComparison.Ordinal);
+            var bodySplit = rawResponse.IndexOf("\r\n\r\n", StringComparison.Ordinal);
+            Assert.True(bodySplit > 0);
+            var responseHeaders = rawResponse[..bodySplit];
+            Assert.Contains("application/json", responseHeaders, StringComparison.OrdinalIgnoreCase);
+            var rawBody = rawResponse[(bodySplit + 4)..];
+            var jsonBody = responseHeaders.Contains("Transfer-Encoding: chunked", StringComparison.OrdinalIgnoreCase)
+                ? DecodeChunkedBody(rawBody)
+                : rawBody.Trim();
+            Assert.False(string.IsNullOrEmpty(jsonBody), "Kestrel 408 must return a structured JSON ApiError body, not an empty response.");
+            using var parsed = JsonDocument.Parse(jsonBody);
+            Assert.Equal("worker.result.uploadTimeout", parsed.RootElement.GetProperty("code").GetString());
+            Assert.Empty(Directory.GetFiles(workDir, "*.partial", SearchOption.AllDirectories));
+        }
+        finally
+        {
+            await app.StopAsync();
+            Environment.SetEnvironmentVariable("OPTIMISARR_WORK_DIR", previousWorkDir);
+            if (Directory.Exists(tempRoot)) Directory.Delete(tempRoot, recursive: true);
+        }
+    }
+
+    private static string DecodeChunkedBody(string chunked)
+    {
+        var output = new StringBuilder();
+        var index = 0;
+        while (index < chunked.Length)
+        {
+            var lineEnd = chunked.IndexOf("\r\n", index, StringComparison.Ordinal);
+            if (lineEnd < 0) break;
+            var sizeText = chunked[index..lineEnd].Split(';')[0].Trim();
+            var chunkLength = Convert.ToInt32(sizeText, 16);
+            index = lineEnd + 2;
+            if (chunkLength == 0) break;
+            output.Append(chunked.AsSpan(index, chunkLength));
+            index += chunkLength + 2;
+        }
+
+        return output.ToString().Trim();
+    }
+
+    [Fact]
     public async Task Valid_large_size_saving_candidate_above_minimum_headroom_succeeds()
     {
         await EnableRemoteWorkers();
@@ -530,20 +981,22 @@ public sealed partial class WorkerResultUploadTests
     }
 
     [Fact]
-    public async Task Intentionally_expanding_output_with_size_gate_disabled_succeeds_above_size_saving_cap()
+    public async Task High_expansion_compatibility_output_with_size_gate_disabled_succeeds_well_past_4x()
     {
         await EnableRemoteWorkers();
-        using var worker = await PairWorker("Size-gate off");
-        await QueueJobWithSourceAsync(SourceBytes, requireSizeReduction: false);
+        using var worker = await PairWorker("Compatibility gate off");
+        var compactAv1Source = new byte[1024 * 1024];
+        Array.Fill(compactAv1Source, (byte)0x2A);
+        await QueueJobWithSourceAsync(compactAv1Source, requireSizeReduction: false);
 
         var (leaseId, sourceHash) = await ClaimAndFetch(worker);
         var (final, _) = await DeliveryPathsAsync(leaseId);
         var snapshot = await Snapshot(leaseId);
-        Assert.Equal(CandidateUploadBudgetMode.Expanding, snapshot.Budget!.Mode);
+        Assert.Equal(CandidateUploadBudgetMode.Unconstrained, snapshot.Budget!.Mode);
 
-        // 5 MiB exceeds the 4 MiB + 4095 size-saving budget for a 4 KiB source, but is well
-        // within the bounded expanding ceiling when RequireSizeReduction is off.
-        var expandedCandidate = new byte[5 * 1024 * 1024];
+        // 6 MiB candidate is 6x the 1 MiB source — simulating an AV1 -> H.264 CRF 20 compatibility
+        // output that previously failed a 4x source-size multiplier.
+        var expandedCandidate = new byte[6 * 1024 * 1024];
         Array.Fill(expandedCandidate, (byte)0x4C);
 
         using var response = await worker.SendAsync(Upload(leaseId, expandedCandidate, sourceHash));
@@ -552,34 +1005,12 @@ public sealed partial class WorkerResultUploadTests
     }
 
     [Fact]
-    public async Task Intentionally_expanding_super_resolution_output_succeeds_above_size_saving_cap()
+    public void Direct_staging_free_space_probe_reads_target_volume_without_enumerating_all_mounts()
     {
-        await EnableRemoteWorkers();
-        using var worker = await PairWorker("Super-res expand");
-        await QueueAJob();
-        var (leaseId, sourceHash) = await ClaimAndFetch(worker);
-        var (final, _) = await DeliveryPathsAsync(leaseId);
-
-        using (var scope = _api.Services.CreateScope())
-        {
-            var db = scope.ServiceProvider.GetRequiredService<OptimisarrDbContext>();
-            var lease = await db.JobLeases.Include(l => l.Job).ThenInclude(j => j!.MediaFile)
-                .ThenInclude(f => f!.Library)
-                .SingleAsync(l => l.Id == Guid.Parse(leaseId));
-            lease.Job!.SuperResolutionApplied = true;
-            lease.Job.MediaFile!.Library!.SuperResolutionScale = 2;
-            await db.SaveChangesAsync();
-        }
-
-        var snapshot = await Snapshot(leaseId);
-        Assert.Equal(CandidateUploadBudgetMode.SuperResolution, snapshot.Budget!.Mode);
-
-        var upscaledCandidate = new byte[5 * 1024 * 1024];
-        Array.Fill(upscaledCandidate, (byte)0x5D);
-
-        using var response = await worker.SendAsync(Upload(leaseId, upscaledCandidate, sourceHash));
-        Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
-        Assert.Equal(upscaledCandidate.Length, new FileInfo(final).Length);
+        var nested = Path.Combine(Path.GetTempPath(), $"optimisarr-direct-space-{Guid.NewGuid():N}", "child");
+        var free = WorkPaths.TryGetAvailableFreeSpaceDirect(nested);
+        Assert.NotNull(free);
+        Assert.True(free!.Value > 0);
     }
 
     private sealed class NonSeekableMemoryStream(byte[] bytes) : Stream
@@ -635,6 +1066,17 @@ public sealed partial class WorkerResultUploadTests
 
             var remainingPrefix = (int)Math.Min(buffer.Length, prefixBytes - Position);
             return await base.ReadAsync(buffer[..remainingPrefix], cancellationToken);
+        }
+    }
+
+    private sealed class PacedStream(byte[] bytes, int sliceBytes, TimeSpan delay) : MemoryStream(bytes)
+    {
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            if (Position >= Length) return 0;
+            await Task.Delay(delay, cancellationToken);
+            var take = (int)Math.Min(Math.Min(buffer.Length, sliceBytes), Length - Position);
+            return await base.ReadAsync(buffer[..take], cancellationToken);
         }
     }
 }

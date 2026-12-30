@@ -10,17 +10,11 @@ public enum CandidateUploadBudgetMode
     /// <summary>Bounded by the size-saving gate plus small container/metadata headroom.</summary>
     SizeSaving,
 
-    /// <summary>Stream-copy remux without a size-saving gate; permits modest container overhead.</summary>
-    Remux,
-
-    /// <summary>Size-saving gate disabled or disposable preview/calibration run; permits bounded expansion.</summary>
-    Expanding,
-
-    /// <summary>Lossless audio or still-image output without a size-saving gate.</summary>
-    Lossless,
-
-    /// <summary>Super-resolution upscale whose pixel area grows quadratically with scale.</summary>
-    SuperResolution
+    /// <summary>
+    /// Size-saving gate disabled or disposable preview/calibration run; bounded by a generous
+    /// duration/resolution ceiling (or the absolute ceiling when media timing is unavailable).
+    /// </summary>
+    Unconstrained
 }
 
 /// <summary>Server-owned job/assignment facts used to derive a deterministic candidate upload budget.</summary>
@@ -31,10 +25,10 @@ public sealed record CandidateUploadContract(
     bool IsDisposable = false,
     MediaKind Kind = MediaKind.Video,
     bool IsRemux = false,
-    bool IsLosslessOutput = false,
-    bool IsSuperResolution = false,
-    int? SuperResolutionScale = null,
-    double? MinimumSizeSavingPercent = null);
+    double? MinimumSizeSavingPercent = null,
+    double? DurationSeconds = null,
+    int? Width = null,
+    int? Height = null);
 
 /// <summary>
 /// Outcome of checking whether the staging volume has enough free space for incoming bytes
@@ -45,17 +39,19 @@ public sealed record StagingSpaceDecision(
     long? AvailableBytes,
     long ReserveBytes,
     long IncomingBytes,
-    string? Reason);
+    string? Reason,
+    long ReclaimableBytes = 0);
 
 /// <summary>
 /// Deterministic server-owned ingestion policy for remote worker candidate uploads.
 ///
 /// <para>Every lease receives a finite cumulative byte ceiling derived solely from the server's
 /// assignment contract — never from client headers — so neither a single-shot transfer nor a
-/// sequence of resumable chunks can exhaust staging storage. Valid large sources and intentionally
-/// expanding outputs (super-resolution upscales, lossless outputs, remuxes, and jobs whose
-/// size-saving gate is off) receive generous but finite ceilings rather than an unbounded body
-/// limit.</para>
+/// sequence of resumable chunks can exhaust staging storage. Size-saving jobs stay tightly bound
+/// to the size gate plus small container/muxing headroom; jobs with the size-saving gate disabled
+/// (such as high-expansion compatibility H.264 re-encodes from AV1/HEVC sources) derive a generous
+/// ceiling from duration and picture dimensions (falling back to <see cref="AbsoluteCeilingBytes"/>
+/// when timing is unavailable) rather than a low source-size multiplier.</para>
 /// </summary>
 public sealed record CandidateUploadBudget(
     long MaxBytes,
@@ -66,13 +62,27 @@ public sealed record CandidateUploadBudget(
     private const long MiB = 1024 * KiB;
     private const long GiB = 1024 * MiB;
 
-    private const long RemuxMultiplier = 2;
-    private const long ExpandingMultiplier = 4;
-    private const long LosslessMultiplier = 8;
+    private const double Reference1080pPixels = 1920.0 * 1080.0;
+
+    /// <summary>
+    /// Generous 1080p video ceiling when the size-saving gate is off (~200 Mbps / 25 MiB/s),
+    /// comfortably accommodating AV1 film-grain compatibility encodes to H.264 even at CRF 16
+    /// (which can exceed 20x the AV1 source size) while still capping runaway uploads by duration.
+    /// </summary>
+    public const long Video1080pCeilingBytesPerSecond = 25L * MiB;
+
+    public const long MinVideoCeilingBytesPerSecond = 8L * MiB;
+
+    public const long MaxVideoCeilingBytesPerSecond = 125L * MiB;
+
+    public const long UnknownResolutionVideoCeilingBytesPerSecond = 50L * MiB;
+
+    /// <summary>Generous audio ceiling when the size-saving gate is off (~16.8 Mbps / 2 MiB/s).</summary>
+    public const long AudioCeilingBytesPerSecond = 2L * MiB;
 
     /// <summary>
     /// Hard upper bound for any candidate upload request (512 GiB), replacing an unbounded
-    /// request-body limit while accommodating large 4K Blu-ray remuxes and upscales.
+    /// request-body limit while accommodating large high-bitrate and compatibility encodes.
     /// </summary>
     public const long AbsoluteCeilingBytes = 512L * GiB;
 
@@ -86,16 +96,16 @@ public sealed record CandidateUploadBudget(
     /// <summary>Maximum container/muxing headroom added above a size-saving gate (1% of source, capped here).</summary>
     public const long MaxSizeSavingHeadroomBytes = 64L * MiB;
 
-    /// <summary>Base headroom for non-size-saving and intentionally expanding outputs on small sources.</summary>
+    /// <summary>Base container/metadata headroom for unconstrained outputs.</summary>
     public const long ExpandingHeadroomBytes = 64L * MiB;
 
     /// <summary>
-    /// Minimum upload ceiling for non-size-saving still-image outputs, matching the native image
+    /// Minimum upload ceiling for unconstrained still-image outputs, matching the native image
     /// perceptual sample budget (<see cref="RemotePerceptualProbeValidator.MaximumSampleBytes"/>).
     /// </summary>
     public const long ExpandingImageFloorBytes = RemotePerceptualProbeValidator.MaximumSampleBytes;
 
-    /// <summary>Default bounded per-chunk/stream idle read timeout when no progress arrives.</summary>
+    /// <summary>Default bounded per-read idle timeout when no data arrives from the worker.</summary>
     public static readonly TimeSpan DefaultIdleReadTimeout = TimeSpan.FromSeconds(60);
 
     public static readonly TimeSpan MinIdleReadTimeout = TimeSpan.FromSeconds(1);
@@ -116,23 +126,6 @@ public sealed record CandidateUploadBudget(
         }
 
         var timeout = ResolveIdleReadTimeout(idleReadTimeout);
-
-        // Upscaling grows the file by construction and turns off the size-saving gate
-        // (SuperResolutionPolicy); check it before size-saving so an upscale is never squeezed.
-        if (contract.IsSuperResolution)
-        {
-            if (contract.SourceBytes <= 0)
-            {
-                return null;
-            }
-
-            var scale = Math.Clamp(contract.SuperResolutionScale ?? 2, 2, 4);
-            var multiplier = (long)scale * scale;
-            return new CandidateUploadBudget(
-                MultiplyAddClamped(contract.SourceBytes, multiplier, ExpandingHeadroomBytes),
-                CandidateUploadBudgetMode.SuperResolution,
-                timeout);
-        }
 
         if (contract.RequireSizeReduction && !contract.IsDisposable)
         {
@@ -176,32 +169,62 @@ public sealed record CandidateUploadBudget(
             return null;
         }
 
-        if (contract.IsLosslessOutput)
-        {
-            var max = MultiplyAddClamped(contract.SourceBytes, LosslessMultiplier, ExpandingHeadroomBytes);
-            if (contract.Kind == MediaKind.Image)
-            {
-                max = Math.Max(max, ExpandingImageFloorBytes);
-            }
+        return new CandidateUploadBudget(
+            ComputeUnconstrainedMaxBytes(contract),
+            CandidateUploadBudgetMode.Unconstrained,
+            timeout);
+    }
 
-            return new CandidateUploadBudget(max, CandidateUploadBudgetMode.Lossless, timeout);
-        }
+    private static long ComputeUnconstrainedMaxBytes(CandidateUploadContract contract)
+    {
+        var sourceFloor = MultiplyAddClamped(contract.SourceBytes, 2, ExpandingHeadroomBytes);
 
-        if (contract.IsRemux)
-        {
-            return new CandidateUploadBudget(
-                MultiplyAddClamped(contract.SourceBytes, RemuxMultiplier, ExpandingHeadroomBytes),
-                CandidateUploadBudgetMode.Remux,
-                timeout);
-        }
-
-        var expandingMax = MultiplyAddClamped(contract.SourceBytes, ExpandingMultiplier, ExpandingHeadroomBytes);
         if (contract.Kind == MediaKind.Image)
         {
-            expandingMax = Math.Max(expandingMax, ExpandingImageFloorBytes);
+            if (contract.Width is > 0 && contract.Height is > 0)
+            {
+                // 16 bytes/pixel covers uncompressed 16-bit RGBA plus embedded profile/EXIF metadata.
+                var pixels = (double)contract.Width.Value * contract.Height.Value;
+                var uncompressed = ScaleDoubleClamped(pixels, 16.0);
+                var baseBytes = Math.Max(contract.SourceBytes, uncompressed);
+                return Math.Max(AddClamped(baseBytes, ExpandingHeadroomBytes), ExpandingImageFloorBytes);
+            }
+
+            return AbsoluteCeilingBytes;
         }
 
-        return new CandidateUploadBudget(expandingMax, CandidateUploadBudgetMode.Expanding, timeout);
+        if (contract.DurationSeconds is not { } duration || !double.IsFinite(duration) || duration <= 0)
+        {
+            // Without source duration, do not guess a low source-size multiple that could reject
+            // legitimate high-expansion compatibility encodes (e.g. AV1 -> H.264 CRF 16).
+            return AbsoluteCeilingBytes;
+        }
+
+        if (contract.Kind == MediaKind.Audio)
+        {
+            var audioPayload = ScaleDoubleClamped(duration, AudioCeilingBytesPerSecond);
+            var audioTotal = AddClamped(AddClamped(contract.SourceBytes, audioPayload), ExpandingHeadroomBytes);
+            return Math.Max(audioTotal, sourceFloor);
+        }
+
+        double videoBytesPerSecond;
+        if (contract.Width is > 0 && contract.Height is > 0)
+        {
+            var pixelScale = ((double)contract.Width.Value * contract.Height.Value) / Reference1080pPixels;
+            videoBytesPerSecond = Math.Clamp(
+                pixelScale * Video1080pCeilingBytesPerSecond,
+                MinVideoCeilingBytesPerSecond,
+                MaxVideoCeilingBytesPerSecond);
+        }
+        else
+        {
+            videoBytesPerSecond = UnknownResolutionVideoCeilingBytesPerSecond;
+        }
+
+        var videoPayload = ScaleDoubleClamped(duration, videoBytesPerSecond);
+        // Include SourceBytes to cover copied audio/subtitle/attachment tracks alongside video.
+        var videoTotal = AddClamped(AddClamped(contract.SourceBytes, videoPayload), ExpandingHeadroomBytes);
+        return Math.Max(videoTotal, sourceFloor);
     }
 
     /// <summary>Overflow-safe check for whether appending <paramref name="incomingBytes"/> stays within budget.</summary>
@@ -230,32 +253,53 @@ public sealed record CandidateUploadBudget(
 
     /// <summary>
     /// Checks whether the staging volume has room for <paramref name="incomingBytes"/> without
-    /// dropping below <paramref name="reserveBytes"/>. A null probe allows the write rather than
-    /// permanently halting unmeasurable virtual mounts (consistent with dispatch policy).
+    /// dropping below <paramref name="reserveBytes"/>, crediting <paramref name="reclaimableBytes"/>
+    /// from an owned unsealed partial file that will be replaced on the same volume. A null probe
+    /// allows the write (callers log a warning) rather than permanently halting unmeasurable mounts.
     /// </summary>
     public static StagingSpaceDecision CheckFreeSpace(
         long? availableFreeBytes,
         long reserveBytes,
-        long incomingBytes)
+        long incomingBytes,
+        long reclaimableBytes = 0)
     {
         var effectiveReserve = Math.Max(0, reserveBytes);
         var requiredIncoming = Math.Max(0, incomingBytes);
+        var reclaimable = Math.Max(0, reclaimableBytes);
         if (availableFreeBytes is not { } free)
         {
-            return new StagingSpaceDecision(true, null, effectiveReserve, requiredIncoming, null);
+            return new StagingSpaceDecision(true, null, effectiveReserve, requiredIncoming, null, reclaimable);
         }
 
-        if (free < effectiveReserve || free - effectiveReserve < requiredIncoming)
+        var effectiveAvailable = free < 0
+            ? free
+            : free <= long.MaxValue - reclaimable
+                ? free + reclaimable
+                : long.MaxValue;
+
+        if (effectiveAvailable < effectiveReserve || effectiveAvailable - effectiveReserve < requiredIncoming)
         {
             return new StagingSpaceDecision(
                 false,
                 free,
                 effectiveReserve,
                 requiredIncoming,
-                $"Staging volume has {FormatBytes(free)} free, which is not enough for {FormatBytes(requiredIncoming)} while keeping the {FormatBytes(effectiveReserve)} free-space reserve.");
+                $"Staging volume has {FormatBytes(free)} free, which is not enough for {FormatBytes(requiredIncoming)} while keeping the {FormatBytes(effectiveReserve)} free-space reserve.",
+                reclaimable);
         }
 
-        return new StagingSpaceDecision(true, free, effectiveReserve, requiredIncoming, null);
+        return new StagingSpaceDecision(true, free, effectiveReserve, requiredIncoming, null, reclaimable);
+    }
+
+    private static long ScaleDoubleClamped(double a, double b)
+    {
+        var product = a * b;
+        if (!double.IsFinite(product) || product >= AbsoluteCeilingBytes)
+        {
+            return AbsoluteCeilingBytes;
+        }
+
+        return product <= 0 ? 0 : (long)Math.Ceiling(product);
     }
 
     private static long MultiplyAddClamped(long value, long multiplier, long add)

@@ -241,6 +241,9 @@ final class FakeWorkerServer: HTTPTransport, @unchecked Sendable {
     private(set) var deliveredFile: Data?
     private(set) var deliveredHeaders: [String: String] = [:]
     private(set) var released = false
+    private(set) var capacityReleased = false
+    var patchStatus = 200
+    private(set) var patchCalls = 0
     private(set) var sizeBudgetFailed = false
     private(set) var sizeBudgetUndershot = false
     private(set) var renewals = 0
@@ -306,6 +309,10 @@ final class FakeWorkerServer: HTTPTransport, @unchecked Sendable {
                 released = true
                 return (Data(), response(request, 204))
             }
+            if path.hasSuffix("/capacity-unavailable") {
+                capacityReleased = true
+                return (Data(), response(request, 204))
+            }
             if path.hasSuffix("/size-budget-exceeded") {
                 sizeBudgetFailed = true
                 return (Data(), response(request, 204))
@@ -320,6 +327,11 @@ final class FakeWorkerServer: HTTPTransport, @unchecked Sendable {
             }
             if path.hasSuffix("/result"), request.httpMethod == "PATCH" {
                 guard resumable else { return (Data(), response(request, 404)) }
+                patchCalls += 1
+                if patchStatus != 200 {
+                    let body = Data(#"{"error":"The upload was declined."}"#.utf8)
+                    return (body, response(request, patchStatus))
+                }
                 if blink() { return (Data(), response(request, 502)) }
                 let offset = Int64(request.value(forHTTPHeaderField: "X-Optimisarr-Offset") ?? "-1") ?? -1
                 chunkOffsets.append(offset)
@@ -1599,6 +1611,55 @@ struct MeasurementFlowTests {
 
         #expect(outcome == .delivered(jobId: 12, bytes: 15))
         #expect(server.qualityReport == nil)
+    }
+
+    @Test("413 Payload Too Large on a chunk is never retried")
+    func chunkPayloadTooLargeIsNeverRetried() async throws {
+        let server = FakeWorkerServer(sourceBytes: Data(repeating: 3, count: 64))
+        server.resumable = true
+        server.patchStatus = 413
+        let root = scratch()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let runner = JobRunner(
+            client: SidecarClient(transport: server),
+            ffmpeg: URL(fileURLWithPath: "/usr/bin/true"),
+            runner: FakeTranscodeRunner(),
+            scratchRoot: root,
+            sleep: { _ in })
+
+        let outcome = await runner.execute(
+            assignment(),
+            pairing: pairing,
+            progress: { _ in })
+
+        #expect(server.patchCalls == 1)
+        #expect(server.released)
+        if case .released = outcome {} else { Issue.record("Expected released outcome, got \(outcome)") }
+    }
+
+    @Test("persistent 507 Insufficient Storage hands back via capacity-unavailable after bounded retries")
+    func chunkStorageFullHandsBackForCapacity() async throws {
+        let server = FakeWorkerServer(sourceBytes: Data(repeating: 3, count: 64))
+        server.resumable = true
+        server.patchStatus = 507
+        let root = scratch()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let runner = JobRunner(
+            client: SidecarClient(transport: server),
+            ffmpeg: URL(fileURLWithPath: "/usr/bin/true"),
+            runner: FakeTranscodeRunner(),
+            scratchRoot: root,
+            sleep: { _ in })
+
+        let outcome = await runner.execute(
+            assignment(),
+            pairing: pairing,
+            progress: { _ in })
+
+        #expect(server.patchCalls == JobRunner.maxStorageFullFailures)
+        #expect(server.capacityReleased)
+        #expect(!server.released)
+        if case .capacityBlocked = outcome {} else { Issue.record("Expected capacityBlocked outcome, got \(outcome)") }
     }
 
     @Test("a job with no gate measures nothing")

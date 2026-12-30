@@ -3,6 +3,7 @@ using System.Text.Json;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.SignalR;
 using Microsoft.EntityFrameworkCore;
+using Optimisarr.Api.Deduplication;
 using Optimisarr.Api.Logging;
 using Optimisarr.Api.Library;
 using Optimisarr.Api.Queue;
@@ -1211,8 +1212,11 @@ internal static class WorkerLeaseEndpoints
             HttpRequest http,
             SettingsStore settings,
             OptimisarrDbContext db,
+            FileOperationClaims claims,
+            IHostEnvironment environment,
             CancellationToken cancellationToken) =>
-            await MutateLeaseAsync(leaseId, http, settings, db, cancellationToken,
+        {
+            var result = await MutateLeaseAsync(leaseId, http, settings, db, cancellationToken,
                 (lease, workerId, now) => lease.Release(workerId, now),
                 (stored, job, _) =>
                 {
@@ -1222,7 +1226,13 @@ internal static class WorkerLeaseEndpoints
                 _ => Results.NoContent(),
                 alreadyHandled: (stored, workerId) => stored.WorkerId == workerId
                     && stored.State == LeaseState.Released && stored.EndReason == LeaseEndReason.CapacityUnavailable
-                        ? Results.NoContent() : null))
+                        ? Results.NoContent() : null);
+            if (result is IStatusCodeHttpResult { StatusCode: StatusCodes.Status204NoContent })
+            {
+                await WorkerResultEndpoints.TryCleanupReleasedStagingAsync(db, claims, environment, leaseId, cancellationToken);
+            }
+            return result;
+        })
         .WithName("ReportWorkerCapacityUnavailable")
         .Produces(StatusCodes.Status204NoContent)
         .Produces<ApiError>(StatusCodes.Status401Unauthorized)
@@ -1259,8 +1269,11 @@ internal static class WorkerLeaseEndpoints
             HttpRequest http,
             SettingsStore settings,
             OptimisarrDbContext db,
+            FileOperationClaims claims,
+            IHostEnvironment environment,
             CancellationToken cancellationToken) =>
-            await MutateLeaseAsync(leaseId, http, settings, db, cancellationToken,
+        {
+            var result = await MutateLeaseAsync(leaseId, http, settings, db, cancellationToken,
                 (lease, workerId, now) => lease.Release(workerId, now),
                 (_, _, _) => { },
                 _ => Results.NoContent(),
@@ -1289,7 +1302,13 @@ internal static class WorkerLeaseEndpoints
                     var workerName = await db.Workers.AsNoTracking().Where(w => w.Id == lease.WorkerId)
                         .Select(w => w.Name).FirstOrDefaultAsync(cancellationToken);
                     WorkerHandback.Record(job, lease, workerName, failure, DateTimeOffset.UtcNow);
-                }))
+                });
+            if (result is IStatusCodeHttpResult { StatusCode: StatusCodes.Status204NoContent })
+            {
+                await WorkerResultEndpoints.TryCleanupReleasedStagingAsync(db, claims, environment, leaseId, cancellationToken);
+            }
+            return result;
+        })
         // A report is a few kilobytes and is cut to 8,000 characters; nothing larger is read.
         .WithMetadata(new RequestSizeLimitAttribute(64 * 1024))
         .WithName("ReleaseLease")

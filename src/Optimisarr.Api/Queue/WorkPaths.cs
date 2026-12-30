@@ -127,6 +127,41 @@ public static class WorkPaths
         }
     }
 
+    /// <summary>
+    /// Queries free bytes directly on the filesystem holding <paramref name="path"/> without
+    /// enumerating unrelated mounts (<see cref="DriveInfo.GetDrives"/>). On Unix,
+    /// <see cref="DriveInfo"/> passes the directory directly to <c>statvfs</c>, so a hung
+    /// unrelated NAS mount cannot stall staging writes.
+    /// </summary>
+    public static long? TryGetAvailableFreeSpaceDirect(string path)
+    {
+        try
+        {
+            var target = NearestExistingDirectory(path);
+            if (target is null)
+            {
+                return null;
+            }
+
+            var driveTarget = OperatingSystem.IsWindows()
+                ? Path.GetPathRoot(target)
+                : target;
+            if (string.IsNullOrWhiteSpace(driveTarget))
+            {
+                return null;
+            }
+
+            return new DriveInfo(driveTarget).AvailableFreeSpace;
+        }
+        catch (Exception exception) when (exception is IOException
+            or UnauthorizedAccessException
+            or ArgumentException
+            or DriveNotFoundException)
+        {
+            return null;
+        }
+    }
+
     /// <summary>Returns true only when <paramref name="path"/> is strictly below the work root.</summary>
     public static bool IsUnderRoot(string workRoot, string path)
     {
