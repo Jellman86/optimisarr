@@ -286,14 +286,16 @@ if (app.Environment.IsDevelopment())
     app.MapOpenApi();
 }
 
-// Content-hashed assets (Vite output under /assets) can cache forever; index.html must never be
-// cached, or a browser keeps loading the previous deploy's asset hashes and never sees new UI.
+// Content-hashed assets (Vite output under /assets) can cache forever; index.html and the
+// unhashed theme-boot.js entry script must never be cached, or a browser keeps loading the
+// previous deploy's boot code or asset hashes and never sees new UI.
 var staticFileOptions = new StaticFileOptions
 {
     OnPrepareResponse = ctx =>
     {
         var headers = ctx.Context.Response.Headers;
-        if (ctx.File.Name.Equals("index.html", StringComparison.OrdinalIgnoreCase))
+        if (ctx.File.Name.Equals("index.html", StringComparison.OrdinalIgnoreCase)
+            || ctx.File.Name.Equals("theme-boot.js", StringComparison.OrdinalIgnoreCase))
         {
             headers.CacheControl = "no-cache, no-store, must-revalidate";
         }
@@ -304,6 +306,7 @@ var staticFileOptions = new StaticFileOptions
     },
 };
 
+app.UseSecurityHeaders();
 app.UseResponseCompression();
 app.UseDefaultFiles();
 app.UseStaticFiles(staticFileOptions);

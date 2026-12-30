@@ -61,19 +61,23 @@ internal static class StatsEndpoints
             ToolDetectionService tools,
             HardwareCapabilityService hardware,
             JobLogStore logStore,
+            IHostEnvironment hostEnvironment,
             CancellationToken cancellationToken) =>
         {
+            var readinessPaths = DiagnosticsQueries.ProbeReadinessPaths(configDirectory, hostEnvironment);
+            var configWritable = readinessPaths.First(path => path.Role == "config").Writable;
             var environment = new DiagnosticsEnvironment(
                 RuntimeInformation.OSDescription,
                 RuntimeInformation.FrameworkDescription,
                 configDirectory,
-                PathAccessProbe.CanWrite(configDirectory));
+                configWritable);
             var version = typeof(Program).Assembly.GetName().Version?.ToString();
             var toolChecks = await tools.DetectAsync(cancellationToken);
             var hardwareCapability = await hardware.DetectAsync(cancellationToken, forceRefresh: false);
 
             return Results.Ok(await DiagnosticsQueries.BuildAsync(
-                db, settings, lifetimeStats, toolChecks, hardwareCapability, environment, version, cancellationToken, logStore));
+                db, settings, lifetimeStats, toolChecks, hardwareCapability, environment, version,
+                cancellationToken, logStore, readinessPaths));
         })
         .WithName("GetDiagnostics");
 
