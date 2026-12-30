@@ -7,16 +7,24 @@ public sealed record PairRequest(string? Server, string? Code);
 public static class DashboardHost
 {
     public const string PermissionsPolicy = "camera=(), microphone=(), geolocation=()";
-    public const string ContentSecurityPolicy = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self'; object-src 'none'; frame-src 'none'; frame-ancestors 'none'; base-uri 'self'; form-action 'none'";
+    public const string ContentSecurityPolicy = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; object-src 'none'; frame-src 'none'; frame-ancestors 'none'; base-uri 'self'; form-action 'none'";
 
     private static void ApplySecurityHeaders(IHeaderDictionary headers)
     {
-        headers.CacheControl = "no-store";
-        headers.XContentTypeOptions = "nosniff";
-        headers.XFrameOptions = "DENY";
-        headers["Referrer-Policy"] = "no-referrer";
-        headers["Permissions-Policy"] = PermissionsPolicy;
-        headers.ContentSecurityPolicy = ContentSecurityPolicy;
+        SetIfMissing(headers, "Cache-Control", "no-store");
+        SetIfMissing(headers, "X-Content-Type-Options", "nosniff");
+        SetIfMissing(headers, "X-Frame-Options", "DENY");
+        SetIfMissing(headers, "Referrer-Policy", "no-referrer");
+        SetIfMissing(headers, "Permissions-Policy", PermissionsPolicy);
+        SetIfMissing(headers, "Content-Security-Policy", ContentSecurityPolicy);
+    }
+
+    private static void SetIfMissing(IHeaderDictionary headers, string name, string value)
+    {
+        if (!headers.ContainsKey(name))
+        {
+            headers[name] = value;
+        }
     }
 
     public static WebApplication Create(WorkerDashboard dashboard, string? urls = null)
@@ -28,13 +36,41 @@ public static class DashboardHost
         var app = builder.Build();
         app.Use(async (context, next) =>
         {
-            ApplySecurityHeaders(context.Response.Headers);
             context.Response.OnStarting(() =>
             {
                 ApplySecurityHeaders(context.Response.Headers);
                 return Task.CompletedTask;
             });
-            await next(context);
+
+            try
+            {
+                await next(context);
+            }
+            catch (OperationCanceledException) when (context.RequestAborted.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (BadHttpRequestException exception) when (!context.Response.HasStarted)
+            {
+                context.Response.Clear();
+                ApplySecurityHeaders(context.Response.Headers);
+                await Results.Problem(statusCode: exception.StatusCode).ExecuteAsync(context);
+            }
+            catch (Exception exception) when (!context.Response.HasStarted)
+            {
+                var logger = context.RequestServices
+                    .GetService<ILoggerFactory>()
+                    ?.CreateLogger("Optimisarr.Sidecar.Linux.DashboardHost");
+                logger?.LogError(exception, "Unhandled exception processing {Method} {Path}.",
+                    context.Request.Method, context.Request.Path);
+
+                context.Response.Clear();
+                ApplySecurityHeaders(context.Response.Headers);
+                await Results.Problem(
+                    statusCode: StatusCodes.Status500InternalServerError,
+                    title: "An unexpected error occurred.")
+                    .ExecuteAsync(context);
+            }
         });
         app.UseDefaultFiles();
         app.UseStaticFiles();

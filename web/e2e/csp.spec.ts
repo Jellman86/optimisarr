@@ -1,4 +1,4 @@
-import { expect, test, type Page, type Route } from '@playwright/test'
+import { expect, test, type Browser, type Page, type Route } from '@playwright/test'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import * as fixtures from '../scripts/docs-fixtures.mjs'
@@ -43,14 +43,83 @@ const ONE_PIXEL_PNG = Buffer.from(
   'base64',
 )
 const SILENT_WAV = (() => {
-  const buf = Buffer.alloc(44 + 160)
+  const buf = Buffer.alloc(44 + 1600)
   buf.write('RIFF', 0); buf.writeUInt32LE(buf.length - 8, 4); buf.write('WAVEfmt ', 8)
   buf.writeUInt32LE(16, 16); buf.writeUInt16LE(1, 20); buf.writeUInt16LE(1, 22)
   buf.writeUInt32LE(8000, 24); buf.writeUInt32LE(16000, 28)
   buf.writeUInt16LE(2, 32); buf.writeUInt16LE(16, 34); buf.write('data', 36)
-  buf.writeUInt32LE(160, 40)
+  buf.writeUInt32LE(1600, 40)
   return buf
 })()
+
+async function createPlayableWebm(browser: Browser): Promise<Buffer> {
+  const helperPage = await browser.newPage()
+  try {
+    const base64 = await helperPage.evaluate(async () => {
+      const canvas = document.createElement('canvas')
+      canvas.width = 64
+      canvas.height = 36
+      const ctx = canvas.getContext('2d')!
+      const draw = () => {
+        ctx.fillStyle = '#305d79'
+        ctx.fillRect(0, 0, 64, 36)
+      }
+      draw()
+      const chunks: BlobPart[] = []
+      const stream = canvas.captureStream(10)
+      const recorder = new MediaRecorder(stream, { mimeType: 'video/webm;codecs=vp8' })
+      const encoded = new Promise<string>((resolveBlob, rejectBlob) => {
+        recorder.onerror = () => rejectBlob(new Error('Synthetic WebM recording failed'))
+        recorder.ondataavailable = (event) => chunks.push(event.data)
+        recorder.onstop = async () => {
+          const bytes = new Uint8Array(await new Blob(chunks).arrayBuffer())
+          let binary = ''
+          for (const byte of bytes) binary += String.fromCharCode(byte)
+          resolveBlob(btoa(binary))
+        }
+      })
+      recorder.start()
+      const timer = setInterval(draw, 100)
+      await new Promise((r) => setTimeout(r, 350))
+      clearInterval(timer)
+      recorder.stop()
+      const result = await encoded
+      stream.getTracks().forEach((track) => track.stop())
+      return result
+    })
+    return Buffer.from(base64, 'base64')
+  } finally {
+    await helperPage.close()
+  }
+}
+
+function fulfillRangeMedia(route: Route, body: Buffer, contentType: string) {
+  const range = route.request().headers()['range']
+  if (range) {
+    const match = range.match(/bytes=(\d+)-(\d*)/)
+    if (match) {
+      const start = Number(match[1])
+      const end = match[2] ? Math.min(Number(match[2]), body.length - 1) : body.length - 1
+      const slice = body.subarray(start, end + 1)
+      return route.fulfill({
+        status: 206,
+        contentType,
+        headers: {
+          'Accept-Ranges': 'bytes',
+          'Content-Range': `bytes ${start}-${end}/${body.length}`,
+          'Content-Length': String(slice.length),
+        },
+        body: slice,
+      })
+    }
+  }
+  return route.fulfill({
+    status: 200,
+    contentType,
+    headers: { 'Accept-Ranges': 'bytes', 'Content-Length': String(body.length) },
+    body,
+  })
+}
 
 async function attachSecurityHarness(page: Page, securityHeaders: Record<string, string>) {
   const cspConsoleMessages: string[] = []
@@ -132,22 +201,24 @@ test('enforced CSP allows external theme-boot.js and blocks injected inline scri
   expect(recorded[0].effectiveDirective).toMatch(/^script-src/)
 })
 
-test('zero CSP violations or console errors across Dashboard, Libraries, Queue, Quarantine, Calibration, and Settings/About', async ({ page }) => {
+test('zero CSP violations or console errors across Dashboard, Libraries, Queue, Quarantine, Calibration, and Settings/About', async ({ page, browser }) => {
+  const playableWebm = await createPlayableWebm(browser)
   const harness = await attachSecurityHarness(page, SERVER_HEADERS)
-  let signalRHandshakeCompleted = false
+  let mockedSignalRConnected = false
   await mockApp(page)
 
-  // Track that the SignalR WebSocket handshake actually succeeds under the enforced CSP.
+  // Playwright routeWebSocket mocks the SignalR server socket in the Vite harness while letting
+  // Chromium open a real same-origin ws:// connection and verify connect-src 'self' permits it.
   await page.routeWebSocket('**/hubs/jobs?*', (socket) => {
     socket.onMessage((message) => {
       if (String(message).includes('"protocol"')) {
-        signalRHandshakeCompleted = true
+        mockedSignalRConnected = true
         socket.send('{}\u001e')
       }
     })
   })
 
-  // Extend the shared mock with export, log download, media content, and an audio calibration session.
+  // Extend the shared mock with export, log download, range-capable media, and an audio calibration session.
   const calibrationId = '11111111-1111-1111-1111-111111111111'
   const calibrationSession = {
     id: calibrationId,
@@ -183,10 +254,10 @@ test('zero CSP violations or console errors across Dashboard, Libraries, Queue, 
       return route.fulfill({ status: 200, contentType: 'text/plain; charset=utf-8', body: '2026-12-30T10:00:00Z INFO Queued\n' })
     }
     if (/^\/api\/replacements\/\d+\/(original|replacement)\/content$/.test(path)) {
-      return route.fulfill({ status: 200, contentType: 'video/webm', body: Buffer.alloc(0) })
+      return fulfillRangeMedia(route, playableWebm, 'video/webm')
     }
     if (path.endsWith('/content')) {
-      return route.fulfill({ status: 200, contentType: 'audio/wav', body: SILENT_WAV })
+      return fulfillRangeMedia(route, SILENT_WAV, 'audio/wav')
     }
     if (path === '/api/libraries/1/calibration' && route.request().method() === 'POST') {
       return json(route, calibrationSession)
@@ -200,10 +271,10 @@ test('zero CSP violations or console errors across Dashboard, Libraries, Queue, 
     await route.fallback()
   })
 
-  // 1. Dashboard (SignalR WebSocket, artwork, charts, language selector inline SVG flags)
+  // 1. Dashboard (same-origin WebSocket, artwork, charts, language selector inline SVG flags)
   await page.goto('/#/')
   await expect(page.getByRole('heading', { level: 1 })).toBeVisible()
-  await expect.poll(() => signalRHandshakeCompleted).toBe(true)
+  await expect.poll(() => mockedSignalRConnected).toBe(true)
   const languageTrigger = page.getByRole('button', { name: /^Language/ }).first()
   if (await languageTrigger.isVisible()) {
     await languageTrigger.click()
@@ -233,18 +304,24 @@ test('zero CSP violations or console errors across Dashboard, Libraries, Queue, 
   expect((await logDownload).suggestedFilename()).toBe('optimisarr-job-2.log')
   await page.keyboard.press('Escape')
 
-  // 4. Quarantine (list + review with <video> MediaCompare)
+  // 4. Quarantine (list + review with real playable <video> MediaCompare over Range requests)
   await page.goto('/#/quarantine')
   await expect(page.getByRole('heading', { level: 1 })).toBeVisible()
   await page.goto('/#/quarantine/1')
   await expect(page.getByRole('heading', { level: 1 })).toBeVisible()
   await expect(page.locator('video')).toHaveCount(2)
+  await expect.poll(async () => page.locator('video').evaluateAll(
+    (videos) => videos.every((v) => (v as HTMLVideoElement).readyState >= 1),
+  )).toBe(true)
 
-  // 5. Calibration (Personal quality check with <audio> playback)
+  // 5. Calibration (Personal quality check with real playable <audio> metadata load)
   await page.goto('/#/libraries/1/quality-check')
   await expect(page.getByRole('heading', { level: 1 })).toBeVisible()
   await page.getByRole('button', { name: /Prepare|Start/i }).first().click()
   await expect(page.locator('audio')).toHaveCount(2)
+  await expect.poll(async () => page.locator('audio').evaluateAll(
+    (audios) => audios.every((a) => (a as HTMLAudioElement).readyState >= 1),
+  )).toBe(true)
 
   // 6. Settings (overview + System with config backup blob export + About)
   await page.goto('/#/settings')

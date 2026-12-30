@@ -113,3 +113,12 @@ Optimisarr expects to be served from the **root of its hostname** (e.g.
 `https://optimisarr.example.com/`), not a subpath like `/optimisarr/`. Its
 assets and API are referenced from `/`. Use a dedicated host or subdomain rather
 than a path prefix.
+
+## Security headers and iframe embedding
+
+Both Optimisarr and the Linux sidecar dashboard send `X-Frame-Options: DENY` and
+`Content-Security-Policy: ... frame-ancestors 'none'`, which blocks embedding the
+web UI inside iframes (such as home-lab dashboard frames). Optimisarr deliberately
+omits `Strict-Transport-Security` and `upgrade-insecure-requests` so plain-HTTP
+LAN access keeps working; configure TLS and HSTS on your reverse proxy when
+serving over HTTPS.

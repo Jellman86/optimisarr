@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Harden HTTP responses across the Optimisarr server and Linux sidecar web dashboard with `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, `Permissions-Policy`, and a tested `Content-Security-Policy` (`script-src 'self'` without `'unsafe-inline'`, `frame-ancestors 'none'`, `object-src 'none'`, SignalR WebSocket/SSE, media/range playback, and blob downloads). The pre-paint theme boot script now loads from `/theme-boot.js` in both `index.html` and `sidecar.html`, and unauthenticated `/api/ready` failures return a generic `503` response while logging operational detail on the server and preserving full detail on admin-protected `/api/diagnostics`. No migration.
+- Harden HTTP responses across the Optimisarr server and Linux sidecar web dashboard with `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, `Permissions-Policy`, and a tested `Content-Security-Policy` (`script-src 'self'` without `'unsafe-inline'`, `connect-src 'self'`, `media-src 'self'`, `font-src 'self'`, `img-src 'self' data:`, `frame-ancestors 'none'`, `object-src 'none'`), including unhandled `500` error responses. Because `X-Frame-Options: DENY` and `frame-ancestors 'none'` disallow framing, embedding Optimisarr or the Linux sidecar inside third-party dashboard iframes is now blocked. The pre-paint theme boot script now loads from `/theme-boot.js` in both `index.html` and `sidecar.html`, and unauthenticated `/api/ready` failures return a generic `503` response while logging detailed causes server-side and reporting full structured readiness details (database, config/work/quarantine paths, and required tools) on admin-protected `/api/diagnostics`. No migration.
 
 ## 0.2.32 - 2026-12-29
 

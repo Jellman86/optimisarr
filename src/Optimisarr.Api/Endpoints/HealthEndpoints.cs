@@ -1,6 +1,4 @@
-using Optimisarr.Api.Library;
-using Optimisarr.Api.Queue;
-using Optimisarr.Api.Replacement;
+using Optimisarr.Api.Diagnostics;
 using Optimisarr.Api.Security;
 using Optimisarr.Api.Setup;
 using Optimisarr.Data;
@@ -38,11 +36,11 @@ internal static class HealthEndpoints
                     failures.Add("database is unavailable");
                 }
 
-                foreach (var path in new[] { configDirectory, WorkPaths.Resolve(environment), TrashPaths.Resolve(environment) })
+                foreach (var path in DiagnosticsQueries.ProbeReadinessPaths(configDirectory, environment))
                 {
-                    if (!Directory.Exists(path) || !PathAccessProbe.CanWrite(path))
+                    if (!path.Exists || !path.Writable)
                     {
-                        failures.Add($"required path is not writable: {path}");
+                        failures.Add($"required {path.Role} path is not writable: {path.Path}");
                     }
                 }
 

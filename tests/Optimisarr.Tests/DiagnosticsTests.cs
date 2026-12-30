@@ -151,5 +151,47 @@ public sealed class DiagnosticsTests : IDisposable
         Assert.Equal("legacy stderr output", bundle.RecentLogs[1].Log);
     }
 
+    [Fact]
+    public async Task BuildAsync_reports_structured_readiness_and_survives_database_errors()
+    {
+        await using var emptyConnection = new SqliteConnection("DataSource=:memory:");
+        await emptyConnection.OpenAsync();
+        var emptyOptions = new DbContextOptionsBuilder<OptimisarrDbContext>().UseSqlite(emptyConnection).Options;
+        await using var brokenDb = new OptimisarrDbContext(emptyOptions);
+
+        var environment = new DiagnosticsEnvironment("TestOS", ".NET", "/config", true);
+        var hardware = new HardwareCapabilityResult([], [], NvidiaRuntimeAvailable: false, DriDeviceAvailable: false, Error: null);
+        IReadOnlyList<ToolCheckResult> tools =
+        [
+            new ToolCheckResult("FFmpeg", "ffmpeg", Available: false, Required: true, Version: null, Error: "not found"),
+            new ToolCheckResult("ffprobe", "ffprobe", Available: true, Required: true, Version: "7.1", Error: null),
+        ];
+        IReadOnlyList<DiagnosticsReadinessPath> paths =
+        [
+            new DiagnosticsReadinessPath("config", "/config", Exists: true, Writable: true),
+            new DiagnosticsReadinessPath("work", "/work", Exists: true, Writable: true),
+            new DiagnosticsReadinessPath("quarantine", "/missing/trash", Exists: false, Writable: false),
+        ];
+
+        var bundle = await DiagnosticsQueries.BuildAsync(
+            brokenDb, new SettingsStore(brokenDb), new LifetimeStatsStore(brokenDb),
+            tools, hardware, environment, "1.2.3.4", CancellationToken.None,
+            readinessPaths: paths);
+
+        Assert.False(bundle.Readiness.Ready);
+        Assert.False(bundle.Readiness.DatabaseAvailable);
+        Assert.False(string.IsNullOrWhiteSpace(bundle.Readiness.DatabaseError));
+        Assert.Equal(3, bundle.Readiness.Paths.Count);
+        Assert.Equal(["FFmpeg"], bundle.Readiness.MissingRequiredTools);
+        Assert.Contains(bundle.Readiness.Failures, f => f.Contains("database is unavailable", StringComparison.Ordinal));
+        Assert.Contains(bundle.Readiness.Failures, f => f.Contains("/missing/trash", StringComparison.Ordinal));
+        Assert.Contains(bundle.Readiness.Failures, f => f.Contains("FFmpeg", StringComparison.Ordinal));
+        Assert.Null(bundle.Settings);
+        Assert.Null(bundle.Stats);
+        Assert.Empty(bundle.Libraries);
+        Assert.Empty(bundle.Failures);
+        Assert.Empty(bundle.RecentLogs);
+    }
+
     public void Dispose() => _connection.Dispose();
 }

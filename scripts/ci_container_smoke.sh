@@ -18,7 +18,22 @@ docker run -d --name "$name" -p 127.0.0.1::8787 \
 
 for _ in {1..30}; do
   port="$(docker port "$name" 8787/tcp | awk -F: '{print $NF}')"
-  if curl --fail --silent "http://127.0.0.1:$port/api/ready" >/dev/null; then
+  if curl --fail --silent -D "$root/ready-headers.txt" "http://127.0.0.1:$port/api/ready" >/dev/null; then
+    # Verify baseline HTTP security headers and that external /theme-boot.js is served as JS
+    # rather than falling through to SPA HTML.
+    curl --fail --silent -D "$root/root-headers.txt" "http://127.0.0.1:$port/" | grep -q 'id="app"'
+    for header_file in "$root/root-headers.txt" "$root/ready-headers.txt"; do
+      grep -qiE '^x-content-type-options:[[:space:]]*nosniff' "$header_file"
+      grep -qiE '^x-frame-options:[[:space:]]*deny' "$header_file"
+      grep -qiE '^referrer-policy:[[:space:]]*no-referrer' "$header_file"
+      grep -qiE '^permissions-policy:' "$header_file"
+      grep -qiE "^content-security-policy:.*script-src 'self'.*frame-ancestors 'none'" "$header_file"
+    done
+    boot_body="$(curl --fail --silent -D "$root/boot-headers.txt" "http://127.0.0.1:$port/theme-boot.js")"
+    grep -qiE '^content-type:[[:space:]]*(text|application)/javascript' "$root/boot-headers.txt"
+    printf '%s' "$boot_body" | grep -q 'optimisarr\.colourScheme'
+    ! printf '%s' "$boot_body" | grep -qi '<!doctype html'
+
     # Trace the synthetic commands: all inputs are fixed test fixtures and contain no secrets,
     # while a bare `sh -e` otherwise reports only exit 1 and hides which safety assertion failed.
     docker exec "$name" sh -exc '

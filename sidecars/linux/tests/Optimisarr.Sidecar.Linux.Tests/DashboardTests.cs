@@ -300,6 +300,8 @@ public sealed class DashboardTests
                 Assert.Equal(DashboardHost.ContentSecurityPolicy, Assert.Single(response.Headers.GetValues("Content-Security-Policy")));
                 Assert.Contains("script-src 'self'", DashboardHost.ContentSecurityPolicy);
                 Assert.DoesNotContain("script-src 'self' 'unsafe-inline'", DashboardHost.ContentSecurityPolicy);
+                Assert.Contains("font-src 'self';", DashboardHost.ContentSecurityPolicy);
+                Assert.Contains("connect-src 'self';", DashboardHost.ContentSecurityPolicy);
                 Assert.Contains("frame-ancestors 'none'", DashboardHost.ContentSecurityPolicy);
                 Assert.Contains("object-src 'none'", DashboardHost.ContentSecurityPolicy);
             }
