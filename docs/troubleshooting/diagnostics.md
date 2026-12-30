@@ -11,9 +11,12 @@ curl http://localhost:8787/api/ready
 docker compose logs --tail=200 optimisarr
 ```
 
-`/api/ready` returns `503` with a reason when Optimisarr cannot safely start
-work. Check the reported path ownership/mount, database, or missing tool before
-placing jobs in the queue. Docker's health check uses this readiness endpoint.
+`/api/ready` returns a generic `503` (`Service is not ready.`) without internal
+paths, tool names, or exception details when Optimisarr cannot safely start work.
+Inspect container logs (`docker compose logs`), the admin-protected
+`GET /api/setup/readiness` endpoint, or `GET /api/diagnostics` to see which
+mount, database check, or required tool failed before placing jobs in the queue.
+Docker's health check uses this readiness endpoint.
 
 Use **Settings → System → Tools** to verify the required FFmpeg/ffprobe executables, the optional
 `libvmaf` measurement capability, and the actual encoder test result. For a failed job,
@@ -82,7 +85,7 @@ this server and on protocol 17 sidecars, with nothing to switch on first.
 
 | Symptom | Check |
 |---|---|
-| `/api/ready` returns `503` | Read the JSON reason first. It usually points to an unwritable `/config`, `/work`, or `/trash` mount, a database migration/open failure, or missing FFmpeg/ffprobe. Fix readiness before queueing jobs. |
+| `/api/ready` returns `503` | `/api/ready` returns a generic `503` without internal details. Check `docker compose logs`, admin-protected `GET /api/setup/readiness`, or `GET /api/diagnostics` — the cause is usually an unwritable `/config`, `/work`, or `/trash` mount, a database migration/open failure, or missing FFmpeg/ffprobe. Fix readiness before queueing jobs. |
 | Library cannot scan | Container path exists below `/data`; PUID/PGID can read it. |
 | Replace fails / "cannot write" | The library folder must be writable by PUID/PGID. Optimisarr checks access when you add or save a library and again during scans; check the reported error and the mount ownership. |
 | Replace/approve says dry-run mode is enabled | Dry-run mode is on under **Settings → Files & safety → Replacement and cleanup**. Jobs can still transcode and verify, but originals and quarantined originals are not moved or purged until dry-run is disabled. Expired failed `/work` outputs can still be cleaned because originals are untouched. |

@@ -164,13 +164,13 @@ struct NativeQualityJobRunnerTests {
         let runner = NativeQualityJobRunner(client: SidecarClient(transport: StubTransport(status: 204)), tools: tools,
             helper: helper, scratchRoot: root, memoryBudget: budget, runtime: try helper.runtime(), availableMemory: { 100_000 }, workspace: { chosen, scope in
                 #expect(chosen == root)
-                #expect(helper.requests == ["recover", "recover", "requirements", "scope", "recover"] || helper.requests == ["recover", "recover", "requirements", "scope", "recover", "scope"])
+                #expect(helper.requests == ["recover", "recover", "recover", "requirements", "scope", "recover"] || helper.requests == ["recover", "recover", "recover", "requirements", "scope", "recover", "scope"])
                 #expect(scope.root == "darwin:1:2")
                 return NativeDiskCapacity(volume: "fixture", availableBytes: 100_000)
             })
         let outcome = await runner.execute(try #require(Assignment.decode(NativeQualityAssignmentTests.wire())), pairing: pairing) { _ in }
         #expect(outcome == .delivered(jobId: 12, bytes: nil))
-        #expect(helper.requests == ["recover", "recover", "requirements", "scope", "recover", "scope", "run", "retire", "forget"])
+        #expect(helper.requests == ["recover", "recover", "recover", "requirements", "scope", "recover", "scope", "run", "retire", "forget"])
         #expect(budget.reservedBytes == 0)
     }
 
@@ -185,7 +185,7 @@ struct NativeQualityJobRunnerTests {
             let outcome = await runner.execute(try #require(Assignment.decode(NativeQualityAssignmentTests.wire())), pairing: pairing) { _ in }
             guard case .capacityBlocked = outcome else { Issue.record("Expected acknowledged capacity refusal"); continue }
             #expect(transport.lastRequest?.url?.path.hasSuffix("/capacity-unavailable") == true)
-            #expect(helper.requests == ["recover", "recover", "requirements", "scope", "recover"])
+            #expect(helper.requests == ["recover", "recover", "recover", "requirements", "scope", "recover"])
             #expect(budget.reservedBytes == 0)
         }
     }
@@ -279,7 +279,7 @@ struct NativeQualityJobRunnerTests {
             ramFactory: fixtureRamFactory(attached: live.loseCapacity), mountParent: root, availableScratch: { _ in 100_000 })
         let outcome = await runner.execute(try #require(Assignment.decode(NativeQualityAssignmentTests.wire())), pairing: pairing) { _ in }
         guard case .capacityBlocked = outcome else { Issue.record("Expected capacity hand-back before run"); return }
-        #expect(helper.requests == ["recover", "recover", "requirements", "scope"])
+        #expect(helper.requests == ["recover", "recover", "recover", "requirements", "scope"])
         #expect(live.ejected)
         #expect(budget.reservedBytes == 0)
     }
@@ -413,8 +413,55 @@ struct NativeQualityJobRunnerTests {
             workspace: { _, _ in NativeDiskCapacity(volume: "lease-fixture", availableBytes: 100_000) })
         let outcome = await runner.execute(try #require(Assignment.decode(NativeQualityAssignmentTests.wire())), pairing: pairing) { _ in }
         guard case .leaseLost = outcome else { Issue.record("Expected authoritative lease loss before native run"); return }
-        #expect(helper.requests == ["recover", "recover", "requirements", "scope", "recover"])
+        #expect(helper.requests == ["recover", "recover", "recover", "requirements", "scope", "recover"])
         #expect(budget.reservedBytes == 0)
+    }
+
+    @Test("shared $TMPDIR scan-limit clutter does not block native execution, while a busy pre-upgrade owner still blocks it")
+    func crowdedSharedTempDoesNotBlockNativeRun() async throws {
+        let sharedTemp = FileManager.default.temporaryDirectory.standardizedFileURL.path
+        let budget = MemoryWorkBudget()
+        let fixture = try NativeRuntimeTestFixture(); defer { fixture.close() }
+        let helper = NativeExchangeFixture(budget: budget) { _ in
+            NativeQualityReply(type: "completed", jobId: 12, delivered: true, capacityBlocked: false, capabilities: nil)
+        }
+        let service = NativeResourceRetirementService(tools: tools, helper: helper)
+        let registry = try NativeWorkRegistry(journal: fixture.journal, bootSession: fixture.boot, memory: budget, disk: fixture.disk,
+            retirement: NativeWorkRetirement(service: service, retireRam: { _ in true }))
+        let runtime = NativeWorkRuntime(open: { registry }, toolsAvailable: true, recover: { scanned in
+            if scanned.standardizedFileURL.path == sharedTemp {
+                return NativeScratchRecovery(scanLimited: true)
+            }
+            return NativeScratchRecovery()
+        })
+        let runner = NativeQualityJobRunner(client: SidecarClient(transport: StubTransport(status: 204)), tools: tools, helper: helper,
+            scratchRoot: root, memoryBudget: budget, runtime: runtime, availableMemory: { 100_000 },
+            workspace: { _, _ in NativeDiskCapacity(volume: "fixture", availableBytes: 100_000) })
+        let outcome = await runner.execute(try #require(Assignment.decode(NativeQualityAssignmentTests.wire())), pairing: pairing) { _ in }
+        #expect(outcome == .delivered(jobId: 12, bytes: nil))
+        #expect(helper.requests.contains("run"))
+
+        let busyBudget = MemoryWorkBudget()
+        let busyFixture = try NativeRuntimeTestFixture(); defer { busyFixture.close() }
+        let busyHelper = NativeExchangeFixture(budget: busyBudget) { _ in
+            Issue.record("Busy legacy owner must block native execution")
+            throw NativeQualityHostError()
+        }
+        let busyService = NativeResourceRetirementService(tools: tools, helper: busyHelper)
+        let busyRegistry = try NativeWorkRegistry(journal: busyFixture.journal, bootSession: busyFixture.boot, memory: busyBudget, disk: busyFixture.disk,
+            retirement: NativeWorkRetirement(service: busyService, retireRam: { _ in true }))
+        let busyRuntime = NativeWorkRuntime(open: { busyRegistry }, toolsAvailable: true, recover: { scanned in
+            if scanned.standardizedFileURL.path == sharedTemp {
+                return NativeScratchRecovery(busy: 1)
+            }
+            return NativeScratchRecovery()
+        })
+        let busyRunner = NativeQualityJobRunner(client: SidecarClient(transport: StubTransport(status: 204)), tools: tools, helper: busyHelper,
+            scratchRoot: root, memoryBudget: busyBudget, runtime: busyRuntime, availableMemory: { 100_000 },
+            workspace: { _, _ in NativeDiskCapacity(volume: "fixture", availableBytes: 100_000) })
+        let busyOutcome = await busyRunner.execute(try #require(Assignment.decode(NativeQualityAssignmentTests.wire())), pairing: pairing) { _ in }
+        guard case .capacityBlocked = busyOutcome else { Issue.record("Expected capacity refusal while legacy owner is busy"); return }
+        #expect(!busyHelper.requests.contains("run"))
     }
 
 }

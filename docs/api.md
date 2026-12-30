@@ -21,7 +21,9 @@ curl http://localhost:8787/api/health
 - Write requests use `POST`, `PUT`, or `DELETE`.
 - Validation errors return `400` with an `error` field when the endpoint can
   describe the problem.
-- Readiness failures return `503` from `/api/ready` with a `detail` string.
+- Readiness failures return a generic `503` from `/api/ready` without internal
+  paths, tool names, or exception details; check server logs,
+  `GET /api/setup/readiness`, or `GET /api/diagnostics` for operational detail.
 - If `OPTIMISARR_ADMIN_TOKEN` is set, protected endpoints require
   `Authorization: Bearer <token>`. Put Optimisarr behind an authenticated reverse
   proxy before exposing it outside a trusted network; the token is a built-in
@@ -38,7 +40,7 @@ Common status codes:
 | `401` | `OPTIMISARR_ADMIN_TOKEN` is set and the request did not include the correct token. |
 | `404` | Requested library, media file, job, preview, exclusion, or replacement was not found. |
 | `409` | The requested action is not allowed in the current state. |
-| `503` | Readiness failed; check the response detail before starting work. |
+| `503` | Readiness failed; inspect server logs, admin-protected `GET /api/setup/readiness`, or `GET /api/diagnostics` before starting work. |
 
 ## Authentication
 
@@ -84,8 +86,11 @@ Ready response:
 { "status": "ready" }
 ```
 
-If the service is not ready, the endpoint returns `503` with a detail string such
-as an unwritable path or unavailable media tool.
+If the service is not ready, the public endpoint returns a generic `503`
+(`Service is not ready.`) without internal paths, tool names, or exception
+details. Check container logs or query the admin-protected
+`GET /api/setup/readiness` or `GET /api/diagnostics` endpoints for the specific
+failing database, mount path, or required tool.
 
 ### Scan One Library
 
@@ -199,9 +204,9 @@ exists in quarantine.
 | Method | Endpoint | Purpose |
 |---|---|---|
 | `GET` | `/api/health` | Liveness check: the web process is responding. |
-| `GET` | `/api/ready` | Readiness check: database, writable paths, FFmpeg, and ffprobe are usable. |
+| `GET` | `/api/ready` | Readiness check: returns `200` when database, writable paths, FFmpeg, and ffprobe are usable, or a generic `503` without internal details otherwise. |
 | `GET` | `/api/auth/status` | Authentication discovery: whether `OPTIMISARR_ADMIN_TOKEN` is configured. |
-| `GET` | `/api/diagnostics` | Admin support snapshot: version, environment, settings, library and integration summaries, stats, failure summary, and recent failed job logs (read from job log files, with fallback to legacy `ProcessLog` for pre-upgrade jobs). Assembled from non-secret data only (no tokens, API keys, or webhook URLs). Protected by the admin token when one is set. |
+| `GET` | `/api/diagnostics` | Admin support snapshot: version, environment, structured readiness checks (database, config/work/quarantine paths, required tools), settings, library and integration summaries, stats, failure summary, and recent failed job logs (read from job log files, with fallback to legacy `ProcessLog` for pre-upgrade jobs). Assembled from non-secret data only (no tokens, API keys, or webhook URLs). Protected by the admin token when one is set. |
 | `GET` | `/api/settings/logging` | Current logging settings (`level`, `folder`, `keepDays`, `maxMegabytes`), where each value came from (`Environment`, `Saved`, or `Default`), its environment variable name, any invalid-variable warning, and current log store status (`activeFolder`, `usedBytes`, `warning`). |
 | `PUT` | `/api/settings/logging` | Update logging settings. Returns `409 settings.logging.setByEnvironment` if a changed value is locked by its environment variable, or `400` if the chosen folder is invalid, overlaps a library/work/quarantine folder, or is unwritable. |
 | `GET` | `/api/logs/server` | Download the server log (non-job activity). Optional `format=json` (`application/x-ndjson`), `problems=true`, and `q=<search>`. |

@@ -347,8 +347,10 @@ A locked login keychain does not need to be unlocked for isolated testing. When
 `OPTIMISARR_NATIVE_ACCOUNTING_ROOT` to a new disposable journal directory and
 `OPTIMISARR_NATIVE_ACCOUNTING_SERVICE` to a unique `uk.optimisarr.acceptance.*`
 service. The worker creates a random-password checkpoint keychain beside the
-journal and deletes it on normal exit. Set `TMPDIR` to a newly created directory
-owned by the run, and use a new `OPTIMISARR_ACCEPTANCE_SCRATCH` directory. Native
+journal and deletes it on normal exit. Set `OPTIMISARR_ACCEPTANCE_SCRATCH` to a
+newly created directory owned by the run (including for `--discover` so probes
+stay isolated from an installed app's Application Support folder; note that
+macOS `FileManager.default.temporaryDirectory` ignores `TMPDIR`). Native
 helper, metrics and metadata paths must refer to the qualified signed bundle.
 Recovery and resource observations stay in the isolated workspace; pairing is
 kept in memory. After a forced process termination, the coordinator must delete

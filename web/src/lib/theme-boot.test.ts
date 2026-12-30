@@ -6,11 +6,11 @@ import vm from 'node:vm'
 import { brandAsset } from './brand-style.ts'
 import { COLOUR_SCHEME_STORAGE_KEY, parseColourScheme, parseThemeMode, resolveDark, THEME_STORAGE_KEY } from './theme.ts'
 
-// The page must be in the right scheme before it is painted, so each entry point carries a
-// small boot script that settles it from the stored choice and the browser's own answer.
-// The script cannot import the module that owns the decision — a module script runs after
-// the document is parsed, which is too late — so it repeats the rule. This test runs the
-// copy that ships and holds it to the rule in theme.ts, so the two cannot drift apart.
+// The page must be in the right scheme before it is painted, so each entry point loads a small
+// classic render-blocking script (/theme-boot.js) in <head>. Keeping it external lets CSP enforce
+// script-src 'self' without 'unsafe-inline', while avoiding a module script that would defer past
+// first paint. This test runs the file that ships and holds it to the rule in theme.ts, so the
+// two cannot drift apart.
 
 const web = join(import.meta.dirname, '..', '..')
 const entries = ['index.html', 'sidecar.html']
@@ -19,10 +19,40 @@ function html(entry: string): string {
   return readFileSync(join(web, entry), 'utf8')
 }
 
+function scriptElements(source: string): Array<{ attrs: string; body: string }> {
+  const lower = source.toLowerCase()
+  const elements: Array<{ attrs: string; body: string }> = []
+  let cursor = 0
+  while (cursor < lower.length) {
+    const start = lower.indexOf('<script', cursor)
+    if (start < 0) break
+    const afterName = lower[start + 7]
+    if (afterName && !/[\s/>]/.test(afterName)) {
+      cursor = start + 7
+      continue
+    }
+    const openEnd = source.indexOf('>', start + 7)
+    assert.ok(openEnd >= 0, 'unterminated <script> opening tag')
+    const attrs = source.slice(start + 7, openEnd)
+    const closeStart = lower.indexOf('</script', openEnd + 1)
+    assert.ok(closeStart >= 0, 'unterminated <script> element')
+    const closeEnd = source.indexOf('>', closeStart + 8)
+    assert.ok(closeEnd >= 0, 'unterminated </script> closing tag')
+    elements.push({ attrs, body: source.slice(openEnd + 1, closeStart) })
+    cursor = closeEnd + 1
+  }
+  return elements
+}
+
 function bootScript(entry: string): string {
-  const match = html(entry).match(/<script id="theme-boot">([\s\S]*?)<\/script>/)
+  const match = scriptElements(html(entry)).find(({ attrs }) => /\bid="theme-boot"/.test(attrs))
   assert.ok(match, `${entry} must carry the theme boot script`)
-  return match[1]
+  const { attrs, body: inlineBody } = match
+  assert.equal(inlineBody.trim(), '', `${entry} theme boot script must be external, not inline`)
+  assert.doesNotMatch(attrs, /\b(async|defer|type="module")\b/i, `${entry} theme boot script must stay synchronous and render-blocking`)
+  const srcMatch = attrs.match(/\bsrc="(\/[^"]+)"/)
+  assert.ok(srcMatch, `${entry} theme boot script must reference a root-relative public asset`)
+  return readFileSync(join(web, 'public', srcMatch[1].slice(1)), 'utf8')
 }
 
 function boot(entry: string, stored: Record<string, string | null>, dark = false, enhanced = false, denied = false) {
@@ -61,14 +91,20 @@ test('the boot script settles the scheme the same way the app does', () => {
   }
 })
 
-test('the boot script runs in the head, before the app starts', () => {
+test('the boot script runs synchronously in the head, before the app starts, with no inline scripts', () => {
   for (const entry of entries) {
     const source = html(entry)
-    const boot = source.indexOf('id="theme-boot"')
-    const app = source.indexOf('<script type="module"')
-    assert.ok(boot >= 0 && app >= 0, `${entry} must carry both the boot script and the app`)
-    assert.ok(boot < app, `${entry} must settle the theme before the app runs`)
-    assert.ok(boot < source.indexOf('</head>'), `${entry} must settle the theme in the head`)
+    const bootIndex = source.indexOf('id="theme-boot"')
+    const appIndex = source.indexOf('<script type="module"')
+    assert.ok(bootIndex >= 0 && appIndex >= 0, `${entry} must carry both the boot script and the app`)
+    assert.ok(bootIndex < appIndex, `${entry} must settle the theme before the app runs`)
+    assert.ok(bootIndex < source.indexOf('</head>'), `${entry} must settle the theme in the head`)
+    const scripts = scriptElements(source)
+    assert.ok(scripts.length >= 2, `${entry} must include boot and module scripts`)
+    for (const { attrs, body } of scripts) {
+      assert.equal(body.trim(), '', `${entry} must not contain inline <script> blocks`)
+      assert.match(attrs, /\bsrc="/i, `${entry} script tags must load external assets`)
+    }
   }
 })
 

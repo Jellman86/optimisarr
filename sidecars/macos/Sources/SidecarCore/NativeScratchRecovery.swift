@@ -87,7 +87,7 @@ public struct NativeScratchRecoveryService: Sendable {
     }
 
     public func recoverWorkingRoots(settings: SettingsSnapshot, defaultRoot: URL = JobRunner.defaultScratchRoot(),
-                                    capabilityRoot: URL = FileManager.default.temporaryDirectory) async {
+                                    capabilityRoot: URL = CapabilityProber.defaultScratchDirectory()) async {
         var roots = [defaultRoot, capabilityRoot]
         if case let .folder(folder) = settings.workLocation { roots.append(folder) }
         var visited = Set<String>()
