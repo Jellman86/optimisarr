@@ -10,7 +10,7 @@ using Optimisarr.Sidecar.Core.Capabilities;
 namespace Optimisarr.Sidecar.Core.Session;
 
 /// <summary>Why a pairing or check-in did not succeed, in terms an operator can act on.</summary>
-public sealed class SidecarException(string message, bool recoverable) : Exception(message)
+public sealed class SidecarException(string message, bool recoverable, bool capacityBlocked = false) : Exception(message)
 {
     /// <summary>
     /// True when trying again later could work — the server being unreachable or the feature being
@@ -18,6 +18,13 @@ public sealed class SidecarException(string message, bool recoverable) : Excepti
     /// incompatible protocol. The service loop uses this to decide whether to keep beating or stop.
     /// </summary>
     public bool Recoverable { get; } = recoverable;
+
+    /// <summary>
+    /// True when the failure reflects temporary storage/capacity pressure (such as HTTP 507 on the
+    /// server's staging volume) and should release the lease via <c>/capacity-unavailable</c> so
+    /// partial staging is freed without recording a file-refusal opinion.
+    /// </summary>
+    public bool CapacityBlocked { get; } = capacityBlocked;
 }
 
 /// <summary>What the server returns when a PIN is redeemed. The credential arrives exactly once.</summary>

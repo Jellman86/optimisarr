@@ -42,6 +42,9 @@ public enum SidecarError: Error, Equatable, Sendable {
 
     /// The server declined the delivered candidate; the reason is its own sentence.
     case deliveryRefused(reason: String)
+
+    /// The server's staging storage lacks free space (HTTP 507) to accept more bytes right now.
+    case storageFull(reason: String)
 }
 
 public extension SidecarError {
@@ -780,6 +783,10 @@ public struct SidecarClient: Sendable {
             throw SidecarError.credentialRejected
         case 403, 409:
             throw SidecarError.leaseLost(reason: Self.message(data) ?? "That lease is no longer this worker's.")
+        case 413:
+            throw SidecarError.deliveryRefused(reason: Self.message(data) ?? "The candidate exceeds the server's upload byte budget.")
+        case 507:
+            throw SidecarError.storageFull(reason: Self.message(data) ?? "The server's staging storage lacks free space for this candidate.")
         case let status:
             throw SidecarError.unexpectedResponse(status: status)
         }
@@ -814,6 +821,10 @@ public struct SidecarClient: Sendable {
             throw SidecarError.credentialRejected
         case 403, 404:
             throw SidecarError.leaseLost(reason: Self.message(data) ?? "That lease is no longer this worker's.")
+        case 413:
+            throw SidecarError.deliveryRefused(reason: Self.message(data) ?? "The candidate exceeds the server's upload byte budget.")
+        case 507:
+            throw SidecarError.storageFull(reason: Self.message(data) ?? "The server's staging storage lacks free space for this candidate.")
         case let status:
             throw SidecarError.unexpectedResponse(status: status)
         }
@@ -849,8 +860,10 @@ public struct SidecarClient: Sendable {
             throw SidecarError.credentialRejected
         case 403, 404:
             throw SidecarError.leaseLost(reason: message(data) ?? "That lease is no longer this worker's.")
-        case 400, 409:
+        case 400, 409, 413:
             throw SidecarError.deliveryRefused(reason: message(data) ?? "The server declined the candidate.")
+        case 507:
+            throw SidecarError.storageFull(reason: message(data) ?? "The server's staging storage lacks free space for this candidate.")
         case let status:
             throw SidecarError.unexpectedResponse(status: status)
         }

@@ -21,7 +21,9 @@ curl http://localhost:8787/api/health
 - Write requests use `POST`, `PUT`, or `DELETE`.
 - Validation errors return `400` with an `error` field when the endpoint can
   describe the problem.
-- Readiness failures return `503` from `/api/ready` with a `detail` string.
+- Readiness failures return a generic `503` from `/api/ready` without internal
+  paths, tool names, or exception details; check server logs,
+  `GET /api/setup/readiness`, or `GET /api/diagnostics` for operational detail.
 - If `OPTIMISARR_ADMIN_TOKEN` is set, protected endpoints require
   `Authorization: Bearer <token>`. Put Optimisarr behind an authenticated reverse
   proxy before exposing it outside a trusted network; the token is a built-in
@@ -38,7 +40,7 @@ Common status codes:
 | `401` | `OPTIMISARR_ADMIN_TOKEN` is set and the request did not include the correct token. |
 | `404` | Requested library, media file, job, preview, exclusion, or replacement was not found. |
 | `409` | The requested action is not allowed in the current state. |
-| `503` | Readiness failed; check the response detail before starting work. |
+| `503` | Readiness failed; inspect server logs, admin-protected `GET /api/setup/readiness`, or `GET /api/diagnostics` before starting work. |
 
 ## Authentication
 
@@ -84,8 +86,11 @@ Ready response:
 { "status": "ready" }
 ```
 
-If the service is not ready, the endpoint returns `503` with a detail string such
-as an unwritable path or unavailable media tool.
+If the service is not ready, the public endpoint returns a generic `503`
+(`Service is not ready.`) without internal paths, tool names, or exception
+details. Check container logs or query the admin-protected
+`GET /api/setup/readiness` or `GET /api/diagnostics` endpoints for the specific
+failing database, mount path, or required tool.
 
 ### Scan One Library
 
@@ -199,9 +204,9 @@ exists in quarantine.
 | Method | Endpoint | Purpose |
 |---|---|---|
 | `GET` | `/api/health` | Liveness check: the web process is responding. |
-| `GET` | `/api/ready` | Readiness check: database, writable paths, FFmpeg, and ffprobe are usable. |
+| `GET` | `/api/ready` | Readiness check: returns `200` when database, writable paths, FFmpeg, and ffprobe are usable, or a generic `503` without internal details otherwise. |
 | `GET` | `/api/auth/status` | Authentication discovery: whether `OPTIMISARR_ADMIN_TOKEN` is configured. |
-| `GET` | `/api/diagnostics` | Admin support snapshot: version, environment, settings, library and integration summaries, stats, failure summary, and recent failed job logs (read from job log files, with fallback to legacy `ProcessLog` for pre-upgrade jobs). Assembled from non-secret data only (no tokens, API keys, or webhook URLs). Protected by the admin token when one is set. |
+| `GET` | `/api/diagnostics` | Admin support snapshot: version, environment, structured readiness checks (database, config/work/quarantine paths, required tools), settings, library and integration summaries, stats, failure summary, and recent failed job logs (read from job log files, with fallback to legacy `ProcessLog` for pre-upgrade jobs). Assembled from non-secret data only (no tokens, API keys, or webhook URLs). Protected by the admin token when one is set. |
 | `GET` | `/api/settings/logging` | Current logging settings (`level`, `folder`, `keepDays`, `maxMegabytes`), where each value came from (`Environment`, `Saved`, or `Default`), its environment variable name, any invalid-variable warning, and current log store status (`activeFolder`, `usedBytes`, `warning`). |
 | `PUT` | `/api/settings/logging` | Update logging settings. Returns `409 settings.logging.setByEnvironment` if a changed value is locked by its environment variable, or `400` if the chosen folder is invalid, overlaps a library/work/quarantine folder, or is unwritable. |
 | `GET` | `/api/logs/server` | Download the server log (non-job activity). Optional `format=json` (`application/x-ndjson`), `problems=true`, and `q=<search>`. |
@@ -780,7 +785,7 @@ sidecar learns of a drain on its next check-in rather than at the end of its job
 | `POST` | `/api/workers/log` | Stream a numbered batch of on-device operational log lines (`sentAt`, `sessionId`, `lines`) from a paired sidecar to the main server. Worker credential. |
 | `GET` | `/api/workers/{id}/log` | Download a paired worker's stored operational log (`format=json` for NDJSON, optional `problems=true`, `q=<search>`). |
 | `GET` | `/api/workers/{id}/log/entries` | Paged operational log entries (`after`, `before`, `limit`, `problems`, `q`) for one worker. |
-| `POST` | `/api/workers/claim` | Ask for work. Returns one assignment, or `204` when nothing matches the worker's proved capabilities — the ordinary answer, not an error. Worker credential. |
+| `POST` | `/api/workers/claim` | Ask for work. Returns one assignment, or `204` when nothing matches the worker's proved capabilities or when server staging storage lacks headroom for queued work after subtracting active held-lease commitments and the configured free-space reserve (recording a throttled worker problem that refreshes while persisting and clears on recovery) — the ordinary answer, not an error. Worker credential. |
 | `POST` | `/api/workers/leases/{leaseId}/renew` | Extend a claim. Optional body `{ "stage": "FetchingSource" \| "Encoding" \| "Measuring" \| "Delivering", "encodedSeconds": 123.4 }` says where the worker is, and optional `cpuBusyFraction`/`gpuBusyFraction` say how busy its machine is; the server scales encoded seconds against the source duration into the job's progress, pushes it over `jobProgress`, and returns the current `logLevel` (`Normal` or `Verbose`). `400 worker.lease.stageInvalid` for an unknown stage, `403` if the lease belongs to another worker, `409` once it has lapsed. |
 | `POST` | `/api/workers/leases/{leaseId}/log` | Append a numbered batch of worker log lines (`sentAt`, `lines` up to 500 entries / 256 KiB) for a lease held or ended within the last 24 hours. Worker credential. Repeats are ignored idempotently, worker clocks are corrected against `sentAt`, secrets are filtered again on the server, and returns `{ "acknowledged": <sequence> }`. `403 worker.lease.notHolder` for another worker's lease, `410 worker.log.closed` once the 24-hour catch-up window closes, `503 worker.log.unavailable` if the log disk is temporarily unavailable. |
 | `POST` | `/api/workers/leases/{leaseId}/quality-probe` | Report an assigned adaptive sample's quality, encoded size and VMAF logs. Worker credential. The server advances the bounded search and returns the next step or the selected quality and final encode arguments; the worker does not select its own final quality. |
@@ -793,9 +798,9 @@ sidecar learns of a drain on its next check-in rather than at the end of its job
 | `POST` | `/api/workers/leases/{leaseId}/capacity-unavailable` | Return temporarily unaffordable work. No body. Returns `204`, preserving the worker/file retry pause without a permanent refusal opinion. A matching replay is idempotent. |
 | `POST` | `/api/workers/leases/{leaseId}/release` | Give refused work back to the queue. This ordinary hand-back contributes to the repeated-file-refusal policy. |
 | `GET` | `/api/workers/leases/{leaseId}/result/offset` | How many bytes of a resumable delivery the server holds for this lease (`bytes`). Zero before the first chunk. |
-| `PATCH` | `/api/workers/leases/{leaseId}/result` | Append one chunk at `X-Optimisarr-Offset`. `409 worker.result.offsetMismatch` with the real `bytes` when the offsets disagree, so the worker resumes from the truth. Staged by lease, so a resumed upload can only continue its own transfer. |
-| `POST` | `/api/workers/leases/{leaseId}/result/complete` | Finish a chunked delivery with the two hash headers and no body. The assembled file is hashed and accepted, or refused and discarded, exactly as a whole upload; `409 worker.result.nothingStaged` when no chunk arrived. |
-| `POST` | `/api/workers/leases/{leaseId}/result` | Deliver the encoded candidate in one request. Requires `X-Optimisarr-Source-Sha256` and `X-Optimisarr-Candidate-Sha256`; `202` when accepted, `409` when the source does not match, the upload does not match its declared hash, or the lease is no longer held. |
+| `PATCH` | `/api/workers/leases/{leaseId}/result` | Append one chunk at `X-Optimisarr-Offset`. `409 worker.result.offsetMismatch` with the real `bytes` when the offsets disagree, `409 worker.result.budgetUnavailable` when the lease lacks a valid source size or upload budget, `409 worker.result.uploadChanged` if the upload is already sealed for completion, `413 worker.result.payloadTooLarge` when cumulative bytes exceed the lease's server-owned upload budget (terminally failing the job, releasing the lease, and cleaning unreserved staging), `507 worker.result.insufficientStorage` when staging would dip below the configured free-space reserve (recording a worker problem and releasing an unsealed lease back to `Queued` via `CapacityUnavailable` after repeated consecutive refusals so older sidecars stop on `409`), and `408 worker.result.uploadTimeout` when a read stalls past the per-read idle timeout or server minimum transfer rate (preserving bytes already received). Staged by lease, so a resumed upload can only continue its own transfer. |
+| `POST` | `/api/workers/leases/{leaseId}/result/complete` | Finish a chunked delivery with the two hash headers and no body. The assembled file is hashed and accepted, or refused and discarded, exactly as a whole upload; `409 worker.result.nothingStaged` when no chunk arrived, `409 worker.result.budgetUnavailable` when no valid budget exists, and `413 worker.result.payloadTooLarge` if staged bytes exceed the lease's budget. |
+| `POST` | `/api/workers/leases/{leaseId}/result` | Deliver the encoded candidate in one request. Requires `X-Optimisarr-Source-Sha256` and `X-Optimisarr-Candidate-Sha256`; `202` when accepted, `409` when the source does not match, the upload does not match its declared hash, the lease is no longer held, the upload is already sealed (`worker.result.uploadChanged`), or `worker.result.budgetUnavailable` applies, `413 worker.result.payloadTooLarge` when exceeding the lease's server-owned byte budget (failing the job, releasing the lease, and cleaning unreserved staging), `507 worker.result.insufficientStorage` when staging lacks the configured free-space reserve (recording a worker problem and releasing an unsealed lease back to `Queued` after bounded consecutive refusals), and `408 worker.result.uploadTimeout` on an idle read or transfer-rate stall. |
 | `GET` | `/api/workers/leases/{leaseId}/source` | Stream the source for a held lease. Supports `Range` for resumable transfer, and returns `X-Optimisarr-Source-Sha256` so the worker can verify what it received. |
 | `GET` | `/api/workers/leases/{leaseId}/artwork` | Stream proxied poster/artwork for a held lease (`404` when unavailable). Worker credential. |
 

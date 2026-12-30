@@ -42,6 +42,22 @@ if [ -z "$offered" ]; then
   exit 1
 fi
 curl -fsS "http://127.0.0.1:$port/" | grep -q 'id="app"' || { echo 'Dashboard page was not served' >&2; exit 1; }
+sidecar_headers="$(curl -fsSD - -o /dev/null "http://127.0.0.1:$port/")"
+printf '%s\n' "$sidecar_headers" | grep -qiE '^x-content-type-options:[[:space:]]*nosniff' || { echo 'Missing X-Content-Type-Options on sidecar dashboard' >&2; exit 1; }
+printf '%s\n' "$sidecar_headers" | grep -qiE '^x-frame-options:[[:space:]]*deny' || { echo 'Missing X-Frame-Options on sidecar dashboard' >&2; exit 1; }
+printf '%s\n' "$sidecar_headers" | grep -qiE '^referrer-policy:[[:space:]]*no-referrer' || { echo 'Missing Referrer-Policy on sidecar dashboard' >&2; exit 1; }
+printf '%s\n' "$sidecar_headers" | grep -qiE '^permissions-policy:' || { echo 'Missing Permissions-Policy on sidecar dashboard' >&2; exit 1; }
+printf '%s\n' "$sidecar_headers" | grep -qiE "^content-security-policy:.*script-src 'self'.*frame-ancestors 'none'" || { echo 'Missing expected CSP on sidecar dashboard' >&2; exit 1; }
+boot_headers="$(mktemp)"
+boot_body="$(curl -fsS -D "$boot_headers" "http://127.0.0.1:$port/theme-boot.js")"
+if ! grep -qiE '^content-type:[[:space:]]*(text|application)/javascript' "$boot_headers" \
+  || ! printf '%s' "$boot_body" | grep -q 'optimisarr\.colourScheme' \
+  || printf '%s' "$boot_body" | grep -qi '<!doctype html'; then
+  echo 'Sidecar /theme-boot.js was not served as the JavaScript boot script' >&2
+  rm -f "$boot_headers"
+  exit 1
+fi
+rm -f "$boot_headers"
 if docker exec "$container" dotnet /app/Optimisarr.Sidecar.Linux.dll --healthcheck; then
   echo 'Worker waiting for pairing incorrectly reported healthy' >&2
   exit 1

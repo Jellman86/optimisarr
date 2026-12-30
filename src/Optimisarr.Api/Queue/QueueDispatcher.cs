@@ -4873,7 +4873,7 @@ public sealed partial class QueueDispatcher(
         }
     }
 
-    private bool IsWorkDirectoryReserved(string directory) =>
+    internal bool IsWorkDirectoryReserved(string directory) =>
         _reservedWorkDirectories.ContainsKey(NormaliseDirectory(directory));
 
     private static string NormaliseDirectory(string directory)

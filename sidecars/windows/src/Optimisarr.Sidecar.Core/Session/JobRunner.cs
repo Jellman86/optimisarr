@@ -375,6 +375,13 @@ public sealed class JobRunner(
             await client.ReleaseForInterruptionAsync(pairing, assignment.LeaseId, CancellationToken.None);
             return new(assignment.JobId, false, "Native work was interrupted; the server acknowledged the hand-back.");
         }
+        catch (SidecarException exception) when (exception.CapacityBlocked)
+        {
+            // Server staging storage or local capacity is exhausted; hand the lease back via
+            // /capacity-unavailable so partial staging is freed without recording a refusal opinion.
+            await client.ReleaseForCapacityAsync(pairing, assignment.LeaseId, CancellationToken.None);
+            return new JobOutcome(assignment.JobId, false, exception.Message, CapacityBlocked: true);
+        }
         catch (SidecarException exception)
         {
             // The lease is gone, or the server refused the result. Giving it back is best effort:

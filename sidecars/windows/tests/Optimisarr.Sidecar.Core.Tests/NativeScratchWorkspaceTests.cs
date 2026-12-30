@@ -404,6 +404,34 @@ public sealed class NativeScratchWorkspaceTests : IDisposable
         Assert.Equal(1, NativeScratchWorkspace.Recover(Work).Removed);
     }
 
+    [Fact]
+    public void Dedicated_capability_subdirectory_ignores_over_4096_sibling_entries_while_preserving_its_own_scan_limit()
+    {
+        var sharedParent = Path.Combine(_root, "shared-tmp");
+        Directory.CreateDirectory(sharedParent);
+        for (var index = 0; index < 4100; index++)
+            File.WriteAllBytes(Path.Combine(sharedParent, $"unrelated-{index:D4}.tmp"), []);
+
+        Assert.True(NativeScratchWorkspace.Recover(sharedParent).ScanLimited);
+
+        var dedicated = Path.Combine(sharedParent, "OptimisarrSidecar", "capability-probe");
+        var beforeCreate = NativeScratchWorkspace.Recover(dedicated);
+        Assert.False(beforeCreate.ScanLimited);
+        Assert.Equal(0, beforeCreate.Deferred);
+
+        using (var owner = NativeScratchWorkspace.CreateCapability(dedicated))
+            Assert.True(owner.Cleanup());
+
+        var afterProbe = NativeScratchWorkspace.Recover(dedicated);
+        Assert.False(afterProbe.ScanLimited);
+        Assert.Equal(0, afterProbe.Deferred);
+
+        for (var index = 0; index < 4100; index++)
+            File.WriteAllBytes(Path.Combine(dedicated, $"leaked-{index:D4}.tmp"), []);
+
+        Assert.True(NativeScratchWorkspace.Recover(dedicated).ScanLimited);
+    }
+
     [DllImport("libc", EntryPoint = "link", SetLastError = true)] private static extern int Link(string existing, string link);
     [DllImport("kernel32.dll", EntryPoint = "CreateHardLinkW", CharSet = CharSet.Unicode, SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)] private static extern bool CreateHardLink(string link, string existing, IntPtr security);

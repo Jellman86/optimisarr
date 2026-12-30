@@ -1,29 +1,14 @@
-using System.Globalization;
-using System.Runtime.InteropServices;
-using Microsoft.AspNetCore.StaticFiles;
-using Microsoft.EntityFrameworkCore;
 using Optimisarr.Api.Diagnostics;
-using Optimisarr.Api.Endpoints;
-using Optimisarr.Api.Library;
-using Optimisarr.Api.Metrics;
-using Optimisarr.Api.Queue;
-using Optimisarr.Api.Realtime;
-using Optimisarr.Api.Replacement;
 using Optimisarr.Api.Security;
-using Optimisarr.Api.Stats;
-using Optimisarr.Core.Domain;
-using Optimisarr.Core.Library;
-using Optimisarr.Core.Queue;
-using Optimisarr.Core.Rules;
-using Optimisarr.Core.Settings;
-using Optimisarr.Core.Tools;
-using Optimisarr.Core.Verification;
+using Optimisarr.Api.Setup;
 using Optimisarr.Data;
 
 namespace Optimisarr.Api.Endpoints;
 
 internal static class HealthEndpoints
 {
+    private const string NotReadyDetail = "Service is not ready.";
+
     public static void MapHealthEndpoints(this WebApplication app, string? adminToken, string configDirectory)
     {
         app.MapGet("/api/health", () => Results.Ok(new
@@ -37,36 +22,53 @@ internal static class HealthEndpoints
 
         app.MapGet("/api/ready", async (
             OptimisarrDbContext db,
-            ToolDetectionService tools,
+            IRequiredToolsGate requiredTools,
             IHostEnvironment environment,
+            ILoggerFactory loggerFactory,
             CancellationToken cancellationToken) =>
         {
+            var logger = loggerFactory.CreateLogger("Optimisarr.Readiness");
             var failures = new List<string>();
-            if (!await db.Database.CanConnectAsync(cancellationToken))
+            try
             {
-                failures.Add("database is unavailable");
-            }
-
-            foreach (var path in new[] { configDirectory, WorkPaths.Resolve(environment), TrashPaths.Resolve(environment) })
-            {
-                if (!Directory.Exists(path) || !PathAccessProbe.CanWrite(path))
+                if (!await db.Database.CanConnectAsync(cancellationToken))
                 {
-                    failures.Add($"required path is not writable: {path}");
+                    failures.Add("database is unavailable");
+                }
+
+                foreach (var path in DiagnosticsQueries.ProbeReadinessPaths(configDirectory, environment))
+                {
+                    if (!path.Exists || !path.Writable)
+                    {
+                        failures.Add($"required {path.Role} path is not writable: {path.Path}");
+                    }
+                }
+
+                var unavailableTools = await requiredTools.MissingAsync(cancellationToken);
+                if (unavailableTools.Count > 0)
+                {
+                    failures.Add($"required tools unavailable: {string.Join(", ", unavailableTools)}");
                 }
             }
-
-            var unavailableTools = (await tools.DetectAsync(cancellationToken))
-                .Where(tool => tool.Required && !tool.Available)
-                .Select(tool => tool.Name)
-                .ToList();
-            if (unavailableTools.Count > 0)
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
-                failures.Add($"required tools unavailable: {string.Join(", ", unavailableTools)}");
+                throw;
+            }
+            catch (Exception exception)
+            {
+                logger.LogError(exception, "Readiness check failed with an unexpected error.");
+                return Results.Problem(statusCode: StatusCodes.Status503ServiceUnavailable, detail: NotReadyDetail);
             }
 
-            return failures.Count == 0
-                ? Results.Ok(new { status = "ready" })
-                : Results.Problem(statusCode: StatusCodes.Status503ServiceUnavailable, detail: string.Join("; ", failures));
+            if (failures.Count == 0)
+            {
+                return Results.Ok(new { status = "ready" });
+            }
+
+            // Keep public unauthenticated readiness failures generic; full operational detail stays
+            // in server logs and protected /api/diagnostics.
+            logger.LogWarning("Readiness check failed: {Failures}", string.Join("; ", failures));
+            return Results.Problem(statusCode: StatusCodes.Status503ServiceUnavailable, detail: NotReadyDetail);
         })
         .WithName("GetReadiness");
 

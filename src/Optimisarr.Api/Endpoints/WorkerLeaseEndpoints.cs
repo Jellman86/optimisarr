@@ -3,6 +3,7 @@ using System.Text.Json;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.SignalR;
 using Microsoft.EntityFrameworkCore;
+using Optimisarr.Api.Deduplication;
 using Optimisarr.Api.Logging;
 using Optimisarr.Api.Library;
 using Optimisarr.Api.Queue;
@@ -221,6 +222,8 @@ internal static class WorkerLeaseEndpoints
             QueueDispatcher dispatcher,
             QueuePauseManager pauseManager,
             CandidateService eligibility,
+            IHostEnvironment environment,
+            WorkerUploadOptions uploadOptions,
             ILoggerFactory loggerFactory,
             CancellationToken cancellationToken) =>
         {
@@ -270,15 +273,20 @@ internal static class WorkerLeaseEndpoints
             }
 
             var capabilities = worker.ToCapabilities();
-            var encoderMode = (await settings.GetQueueSettingsAsync(cancellationToken)).EncoderMode;
+            var queueSettings = await settings.GetQueueSettingsAsync(cancellationToken);
+            var encoderMode = queueSettings.EncoderMode;
+            var recordedOtherProblemThisPoll = false;
             // The encoder catalogue drops VideoToolbox below protocol 15, so such a Mac would move to
             // software without a word. Say it on the worker's card, once, until it updates.
             if (capabilities.ProtocolVersion < WorkerProtocol.KeyframeIntervalVersion
-                && capabilities.VideoEncoders.Any(encoder => encoder.EndsWith("_videotoolbox", StringComparison.Ordinal))
-                && worker.LastProblem != WorkerProblems.OlderVideoToolbox)
+                && capabilities.VideoEncoders.Any(encoder => encoder.EndsWith("_videotoolbox", StringComparison.Ordinal)))
             {
-                WorkerProblems.Record(worker, WorkerProblems.OlderVideoToolbox, now);
-                await db.SaveChangesAsync(cancellationToken);
+                if (worker.LastProblem != WorkerProblems.OlderVideoToolbox)
+                {
+                    WorkerProblems.Record(worker, WorkerProblems.OlderVideoToolbox, now);
+                    await db.SaveChangesAsync(cancellationToken);
+                }
+                recordedOtherProblemThisPoll = true;
             }
             // Super-resolution work never leaves this server; one read per claim poll is enough
             // to keep it that way for every candidate below.
@@ -297,11 +305,36 @@ internal static class WorkerLeaseEndpoints
             if (queued.Count == 0) return Results.NoContent();
 
             var history = claimHistory.GetOrAdd(worker.Id, _ => new ClaimHistory());
+
+            // Probe staging free space once per claim poll (even when MinFreeDiskBytes == 0) and
+            // subtract remaining bytes committed by currently held leases on this server so we
+            // never lease work that cannot fit on staging without looping through 507 handbacks.
+            var stagingRoot = WorkPaths.Resolve(environment);
+            var stagingFreeBytes = uploadOptions.AvailableFreeSpace(stagingRoot);
+            long committedStagingBytes = 0;
+            long? effectiveAvailableStagingBytes = null;
+            if (stagingFreeBytes is null)
+            {
+                if (history.ShouldWarnUnknownStagingSpace(now))
+                {
+                    logger.LogWarning(
+                        "Staging free space for '{StagingDirectory}' could not be read; skipping free-space reserve check before remote claim for worker {WorkerId}.",
+                        stagingRoot,
+                        worker.Id);
+                }
+            }
+            else
+            {
+                committedStagingBytes = await ComputeCommittedStagingBytesAsync(db, cancellationToken);
+                effectiveAvailableStagingBytes = Math.Max(0L, stagingFreeBytes.Value - committedStagingBytes);
+            }
+
             var ordered = JobScheduler.FairOrder(queued.Select(job => new QueuedJob(
                 job.Id, job.LibraryId, job.Priority, job.EnqueuedAt)), history.LastLibraryId)
                 .Select(job => job.Id).ToList();
             var skipped = 0;
             string? lastReason = null;
+            long? smallestStagingSkippedRequiredBytes = null;
             var keyframeRefusalRecorded = false;
             foreach (var batch in ordered.Chunk(25))
             {
@@ -379,6 +412,7 @@ internal static class WorkerLeaseEndpoints
                             WorkerProblems.Record(worker, lastReason, now);
                             await db.SaveChangesAsync(cancellationToken);
                             keyframeRefusalRecorded = true;
+                            recordedOtherProblemThisPoll = true;
                         }
                         continue;
                     }
@@ -422,6 +456,45 @@ internal static class WorkerLeaseEndpoints
                         await dispatcher.SkipQueuedJobAsync(job.Id, verdict.Reason, cancellationToken);
                         db.Entry(job).State = EntityState.Detached;
                         continue;
+                    }
+
+                    // Cheap pre-preparation staging headroom check from already-loaded file and
+                    // library fields so a long queue under low staging space does not run
+                    // source-timeline or preparation ffprobes on every candidate and time out
+                    // the worker's claim request. Post-preparation and claimCommitGate remain authoritative.
+                    if (effectiveAvailableStagingBytes is { } preAvailableStaging)
+                    {
+                        long preRequiredStagingBytes;
+                        if (job.Type == JobType.Normal)
+                        {
+                            var preMax = SizeBudget.MaxCandidateBytes(
+                                job.MediaFile.SizeBytes,
+                                job.MediaFile.Library?.RequireSizeReduction ?? true,
+                                disposable: false,
+                                job.MediaFile.Library?.MinimumSizeSavingPercent);
+                            preRequiredStagingBytes = Math.Max(1L, preMax ?? job.MediaFile.SizeBytes);
+                        }
+                        else
+                        {
+                            preRequiredStagingBytes = 1L;
+                        }
+
+                        if (!CandidateUploadBudget.CheckFreeSpace(
+                            preAvailableStaging,
+                            queueSettings.MinFreeDiskBytes,
+                            preRequiredStagingBytes).Allowed)
+                        {
+                            skipped++;
+                            smallestStagingSkippedRequiredBytes = smallestStagingSkippedRequiredBytes is { } currentSmallest
+                                ? Math.Min(currentSmallest, preRequiredStagingBytes)
+                                : preRequiredStagingBytes;
+                            lastReason = WorkerProblems.StagingStorageClaimBlocked(
+                                stagingFreeBytes!.Value,
+                                committedStagingBytes,
+                                smallestStagingSkippedRequiredBytes.Value,
+                                queueSettings.MinFreeDiskBytes);
+                            continue;
+                        }
                     }
 
                     // A source whose own picture stops well short of its audio fails verification
@@ -483,6 +556,7 @@ internal static class WorkerLeaseEndpoints
                             : "This job converts MP4 timed-text subtitles to Matroska. Update the sidecar to support protocol 4.";
                         WorkerProblems.Record(worker, lastReason, now);
                         await db.SaveChangesAsync(cancellationToken);
+                        recordedOtherProblemThisPoll = true;
                         continue;
                     }
 
@@ -492,12 +566,35 @@ internal static class WorkerLeaseEndpoints
                         lastReason = "Sidecar-only verification requires an updated sidecar (protocol 2).";
                         WorkerProblems.Record(worker, "Sidecar-only verification requires an updated sidecar (protocol 2).", now);
                         await db.SaveChangesAsync(cancellationToken);
+                        recordedOtherProblemThisPoll = true;
                         continue;
                     }
 
                     var maximumOutputBytes = SizeBudget.MaxCandidateBytes(assignment.SourceBytes ?? job.MediaFile.SizeBytes,
                         assignment.Verification.RequireSizeReduction, job.Type is JobType.Preview or JobType.Calibration,
                         assignment.Verification.MinimumSizeSavingPercent);
+                    var requiredStagingBytes = Math.Max(1L, maximumOutputBytes ?? assignment.SourceBytes ?? job.MediaFile.SizeBytes);
+                    if (effectiveAvailableStagingBytes is { } availableStaging)
+                    {
+                        var stagingDecision = CandidateUploadBudget.CheckFreeSpace(
+                            availableStaging,
+                            queueSettings.MinFreeDiskBytes,
+                            requiredStagingBytes);
+                        if (!stagingDecision.Allowed)
+                        {
+                            skipped++;
+                            smallestStagingSkippedRequiredBytes = smallestStagingSkippedRequiredBytes is { } currentSmallest
+                                ? Math.Min(currentSmallest, requiredStagingBytes)
+                                : requiredStagingBytes;
+                            lastReason = WorkerProblems.StagingStorageClaimBlocked(
+                                stagingFreeBytes!.Value,
+                                committedStagingBytes,
+                                smallestStagingSkippedRequiredBytes.Value,
+                                queueSettings.MinFreeDiskBytes);
+                            continue;
+                        }
+                    }
+
                     var scratchBytes = WorkerScratchBudget.RequiredBytes(assignment.SourceBytes ?? job.MediaFile.SizeBytes, maximumOutputBytes, assignment.PerceptualSearch?.Contract);
                     if (scratchBytes is null)
                     {
@@ -537,152 +634,187 @@ internal static class WorkerLeaseEndpoints
                     try
                     {
                         committed = await pauseManager.TryRunAutomaticActionAsync(async () =>
-                    {
-                        // Preparation can outlive a cancellation. Recheck while holding the write
-                        // transaction so this claim cannot turn a cancelled job back into leased work.
-                        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
-                        // Track only the job about to be claimed; skipped batches stay untracked.
-                        db.Entry(job).State = EntityState.Unchanged;
-                        await db.Entry(job).ReloadAsync(cancellationToken);
-                        if (db.Entry(job).State == EntityState.Detached || job.Status != JobStatus.Queued)
                         {
-                            db.Entry(job).State = EntityState.Detached;
-                            return new ClaimAttempt(null);
-                        }
-                        if (job.Type == JobType.Normal && await eligibility.EvaluateFileAsync(job.MediaFileId, cancellationToken)
-                            is { IsEligible: false })
-                        {
-                            db.Entry(job).State = EntityState.Detached;
-                            return new ClaimAttempt(null);
-                        }
-                        var lease = WorkerLease.Acquire(Guid.NewGuid(), job.Id, worker.Id, now);
-                        var maxCandidateBytes = SizeBudget.MaxCandidateBytes(
-                            assignment.SourceBytes ?? job.MediaFile.SizeBytes, assignment.Verification.RequireSizeReduction,
-                            job.Type is JobType.Preview or JobType.Calibration,
-                            assignment.Verification.MinimumSizeSavingPercent);
-                        var minCandidateBytes = SizeBudget.MinCandidateBytes(
-                            assignment.SourceBytes ?? job.MediaFile.SizeBytes, assignment.Verification.RequireSizeReduction,
-                            job.Type is JobType.Preview or JobType.Calibration,
-                            assignment.Verification.MaximumSizeSavingPercent);
+                            // Preparation can outlive a cancellation. Recheck while holding the write
+                            // transaction so this claim cannot turn a cancelled job back into leased work.
+                            await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+                            // Track only the job about to be claimed; skipped batches stay untracked.
+                            db.Entry(job).State = EntityState.Unchanged;
+                            await db.Entry(job).ReloadAsync(cancellationToken);
+                            if (db.Entry(job).State == EntityState.Detached || job.Status != JobStatus.Queued)
+                            {
+                                db.Entry(job).State = EntityState.Detached;
+                                return new ClaimAttempt(null);
+                            }
+                            if (job.Type == JobType.Normal && await eligibility.EvaluateFileAsync(job.MediaFileId, cancellationToken)
+                                is { IsEligible: false })
+                            {
+                                db.Entry(job).State = EntityState.Detached;
+                                return new ClaimAttempt(null);
+                            }
+                            // Read held-lease commitments before re-probing free space inside the
+                            // serialized claim commit gate so a chunk landing between the two reads
+                            // errs conservatively rather than overstating available staging headroom.
+                            var committedNow = await ComputeCommittedStagingBytesAsync(db, cancellationToken);
+                            if (uploadOptions.AvailableFreeSpace(stagingRoot) is { } freeNow)
+                            {
+                                stagingFreeBytes = freeNow;
+                                var effectiveNow = Math.Max(0L, freeNow - committedNow);
+                                if (!CandidateUploadBudget.CheckFreeSpace(effectiveNow, queueSettings.MinFreeDiskBytes, requiredStagingBytes).Allowed)
+                                {
+                                    committedStagingBytes = committedNow;
+                                    effectiveAvailableStagingBytes = effectiveNow;
+                                    smallestStagingSkippedRequiredBytes = smallestStagingSkippedRequiredBytes is { } currentSmallest
+                                        ? Math.Min(currentSmallest, requiredStagingBytes)
+                                        : requiredStagingBytes;
+                                    skipped++;
+                                    lastReason = WorkerProblems.StagingStorageClaimBlocked(
+                                        freeNow,
+                                        committedNow,
+                                        smallestStagingSkippedRequiredBytes.Value,
+                                        queueSettings.MinFreeDiskBytes);
+                                    db.Entry(job).State = EntityState.Detached;
+                                    return new ClaimAttempt(null);
+                                }
+                            }
+                            var lease = WorkerLease.Acquire(Guid.NewGuid(), job.Id, worker.Id, now);
+                            var maxCandidateBytes = SizeBudget.MaxCandidateBytes(
+                                assignment.SourceBytes ?? job.MediaFile.SizeBytes, assignment.Verification.RequireSizeReduction,
+                                job.Type is JobType.Preview or JobType.Calibration,
+                                assignment.Verification.MinimumSizeSavingPercent);
+                            var minCandidateBytes = SizeBudget.MinCandidateBytes(
+                                assignment.SourceBytes ?? job.MediaFile.SizeBytes, assignment.Verification.RequireSizeReduction,
+                                job.Type is JobType.Preview or JobType.Calibration,
+                                assignment.Verification.MaximumSizeSavingPercent);
 
-                        db.JobLeases.Add(new JobLease
-                        {
-                            Id = lease.Id,
-                            JobId = lease.JobId,
-                            WorkerId = lease.WorkerId,
-                            AcquiredAt = lease.AcquiredUtc,
-                            ExpiresAt = lease.ExpiresUtc,
-                            State = lease.State,
-                            // Bound to the lease so delivery names the candidate by the contract, not by
-                            // the source; the replacement's final extension comes from that name.
-                            OutputExtension = assignment.OutputExtension,
-                            MaxCandidateBytes = maxCandidateBytes,
-                            MinCandidateBytes = minCandidateBytes,
-                            HardwareDecoder = assignment.HardwareDecoder,
-                            // What the worker was asked to measure, fixed now so the evidence it returns is
-                            // judged against this, not against a policy that may have changed since.
-                            // The first candidate to measure, and how. Held on the lease so a report can be
-                            // checked against the question that was actually asked.
-                            AdaptiveAskedQuality = assignment.Search?.Quality,
-                            AdaptiveContractJson = assignment.Search is null
-                                ? null
-                                : JsonSerializer.Serialize(assignment.Search.Measurement, EvidenceJson),
-                            PerceptualSearchStateJson = assignment.PerceptualSearch is { } perceptual
-                                ? JsonSerializer.Serialize(RemotePerceptualSearchState.Start(perceptual.Contract, assignment.PerceptualEncoding), PerceptualWorkerWork.Json) : null,
-                            VerificationWorkJson = assignment.VerificationWorkJson,
-                            VerificationContractJson = assignment.FullVerification is null ? null
-                                : JsonSerializer.Serialize(assignment.FullVerification, EvidenceJson),
-                            QualityContractJson = assignment.Quality is null
-                                ? null
-                                : JsonSerializer.Serialize(assignment.Quality, EvidenceJson),
-                        });
+                            db.JobLeases.Add(new JobLease
+                            {
+                                Id = lease.Id,
+                                JobId = lease.JobId,
+                                WorkerId = lease.WorkerId,
+                                AcquiredAt = lease.AcquiredUtc,
+                                ExpiresAt = lease.ExpiresUtc,
+                                State = lease.State,
+                                // Bound to the lease so delivery names the candidate by the contract, not by
+                                // the source; the replacement's final extension comes from that name.
+                                OutputExtension = assignment.OutputExtension,
+                                MaxCandidateBytes = maxCandidateBytes,
+                                MinCandidateBytes = minCandidateBytes,
+                                HardwareDecoder = assignment.HardwareDecoder,
+                                // What the worker was asked to measure, fixed now so the evidence it returns is
+                                // judged against this, not against a policy that may have changed since.
+                                // The first candidate to measure, and how. Held on the lease so a report can be
+                                // checked against the question that was actually asked.
+                                AdaptiveAskedQuality = assignment.Search?.Quality,
+                                AdaptiveContractJson = assignment.Search is null
+                                    ? null
+                                    : JsonSerializer.Serialize(assignment.Search.Measurement, EvidenceJson),
+                                PerceptualSearchStateJson = assignment.PerceptualSearch is { } perceptual
+                                    ? JsonSerializer.Serialize(RemotePerceptualSearchState.Start(perceptual.Contract, assignment.PerceptualEncoding), PerceptualWorkerWork.Json) : null,
+                                VerificationWorkJson = assignment.VerificationWorkJson,
+                                VerificationContractJson = assignment.FullVerification is null ? null
+                                    : JsonSerializer.Serialize(assignment.FullVerification, EvidenceJson),
+                                QualityContractJson = assignment.Quality is null
+                                    ? null
+                                    : JsonSerializer.Serialize(assignment.Quality, EvidenceJson),
+                            });
 
-                        // The exclusion that matters: off the queue, so this machine will not also run it.
-                        job.Status = JobStatus.Leased;
-                        job.ExecutionAttempt += 1;
-                        job.Progress = 0;
-                        job.StartedAt = now;
-                        job.FinishedAt = null;
-                        job.UpdatedAt = now;
-                        job.ErrorMessage = null;
-                        job.FailureCategory = null;
-                        job.ProcessLog = null;
-                        job.WorkOutputPath = null;
-                        job.OutputSizeBytes = null;
-                        job.VerificationPassed = null;
-                        job.SourceSha256 = null;
-                        job.VerifiedSourceSha256 = null;
-                        job.VerifiedOutputSha256 = null;
-                        job.VerificationReportJson = null;
-                        job.PerceptualSearchJson = null;
-                        job.SoundtrackSearchJson = assignment.SoundtrackSearchJson;
-                        job.SkippedQualitySearches = assignment.SkippedQualitySearches;
-                        job.AdaptiveAudioBitrateKbps = null;
-                        job.AdaptiveImageQuality = null;
-                        job.VerifiedAt = null;
-                        // The queue shows these for every job. For a remote job they must be what the
-                        // worker will actually run, not whatever this server last ran for it.
-                        job.VideoEncoder = assignment.VideoEncoder;
-                        job.FfmpegArguments = string.Join(' ', assignment.Arguments);
-                        job.RequestedVideoQuality = assignment.RequestedVideoQuality;
-                        job.EffectiveVideoQuality = assignment.EffectiveVideoQuality;
-                        job.VideoQualityMode = assignment.VideoQualityMode;
-                        job.VmafModel = assignment.VmafModel;
+                            // The exclusion that matters: off the queue, so this machine will not also run it.
+                            job.Status = JobStatus.Leased;
+                            job.ExecutionAttempt += 1;
+                            job.Progress = 0;
+                            job.StartedAt = now;
+                            job.FinishedAt = null;
+                            job.UpdatedAt = now;
+                            job.ErrorMessage = null;
+                            job.FailureCategory = null;
+                            job.ProcessLog = null;
+                            job.WorkOutputPath = null;
+                            job.OutputSizeBytes = null;
+                            job.VerificationPassed = null;
+                            job.SourceSha256 = null;
+                            job.VerifiedSourceSha256 = null;
+                            job.VerifiedOutputSha256 = null;
+                            job.VerificationReportJson = null;
+                            job.PerceptualSearchJson = null;
+                            job.SoundtrackSearchJson = assignment.SoundtrackSearchJson;
+                            job.SkippedQualitySearches = assignment.SkippedQualitySearches;
+                            job.AdaptiveAudioBitrateKbps = null;
+                            job.AdaptiveImageQuality = null;
+                            job.VerifiedAt = null;
+                            // The queue shows these for every job. For a remote job they must be what the
+                            // worker will actually run, not whatever this server last ran for it.
+                            job.VideoEncoder = assignment.VideoEncoder;
+                            job.FfmpegArguments = string.Join(' ', assignment.Arguments);
+                            job.RequestedVideoQuality = assignment.RequestedVideoQuality;
+                            job.EffectiveVideoQuality = assignment.EffectiveVideoQuality;
+                            job.VideoQualityMode = assignment.VideoQualityMode;
+                            job.VmafModel = assignment.VmafModel;
 
-                        try
-                        {
-                            await db.SaveChangesAsync(cancellationToken);
-                            await transaction.CommitAsync(cancellationToken);
-                        }
-                        catch (DedupeReservationConflictException)
-                        {
-                            db.ChangeTracker.Clear();
-                            return new ClaimAttempt(null);
-                        }
-                        catch (DbUpdateException)
-                        {
-                            // Another worker claimed it in the gap. The unique index on held leases is what
-                            // makes that a database error rather than two holders, so move on and try the
-                            // next candidate rather than treating it as a failure.
-                            db.ChangeTracker.Clear();
-                            return new ClaimAttempt(null);
-                        }
+                            if (WorkerProblems.IsStagingStorageProblem(worker.LastProblem))
+                            {
+                                var trackedWorker = await db.Workers.SingleOrDefaultAsync(w => w.Id == worker.Id, cancellationToken);
+                                if (trackedWorker is not null && WorkerProblems.IsStagingStorageProblem(trackedWorker.LastProblem))
+                                {
+                                    WorkerProblems.Clear(trackedWorker);
+                                }
+                            }
 
-                        history.LastLibraryId = job.LibraryId;
-                        logger.LogInformation("Job {JobId} offered to worker {Worker} after skipping {Skipped} unsuitable jobs.",
-                            job.Id, worker.Name, skipped);
-                        var policy = assignment.Verification;
-                        return new ClaimAttempt(new AssignmentDto(
-                            lease.Id,
-                            job.Id,
-                            // The file name rather than the whole relative path: the worker shows this in
-                            // a narrow menu, and the folders above it are the server's business.
-                            Path.GetFileName(job.MediaFile.RelativePath),
-                            assignment.SourceBytes ?? job.MediaFile.SizeBytes,
-                            assignment.VideoEncoder,
-                            requirements.Vmaf.ToString(),
-                            lease.ExpiresUtc,
-                            (int)WorkerLiveness.HeartbeatInterval.TotalSeconds,
-                            assignment.Arguments,
-                            assignment.OutputExtension,
-                            new QualityRequirementDto(
-                                policy.RequiresVmaf(assignment.Kind, true),
-                                assignment.VmafModel,
-                                policy.VmafFrameSubsample,
-                                policy.ClipVmafEnabled,
-                                policy.MinimumVmafHarmonicMean,
-                                policy.MinimumVmafMin,
-                                assignment.Quality?.Commands ?? [],
-                                assignment.Quality?.Sampling ?? "None",
-                                assignment.Quality?.FramePairedCommands),
-                            AdaptiveSearchWire.From(assignment.Search, policy),
-                            assignment.FullVerification,
-                            maxCandidateBytes,
-                            minCandidateBytes,
-                            new WorkerMediaInfo(job.MediaFile.VideoCodec, job.MediaFile.Width, job.MediaFile.Height,
-                                assignment.SourceDurationSeconds ?? job.MediaFile.DurationSeconds, job.MediaFile.Container, job.MediaFile.AudioCodecs,
-                                job.MediaFile.PixelFormat), assignment.Kind, assignment.AudioEncoder, assignment.PerceptualSearch, assignment.ImageEncoder,
-                            assignment.PerceptualSearch is null ? null : scratchBytes));
+                            try
+                            {
+                                await db.SaveChangesAsync(cancellationToken);
+                                await transaction.CommitAsync(cancellationToken);
+                            }
+                            catch (DedupeReservationConflictException)
+                            {
+                                db.ChangeTracker.Clear();
+                                return new ClaimAttempt(null);
+                            }
+                            catch (DbUpdateException)
+                            {
+                                // Another worker claimed it in the gap. The unique index on held leases is what
+                                // makes that a database error rather than two holders, so move on and try the
+                                // next candidate rather than treating it as a failure.
+                                db.ChangeTracker.Clear();
+                                return new ClaimAttempt(null);
+                            }
+
+                            history.LastLibraryId = job.LibraryId;
+                            history.ResetExplanation();
+                            logger.LogInformation("Job {JobId} offered to worker {Worker} after skipping {Skipped} unsuitable jobs.",
+                                job.Id, worker.Name, skipped);
+                            var policy = assignment.Verification;
+                            return new ClaimAttempt(new AssignmentDto(
+                                lease.Id,
+                                job.Id,
+                                // The file name rather than the whole relative path: the worker shows this in
+                                // a narrow menu, and the folders above it are the server's business.
+                                Path.GetFileName(job.MediaFile.RelativePath),
+                                assignment.SourceBytes ?? job.MediaFile.SizeBytes,
+                                assignment.VideoEncoder,
+                                requirements.Vmaf.ToString(),
+                                lease.ExpiresUtc,
+                                (int)WorkerLiveness.HeartbeatInterval.TotalSeconds,
+                                assignment.Arguments,
+                                assignment.OutputExtension,
+                                new QualityRequirementDto(
+                                    policy.RequiresVmaf(assignment.Kind, true),
+                                    assignment.VmafModel,
+                                    policy.VmafFrameSubsample,
+                                    policy.ClipVmafEnabled,
+                                    policy.MinimumVmafHarmonicMean,
+                                    policy.MinimumVmafMin,
+                                    assignment.Quality?.Commands ?? [],
+                                    assignment.Quality?.Sampling ?? "None",
+                                    assignment.Quality?.FramePairedCommands),
+                                AdaptiveSearchWire.From(assignment.Search, policy),
+                                assignment.FullVerification,
+                                maxCandidateBytes,
+                                minCandidateBytes,
+                                new WorkerMediaInfo(job.MediaFile.VideoCodec, job.MediaFile.Width, job.MediaFile.Height,
+                                    assignment.SourceDurationSeconds ?? job.MediaFile.DurationSeconds, job.MediaFile.Container, job.MediaFile.AudioCodecs,
+                                    job.MediaFile.PixelFormat), assignment.Kind, assignment.AudioEncoder, assignment.PerceptualSearch, assignment.ImageEncoder,
+                                assignment.PerceptualSearch is null ? null : scratchBytes));
                         }, cancellationToken);
                     }
                     finally
@@ -694,10 +826,46 @@ internal static class WorkerLeaseEndpoints
                 }
 
             }
-            if (history.ShouldExplain(now))
+            var shouldExplain = history.ShouldExplain(now);
+            if (smallestStagingSkippedRequiredBytes is { } requiredForNext && stagingFreeBytes is { } measuredFree)
+            {
+                var stagingProblem = WorkerProblems.StagingStorageClaimBlocked(
+                    measuredFree,
+                    committedStagingBytes,
+                    requiredForNext,
+                    queueSettings.MinFreeDiskBytes);
+                var existingIsStaging = WorkerProblems.IsStagingStorageProblem(worker.LastProblem);
+                var problemAged = existingIsStaging
+                    && (worker.LastProblemAt is null || now - worker.LastProblemAt.Value >= WorkerProblems.StagingRefreshInterval);
+
+                if (shouldExplain)
+                {
+                    logger.LogWarning(
+                        "Server staging storage '{StagingDirectory}' cannot fit the next queued file for worker {Worker} ({AvailableBytes} free, {CommittedBytes} committed, {RequiredBytes} required, {ReserveBytes} reserve).",
+                        stagingRoot,
+                        worker.Name,
+                        measuredFree,
+                        committedStagingBytes,
+                        requiredForNext,
+                        queueSettings.MinFreeDiskBytes);
+                }
+
+                if (!recordedOtherProblemThisPoll && (shouldExplain || problemAged))
+                {
+                    var trackedWorker = await db.Workers.SingleOrDefaultAsync(w => w.Id == worker.Id, cancellationToken);
+                    if (trackedWorker is not null)
+                    {
+                        WorkerProblems.Record(trackedWorker, stagingProblem, now);
+                        await db.SaveChangesAsync(cancellationToken);
+                    }
+                }
+            }
+            else if (shouldExplain)
+            {
                 logger.LogInformation(
                     "Worker {Worker} has free capacity, but none of {Queued} queued jobs can be offered. {Reason}",
                     worker.Name, queued.Count, lastReason ?? "Current eligibility, source timeline or verification requirements prevent an offer.");
+            }
 
             return Results.NoContent();
         })
@@ -1147,7 +1315,10 @@ internal static class WorkerLeaseEndpoints
                     && stored.Job?.Status == JobStatus.Failed
                         ? Results.NoContent() : null);
             if (result is IStatusCodeHttpResult { StatusCode: StatusCodes.Status204NoContent })
+            {
+                WorkerResultEndpoints.ClearStorageRefusals(leaseId);
                 await hub.Clients.All.SendAsync("jobsChanged", cancellationToken);
+            }
             return result;
         })
         .WithName("ReportSizeBudgetExceeded")
@@ -1196,7 +1367,10 @@ internal static class WorkerLeaseEndpoints
                     && stored.Job?.Status == JobStatus.Failed
                         ? Results.NoContent() : null);
             if (result is IStatusCodeHttpResult { StatusCode: StatusCodes.Status204NoContent })
+            {
+                WorkerResultEndpoints.ClearStorageRefusals(leaseId);
                 await hub.Clients.All.SendAsync("jobsChanged", cancellationToken);
+            }
             return result;
         })
         .WithName("ReportSizeBudgetUndershot")
@@ -1211,8 +1385,13 @@ internal static class WorkerLeaseEndpoints
             HttpRequest http,
             SettingsStore settings,
             OptimisarrDbContext db,
+            FileOperationClaims claims,
+            IHostEnvironment environment,
+            QueueDispatcher dispatcher,
+            WorkerUploadOptions uploadOptions,
             CancellationToken cancellationToken) =>
-            await MutateLeaseAsync(leaseId, http, settings, db, cancellationToken,
+        {
+            var result = await MutateLeaseAsync(leaseId, http, settings, db, cancellationToken,
                 (lease, workerId, now) => lease.Release(workerId, now),
                 (stored, job, _) =>
                 {
@@ -1222,7 +1401,17 @@ internal static class WorkerLeaseEndpoints
                 _ => Results.NoContent(),
                 alreadyHandled: (stored, workerId) => stored.WorkerId == workerId
                     && stored.State == LeaseState.Released && stored.EndReason == LeaseEndReason.CapacityUnavailable
-                        ? Results.NoContent() : null))
+                        ? Results.NoContent() : null);
+            if (result is IStatusCodeHttpResult { StatusCode: StatusCodes.Status204NoContent })
+            {
+                WorkerResultEndpoints.ClearStorageRefusals(leaseId);
+                await WorkerResultEndpoints.TryCleanupReleasedStagingAsync(
+                    db, claims, environment, leaseId, cancellationToken,
+                    dispatcher.IsWorkDirectoryReserved,
+                    uploadOptions.ReleaseCleanupLockTimeout);
+            }
+            return result;
+        })
         .WithName("ReportWorkerCapacityUnavailable")
         .Produces(StatusCodes.Status204NoContent)
         .Produces<ApiError>(StatusCodes.Status401Unauthorized)
@@ -1236,7 +1425,8 @@ internal static class WorkerLeaseEndpoints
             SettingsStore settings,
             OptimisarrDbContext db,
             CancellationToken cancellationToken) =>
-            await MutateLeaseAsync(leaseId, http, settings, db, cancellationToken,
+        {
+            var result = await MutateLeaseAsync(leaseId, http, settings, db, cancellationToken,
                 (lease, workerId, now) => lease.Release(workerId, now),
                 (stored, job, _) =>
                 {
@@ -1246,7 +1436,13 @@ internal static class WorkerLeaseEndpoints
                 _ => Results.NoContent(),
                 alreadyHandled: (stored, workerId) => stored.WorkerId == workerId
                     && stored.State == LeaseState.Released && stored.EndReason == LeaseEndReason.WorkerInterrupted
-                        ? Results.NoContent() : null))
+                        ? Results.NoContent() : null);
+            if (result is IStatusCodeHttpResult { StatusCode: StatusCodes.Status204NoContent })
+            {
+                WorkerResultEndpoints.ClearStorageRefusals(leaseId);
+            }
+            return result;
+        })
         .WithName("ReportWorkerInterrupted")
         .Produces(StatusCodes.Status204NoContent)
         .Produces<ApiError>(StatusCodes.Status401Unauthorized)
@@ -1259,8 +1455,13 @@ internal static class WorkerLeaseEndpoints
             HttpRequest http,
             SettingsStore settings,
             OptimisarrDbContext db,
+            FileOperationClaims claims,
+            IHostEnvironment environment,
+            QueueDispatcher dispatcher,
+            WorkerUploadOptions uploadOptions,
             CancellationToken cancellationToken) =>
-            await MutateLeaseAsync(leaseId, http, settings, db, cancellationToken,
+        {
+            var result = await MutateLeaseAsync(leaseId, http, settings, db, cancellationToken,
                 (lease, workerId, now) => lease.Release(workerId, now),
                 (_, _, _) => { },
                 _ => Results.NoContent(),
@@ -1289,7 +1490,17 @@ internal static class WorkerLeaseEndpoints
                     var workerName = await db.Workers.AsNoTracking().Where(w => w.Id == lease.WorkerId)
                         .Select(w => w.Name).FirstOrDefaultAsync(cancellationToken);
                     WorkerHandback.Record(job, lease, workerName, failure, DateTimeOffset.UtcNow);
-                }))
+                });
+            if (result is IStatusCodeHttpResult { StatusCode: StatusCodes.Status204NoContent })
+            {
+                WorkerResultEndpoints.ClearStorageRefusals(leaseId);
+                await WorkerResultEndpoints.TryCleanupReleasedStagingAsync(
+                    db, claims, environment, leaseId, cancellationToken,
+                    dispatcher.IsWorkDirectoryReserved,
+                    uploadOptions.ReleaseCleanupLockTimeout);
+            }
+            return result;
+        })
         // A report is a few kilobytes and is cut to 8,000 characters; nothing larger is read.
         .WithMetadata(new RequestSizeLimitAttribute(64 * 1024))
         .WithName("ReleaseLease")
@@ -1521,6 +1732,37 @@ internal static class WorkerLeaseEndpoints
                 avoidIntelQsv: job.AvoidIntelQsv).Succeeded;
     }
 
+    private static async Task<long> ComputeCommittedStagingBytesAsync(
+        OptimisarrDbContext db,
+        CancellationToken cancellationToken)
+    {
+        var heldLeases = await db.JobLeases
+            .AsNoTracking()
+            .Where(lease => lease.State == LeaseState.Held)
+            .Select(lease => new
+            {
+                lease.MaxCandidateBytes,
+                JobSourceBytes = lease.Job != null ? lease.Job.SourceSizeBytes : null,
+                MediaSizeBytes = lease.Job != null && lease.Job.MediaFile != null ? lease.Job.MediaFile.SizeBytes : 0L,
+                lease.ResultUploadPath,
+                lease.ResultUploadSealedBytes
+            })
+            .ToListAsync(cancellationToken);
+
+        long committed = 0;
+        foreach (var lease in heldLeases)
+        {
+            var sourceBytes = lease.JobSourceBytes is > 0 ? lease.JobSourceBytes.Value : lease.MediaSizeBytes;
+            var estimatedTotal = lease.MaxCandidateBytes ?? sourceBytes;
+            if (estimatedTotal <= 0) continue;
+            var alreadyStaged = lease.ResultUploadSealedBytes ?? WorkerResultEndpoints.SafeStagedBytes(lease.ResultUploadPath);
+            var remaining = Math.Max(0L, estimatedTotal - Math.Max(0L, alreadyStaged));
+            committed = committed <= long.MaxValue - remaining ? committed + remaining : long.MaxValue;
+        }
+
+        return committed;
+    }
+
     private sealed class ClaimHistory
     {
         private int _lastLibraryId = -1;
@@ -1530,12 +1772,22 @@ internal static class WorkerLeaseEndpoints
             set => Volatile.Write(ref _lastLibraryId, value ?? -1);
         }
         private long _lastExplanationTicks;
+        private long _lastUnknownSpaceWarnTicks;
 
         public bool ShouldExplain(DateTimeOffset now)
         {
             var previous = Interlocked.Read(ref _lastExplanationTicks);
             return now.UtcTicks - previous >= TimeSpan.FromMinutes(5).Ticks
                 && Interlocked.CompareExchange(ref _lastExplanationTicks, now.UtcTicks, previous) == previous;
+        }
+
+        public void ResetExplanation() => Interlocked.Exchange(ref _lastExplanationTicks, 0);
+
+        public bool ShouldWarnUnknownStagingSpace(DateTimeOffset now)
+        {
+            var previous = Interlocked.Read(ref _lastUnknownSpaceWarnTicks);
+            return now.UtcTicks - previous >= TimeSpan.FromMinutes(5).Ticks
+                && Interlocked.CompareExchange(ref _lastUnknownSpaceWarnTicks, now.UtcTicks, previous) == previous;
         }
     }
 

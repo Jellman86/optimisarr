@@ -1,10 +1,12 @@
 using System.Security.Cryptography;
 using System.Text.Json;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.SignalR;
 using Microsoft.EntityFrameworkCore;
 using Optimisarr.Api.Library;
 using Optimisarr.Api.Deduplication;
 using Optimisarr.Api.Queue;
+using Optimisarr.Api.Realtime;
 using Optimisarr.Api.Workers;
 using Optimisarr.Core.Queue;
 using Optimisarr.Core.Workers;
@@ -79,55 +81,156 @@ internal static partial class WorkerResultEndpoints
             OptimisarrDbContext db,
             FileOperationClaims claims,
             IHostEnvironment environment,
+            WorkerUploadOptions uploadOptions,
+            IHubContext<JobsHub> hub,
+            ILoggerFactory loggerFactory,
             CancellationToken cancellationToken) =>
         {
+            var logger = loggerFactory.CreateLogger("Optimisarr.Api.Endpoints.WorkerResultEndpoints");
             using var uploadLock = await LeaseUploadLock.AcquireAsync(leaseId, cancellationToken);
-            var resolved = await ResolveHeldLeaseAsync(leaseId, http, settings, db, cancellationToken);
-            if (resolved.Refusal is { } refusal)
-            {
-                return refusal;
-            }
-
-            var (worker, lease, job) = (resolved.Worker!, resolved.Lease!, resolved.Job!);
-            if (DeclaredHashes(http, job, worker, out var claimedSource, out var claimedCandidate) is { } refused)
-            {
-                await db.SaveChangesAsync(cancellationToken);
-                return refused;
-            }
-
-            if (string.IsNullOrWhiteSpace(lease.OutputExtension))
-            {
-                return ApiErrors.Conflict("worker.result.contractMissing",
-                    "That lease records no output container, so its candidate cannot be named safely.");
-            }
-
-            var snapshot = UploadSnapshot.Capture(environment, job, lease);
-            var start = await StartUploadAsync(db, claims, snapshot, http, settings, singleShot: true, 0, cancellationToken);
-            if (start.Refusal is { } startRefusal) return startRefusal;
-            var upload = start.Upload!;
+            Func<string, bool>? isDirectoryReserved = http.HttpContext.RequestServices.GetService<QueueDispatcher>() is { } dispatcher ? dispatcher.IsWorkDirectoryReserved : null;
+            var acceptedUpload = false;
             try
             {
-                var streamed = await StreamUploadAsync(db, claims, snapshot, upload, http, settings, cancellationToken);
-                if (streamed.Refusal is { } streamRefusal) return streamRefusal;
-                var sealedUpload = await SealUploadAsync(db, claims, snapshot, http, settings, upload, streamed.Bytes, cancellationToken);
-                if (sealedUpload.Refusal is { } sealRefusal) return sealRefusal;
-                return await AcceptAsync(db, claims, worker, lease, job, upload.Path, snapshot.FinalPath,
-                    streamed.Bytes, streamed.Hash!, claimedCandidate, http, settings, cancellationToken, upload.Generation, snapshot.Binding);
+                var resolved = await ResolveHeldLeaseAsync(leaseId, http, settings, db, cancellationToken);
+                if (resolved.Refusal is { } refusal)
+                {
+                    return refusal;
+                }
+
+                var (worker, lease, job) = (resolved.Worker!, resolved.Lease!, resolved.Job!);
+                if (DeclaredHashes(http, job, worker, out var claimedSource, out var claimedCandidate) is { } refused)
+                {
+                    await db.SaveChangesAsync(cancellationToken);
+                    return refused;
+                }
+
+                if (string.IsNullOrWhiteSpace(lease.OutputExtension))
+                {
+                    return ApiErrors.Conflict("worker.result.contractMissing",
+                        "That lease records no output container, so its candidate cannot be named safely.");
+                }
+
+                var snapshot = UploadSnapshot.Capture(environment, job, lease);
+                if (snapshot.Budget is not { } budget)
+                {
+                    return BudgetUnavailable();
+                }
+
+                // Never let an oversized or low-space single-shot POST disturb an already-sealed
+                // D3b5 completion; sealed uploads are immutable for completion retries.
+                if (lease.ResultUploadSealedBytes is not null)
+                {
+                    return UploadChanged();
+                }
+
+                if (http.ContentLength is { } declaredLength && declaredLength > budget.MaxBytes)
+                {
+                    return await TerminateOverBudgetLeaseAsync(
+                        db, claims, environment, snapshot, http, settings, hub,
+                        budget.MaxBytes, stagedBytes: 0, attemptedBytes: declaredLength, cancellationToken, isDirectoryReserved);
+                }
+
+                var loggedUnknownSpace = false;
+                var upfrontAvailable = ProbeStagingFreeSpace(uploadOptions, snapshot.FinalPath, leaseId, logger, ref loggedUnknownSpace);
+                var reclaimable = ReclaimableSingleShotBytes(snapshot, lease);
+                var upfrontSpace = CandidateUploadBudget.CheckFreeSpace(
+                    upfrontAvailable,
+                    resolved.MinFreeDiskBytes,
+                    http.ContentLength is > 0 ? http.ContentLength.Value : 0,
+                    reclaimable);
+                if (!upfrontSpace.Allowed)
+                {
+                    return await HandleInsufficientStorageAsync(
+                        db, claims, environment, snapshot, http, settings, hub, uploadOptions,
+                        upfrontSpace, cancellationToken, isDirectoryReserved);
+                }
+
+                var start = await StartUploadAsync(db, claims, snapshot, http, settings, singleShot: true, 0, cancellationToken, uploadOptions, logger);
+                if (start.Refusal is { } startRefusal)
+                {
+                    if (start.BudgetExceeded)
+                    {
+                        return await TerminateOverBudgetLeaseAsync(
+                            db, claims, environment, snapshot, http, settings, hub,
+                            budget.MaxBytes, start.StagedBytes, start.AttemptedBytes, cancellationToken, isDirectoryReserved);
+                    }
+                    if (start.SpaceRefusal is { } startSpaceRefusal)
+                    {
+                        return await HandleInsufficientStorageAsync(
+                            db, claims, environment, snapshot, http, settings, hub, uploadOptions,
+                            startSpaceRefusal, cancellationToken, isDirectoryReserved);
+                    }
+                    return startRefusal;
+                }
+                var upload = start.Upload!;
+                try
+                {
+                    var streamed = await StreamUploadAsync(db, claims, snapshot, upload, http, settings, singleShot: true, uploadOptions, logger, cancellationToken);
+                    if (streamed.Refusal is { } streamRefusal)
+                    {
+                        if (streamed.BudgetExceeded)
+                        {
+                            return await TerminateOverBudgetLeaseAsync(
+                                db, claims, environment, snapshot, http, settings, hub,
+                                budget.MaxBytes, streamed.Bytes, streamed.AttemptedBytes, cancellationToken, isDirectoryReserved);
+                        }
+                        if (streamed.CleanupSingleShot)
+                        {
+                            await CleanupInterruptedUploadAsync(db, claims, snapshot, upload);
+                        }
+                        if (streamed.SpaceRefusal is { } streamSpaceRefusal)
+                        {
+                            return await HandleInsufficientStorageAsync(
+                                db, claims, environment, snapshot, http, settings, hub, uploadOptions,
+                                streamSpaceRefusal, cancellationToken, isDirectoryReserved);
+                        }
+                        return streamRefusal;
+                    }
+                    var sealedUpload = await SealUploadAsync(db, claims, snapshot, http, settings, upload, streamed.Bytes, cancellationToken);
+                    if (sealedUpload.Refusal is { } sealRefusal)
+                    {
+                        if (sealedUpload.BudgetExceeded)
+                        {
+                            return await TerminateOverBudgetLeaseAsync(
+                                db, claims, environment, snapshot, http, settings, hub,
+                                budget.MaxBytes, sealedUpload.StagedBytes, sealedUpload.AttemptedBytes, cancellationToken, isDirectoryReserved);
+                        }
+                        return sealRefusal;
+                    }
+                    var result = await AcceptAsync(db, claims, worker, lease, job, upload.Path, snapshot.FinalPath,
+                        streamed.Bytes, streamed.Hash!, claimedCandidate, http, settings, cancellationToken, upload.Generation, snapshot.Binding, budget);
+                    acceptedUpload = result is IStatusCodeHttpResult { StatusCode: StatusCodes.Status202Accepted };
+                    return result;
+                }
+                catch
+                {
+                    await CleanupInterruptedUploadAsync(db, claims, snapshot, upload);
+                    throw;
+                }
             }
-            catch
+            finally
             {
-                await CleanupInterruptedUploadAsync(db, claims, snapshot, upload);
-                throw;
+                if (!acceptedUpload)
+                {
+                    await TryCleanupReleasedStagingLockedAsync(db, claims, environment, leaseId, isDirectoryReserved);
+                }
             }
 
         })
         .WithName("DeliverResult")
-        // A candidate is a whole film. Kestrel's default 30 MB body cap exists for form posts, and
-        // the first real delivery from a Mac hit it; the body streams to disk in bounded chunks
-        // above, so lifting the cap here keeps memory bounded. Found by the live work-loop test.
-        .WithMetadata(new DisableRequestSizeLimitAttribute())
+        // A candidate is a whole film, so Kestrel's default 30 MB body cap is lifted to a
+        // documented, finite absolute ceiling rather than remaining unbounded; the per-lease
+        // cumulative byte budget enforces the tighter contract ceiling during streaming.
+        .WithMetadata(new RequestSizeLimitAttribute(CandidateUploadBudget.AbsoluteCeilingBytes))
         .Produces<ResultAcceptedDto>(StatusCodes.Status202Accepted)
-        .Produces<ApiError>(StatusCodes.Status401Unauthorized);
+        .Produces<ApiError>(StatusCodes.Status400BadRequest)
+        .Produces<ApiError>(StatusCodes.Status401Unauthorized)
+        .Produces<ApiError>(StatusCodes.Status403Forbidden)
+        .Produces<ApiError>(StatusCodes.Status408RequestTimeout)
+        .Produces<ApiError>(StatusCodes.Status409Conflict)
+        .Produces<ApiError>(StatusCodes.Status413PayloadTooLarge)
+        .Produces<ApiError>(StatusCodes.Status507InsufficientStorage);
 
         // The resumable form of the same delivery, for a multi-gigabyte candidate over a link
         // that drops. The worker appends in bounded chunks at the offset the server confirms,
@@ -172,34 +275,89 @@ internal static partial class WorkerResultEndpoints
             OptimisarrDbContext db,
             FileOperationClaims claims,
             IHostEnvironment environment,
+            WorkerUploadOptions uploadOptions,
+            IHubContext<JobsHub> hub,
+            ILoggerFactory loggerFactory,
             CancellationToken cancellationToken) =>
         {
+            var logger = loggerFactory.CreateLogger("Optimisarr.Api.Endpoints.WorkerResultEndpoints");
             using var uploadLock = await LeaseUploadLock.AcquireAsync(leaseId, cancellationToken);
-            var resolved = await ResolveHeldLeaseAsync(leaseId, http, settings, db, cancellationToken);
-            if (resolved.Refusal is { } refusal)
+            Func<string, bool>? isDirectoryReserved = http.HttpContext.RequestServices.GetService<QueueDispatcher>() is { } dispatcher ? dispatcher.IsWorkDirectoryReserved : null;
+            try
             {
-                return refusal;
-            }
+                var resolved = await ResolveHeldLeaseAsync(leaseId, http, settings, db, cancellationToken);
+                if (resolved.Refusal is { } refusal)
+                {
+                    return refusal;
+                }
 
-            if (offset is null or < 0)
+                if (offset is null or < 0)
+                {
+                    return ApiErrors.BadRequest("worker.result.offsetMissing",
+                        $"A chunk must say where it starts, in the {OffsetHeader} header.");
+                }
+
+                var snapshot = UploadSnapshot.Capture(environment, resolved.Job!, resolved.Lease!);
+                if (snapshot.Budget is not { } budget)
+                {
+                    return BudgetUnavailable();
+                }
+
+                var start = await StartUploadAsync(db, claims, snapshot, http, settings, singleShot: false, offset.Value, cancellationToken, uploadOptions, logger);
+                if (start.Refusal is { } startRefusal)
+                {
+                    if (start.BudgetExceeded)
+                    {
+                        return await TerminateOverBudgetLeaseAsync(
+                            db, claims, environment, snapshot, http, settings, hub,
+                            budget.MaxBytes, start.StagedBytes, start.AttemptedBytes, cancellationToken, isDirectoryReserved);
+                    }
+                    if (start.SpaceRefusal is { } startSpaceRefusal)
+                    {
+                        return await HandleInsufficientStorageAsync(
+                            db, claims, environment, snapshot, http, settings, hub, uploadOptions,
+                            startSpaceRefusal, cancellationToken, isDirectoryReserved);
+                    }
+                    return startRefusal;
+                }
+                var streamed = await StreamUploadAsync(db, claims, snapshot, start.Upload!, http, settings, singleShot: false, uploadOptions, logger, cancellationToken);
+                if (streamed.Refusal is { } streamRefusal)
+                {
+                    if (streamed.BudgetExceeded)
+                    {
+                        return await TerminateOverBudgetLeaseAsync(
+                            db, claims, environment, snapshot, http, settings, hub,
+                            budget.MaxBytes, streamed.Bytes, streamed.AttemptedBytes, cancellationToken, isDirectoryReserved);
+                    }
+                    if (streamed.SpaceRefusal is { } streamSpaceRefusal)
+                    {
+                        return await HandleInsufficientStorageAsync(
+                            db, claims, environment, snapshot, http, settings, hub, uploadOptions,
+                            streamSpaceRefusal, cancellationToken, isDirectoryReserved);
+                    }
+                    return streamRefusal;
+                }
+                return Results.Ok(new UploadOffsetDto(streamed.Bytes));
+            }
+            finally
             {
-                return ApiErrors.BadRequest("worker.result.offsetMissing",
-                    $"A chunk must say where it starts, in the {OffsetHeader} header.");
+                // If /release or /capacity-unavailable released this lease while this PATCH held
+                // LeaseUploadLock and skipped inline cleanup on timeout, remove the unsealed partial
+                // right now before releasing the lock (even if the stalled stream closed with EOF).
+                await TryCleanupReleasedStagingLockedAsync(db, claims, environment, leaseId, isDirectoryReserved);
             }
-
-            var snapshot = UploadSnapshot.Capture(environment, resolved.Job!, resolved.Lease!);
-            var start = await StartUploadAsync(db, claims, snapshot, http, settings, singleShot: false, offset.Value, cancellationToken);
-            if (start.Refusal is { } startRefusal) return startRefusal;
-            var streamed = await StreamUploadAsync(db, claims, snapshot, start.Upload!, http, settings, cancellationToken);
-            return streamed.Refusal ?? Results.Ok(new UploadOffsetDto(streamed.Bytes));
 
         })
         .WithName("AppendResultChunk")
-        .WithMetadata(new DisableRequestSizeLimitAttribute())
+        .WithMetadata(new RequestSizeLimitAttribute(CandidateUploadBudget.AbsoluteCeilingBytes))
         .Produces<UploadOffsetDto>()
         .Produces<ApiError>(StatusCodes.Status400BadRequest)
         .Produces<ApiError>(StatusCodes.Status401Unauthorized)
-        .Produces<ApiError>(StatusCodes.Status409Conflict);
+        .Produces<ApiError>(StatusCodes.Status403Forbidden)
+        .Produces<ApiError>(StatusCodes.Status408RequestTimeout)
+        .Produces<ApiError>(StatusCodes.Status409Conflict)
+        .Produces<ApiError>(StatusCodes.Status413PayloadTooLarge)
+        .Produces<ApiError>(StatusCodes.Status507InsufficientStorage);
 
         app.MapPost("/api/workers/leases/{leaseId:guid}/result/complete", async (
             Guid leaseId,
@@ -208,6 +366,7 @@ internal static partial class WorkerResultEndpoints
             OptimisarrDbContext db,
             FileOperationClaims claims,
             IHostEnvironment environment,
+            IHubContext<JobsHub> hub,
             CancellationToken cancellationToken) =>
         {
             using var uploadLock = await LeaseUploadLock.AcquireAsync(leaseId, cancellationToken);
@@ -231,22 +390,40 @@ internal static partial class WorkerResultEndpoints
             }
 
             var snapshot = UploadSnapshot.Capture(environment, job, lease);
+            if (snapshot.Budget is not { } budget)
+            {
+                return BudgetUnavailable();
+            }
+
+            Func<string, bool>? isDirectoryReserved = http.HttpContext.RequestServices.GetService<QueueDispatcher>() is { } dispatcher ? dispatcher.IsWorkDirectoryReserved : null;
             var seal = await SealUploadAsync(db, claims, snapshot, http, settings, null, null, cancellationToken);
-            if (seal.Refusal is { } sealRefusal) return sealRefusal;
+            if (seal.Refusal is { } sealRefusal)
+            {
+                if (seal.BudgetExceeded)
+                {
+                    return await TerminateOverBudgetLeaseAsync(
+                        db, claims, environment, snapshot, http, settings, hub,
+                        budget.MaxBytes, seal.StagedBytes, seal.AttemptedBytes, cancellationToken, isDirectoryReserved);
+                }
+                return sealRefusal;
+            }
             var upload = seal.Upload!;
             var hashPath = File.Exists(upload.Path) ? upload.Path : snapshot.FinalPath;
             var (written, actualHash) = await HashFileAsync(hashPath, cancellationToken);
             return await AcceptAsync(db, claims, worker, lease, job, upload.Path, snapshot.FinalPath,
-                written, actualHash, claimedCandidate, http, settings, cancellationToken, upload.Generation, snapshot.Binding);
+                written, actualHash, claimedCandidate, http, settings, cancellationToken, upload.Generation, snapshot.Binding, budget);
 
         })
         .WithName("CompleteResultUpload")
         .Produces<ResultAcceptedDto>(StatusCodes.Status202Accepted)
+        .Produces<ApiError>(StatusCodes.Status400BadRequest)
         .Produces<ApiError>(StatusCodes.Status401Unauthorized)
-        .Produces<ApiError>(StatusCodes.Status409Conflict);
+        .Produces<ApiError>(StatusCodes.Status403Forbidden)
+        .Produces<ApiError>(StatusCodes.Status409Conflict)
+        .Produces<ApiError>(StatusCodes.Status413PayloadTooLarge);
     }
 
-    private sealed record ResolvedLease(IResult? Refusal, Worker? Worker, JobLease? Lease, Job? Job);
+    private sealed record ResolvedLease(IResult? Refusal, Worker? Worker, JobLease? Lease, Job? Job, long MinFreeDiskBytes = 0);
 
     /// <summary>
     /// The checks every delivery route shares, in the order chosen for what each protects:
@@ -261,7 +438,8 @@ internal static partial class WorkerResultEndpoints
         OptimisarrDbContext db,
         CancellationToken cancellationToken, bool recordSeen = true)
     {
-        if (await WorkerGate.RefusedAsync(settings, cancellationToken) is { } refused)
+        var (refused, queue) = await WorkerGate.CheckAsync(settings, cancellationToken);
+        if (refused is not null)
         {
             return new ResolvedLease(refused, null, null, null);
         }
@@ -275,6 +453,7 @@ internal static partial class WorkerResultEndpoints
         var lease = await db.JobLeases
             .Include(l => l.Job)
             .ThenInclude(job => job!.MediaFile)
+            .ThenInclude(file => file!.Library)
             .FirstOrDefaultAsync(l => l.Id == leaseId, cancellationToken);
         if (lease is null)
         {
@@ -332,7 +511,7 @@ internal static partial class WorkerResultEndpoints
             }
         }
 
-        return new ResolvedLease(null, worker, lease, job);
+        return new ResolvedLease(null, worker, lease, job, queue!.MinFreeDiskBytes);
     }
 
     /// <summary>
@@ -381,7 +560,7 @@ internal static partial class WorkerResultEndpoints
         string claimedCandidate,
         HttpRequest http,
         SettingsStore settings,
-        CancellationToken cancellationToken, Guid generation, string binding)
+        CancellationToken cancellationToken, Guid generation, string binding, CandidateUploadBudget? budget = null)
     {
         // A crash can leave a promoted file with an uncommitted lease. Hash that file before
         // reserving the writer as well. The persisted generation/seal excludes appends across coordinators.
@@ -413,6 +592,9 @@ internal static partial class WorkerResultEndpoints
         }
         var currentLease = current.Lease!;
         var currentJob = current.Job!;
+        var activeBudget = budget ?? ResolveBudget(currentJob, currentLease);
+        if (activeBudget is null) return BudgetUnavailable();
+        if (written > activeBudget.MaxBytes) return PayloadTooLarge(activeBudget.MaxBytes, written);
         if (currentLease.ResultUploadGeneration != generation || currentLease.ResultUploadPath != stagingPath
             || currentLease.ResultUploadBinding != binding
             || currentLease.ResultUploadSealedBytes != written
@@ -460,8 +642,13 @@ internal static partial class WorkerResultEndpoints
         currentJob.Status = JobStatus.AwaitingVerification;
         currentLease.DeliveredSha256 = actualHash;
         currentLease.Apply(completion.Lease, completedAt);
+        if (current.Worker is { } acceptedWorker && WorkerProblems.IsStagingStorageProblem(acceptedWorker.LastProblem))
+        {
+            WorkerProblems.Clear(acceptedWorker);
+        }
         await db.SaveChangesAsync(cancellationToken);
         await transaction.CommitAsync(cancellationToken);
+        ClearStorageRefusals(lease.Id);
         return Results.Accepted(value: new ResultAcceptedDto(currentJob.Id, written, actualHash));
     }
 

@@ -49,10 +49,41 @@ public struct CapabilityProber: Sendable {
     private let scratchDirectory: URL
     private let native: NativeQualityCapabilityProber?
 
+    /// Dedicated Optimisarr-owned directory for throwaway capability probes beside `work` under
+    /// Application Support. Keeping probes out of shared `$TMPDIR` prevents unrelated apps'
+    /// 4,096-entry clutter from tripping `ScanLimited` and avoids macOS's periodic temp cleaner
+    /// removing `root.lock` from `.optimisarr-native`. Test runners stay in a per-process temp
+    /// directory so tests never touch an installed worker's support folder.
+    public static func defaultScratchDirectory() -> URL {
+        let process = ProcessInfo.processInfo
+        let isTestProcess = process.environment["XCTestConfigurationFilePath"] != nil
+            || ["xctest", "swiftpm-testing-helper"].contains(process.processName)
+        return defaultScratchDirectory(
+            isTestProcess: isTestProcess,
+            processIdentifier: process.processIdentifier,
+            applicationSupport: FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first,
+            temporary: FileManager.default.temporaryDirectory
+        )
+    }
+
+    static func defaultScratchDirectory(
+        isTestProcess: Bool,
+        processIdentifier: Int32,
+        applicationSupport: URL?,
+        temporary: URL
+    ) -> URL {
+        if isTestProcess {
+            return temporary
+                .appendingPathComponent("optimisarr-test-capability-probe-\(processIdentifier)", isDirectory: true)
+        }
+        let base = applicationSupport ?? temporary
+        return base.appendingPathComponent("OptimisarrSidecar/capability-probe", isDirectory: true)
+    }
+
     public init(
         ffmpeg: URL? = CapabilityProber.bundledFfmpeg(),
         runner: CommandRunner = ProcessCommandRunner(),
-        scratchDirectory: URL = FileManager.default.temporaryDirectory,
+        scratchDirectory: URL = CapabilityProber.defaultScratchDirectory(),
         native: NativeQualityCapabilityProber? = NativeQualityCapabilityProber.bundled()
     ) {
         self.ffmpeg = ffmpeg
@@ -134,6 +165,7 @@ public struct CapabilityProber: Sendable {
     }
 
     private func provedV1(ffmpeg: URL) async -> VmafCapability {
+        ensureScratchDirectory()
         for model in ["vmaf_v1.0.16_3d0h", "vmaf_v1.0.16_1d5h_2160"] {
             let log = scratchDirectory.appendingPathComponent("optimisarr-vmaf-\(UUID().uuidString).json")
             defer { try? FileManager.default.removeItem(at: log) }
@@ -169,6 +201,7 @@ public struct CapabilityProber: Sendable {
             return []
         }
 
+        ensureScratchDirectory()
         let clip = scratchDirectory
             .appendingPathComponent("optimisarr-hwprobe-\(UUID().uuidString).mp4")
         defer { try? FileManager.default.removeItem(at: clip) }
@@ -182,10 +215,22 @@ public struct CapabilityProber: Sendable {
         return decoded.exitCode == 0 ? ["videotoolbox"] : []
     }
 
+    private func ensureScratchDirectory() {
+        do {
+            try FileManager.default.createDirectory(
+                at: scratchDirectory,
+                withIntermediateDirectories: true,
+                attributes: [.posixPermissions: 0o700]
+            )
+        } catch {
+            SidecarLog.storage.notice(
+                "Could not prepare capability probe directory \(scratchDirectory.lastPathComponent, privacy: .public): \(error.localizedDescription, privacy: .public)")
+        }
+    }
+
     /// Real free space where the candidate would be written, not a guess. A worker that cannot hold
     /// the output has no business starting the encode, and the server checks this before offering.
     private func freeScratchBytes() -> Int64 {
-        let values = try? scratchDirectory.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
-        return values?.volumeAvailableCapacityForImportantUsage ?? 0
+        JobRunner.availableScratchBytes(at: scratchDirectory) ?? 0
     }
 }

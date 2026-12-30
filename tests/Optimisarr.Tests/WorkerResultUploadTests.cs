@@ -905,16 +905,19 @@ public sealed partial class WorkerResultUploadTests : IAsyncLifetime
     [Fact]
     public void The_delivery_route_lifts_kestrels_default_body_cap()
     {
-        // A candidate is a whole film. The in-process test host does not enforce Kestrel's 30 MB
-        // default, so the first real delivery from a Mac was the first to hit it; this pins the
-        // route metadata Kestrel reads, so the cap cannot quietly return.
-        var deliver = Assert.Single(
-            _api.Services.GetRequiredService<EndpointDataSource>().Endpoints,
-            endpoint => endpoint.Metadata.GetMetadata<IEndpointNameMetadata>()?.EndpointName == "DeliverResult");
+        // A candidate is a whole film, so Kestrel's default 30 MB cap must stay lifted — but to
+        // a finite, documented server ceiling rather than an unbounded DisableRequestSizeLimit.
+        foreach (var endpointName in new[] { "DeliverResult", "AppendResultChunk" })
+        {
+            var endpoint = Assert.Single(
+                _api.Services.GetRequiredService<EndpointDataSource>().Endpoints,
+                candidate => candidate.Metadata.GetMetadata<IEndpointNameMetadata>()?.EndpointName == endpointName);
 
-        var limit = deliver.Metadata.GetMetadata<IRequestSizeLimitMetadata>();
-        Assert.NotNull(limit);
-        Assert.Null(limit.MaxRequestBodySize);
+            var limit = endpoint.Metadata.GetMetadata<IRequestSizeLimitMetadata>();
+            Assert.NotNull(limit);
+            Assert.Equal(CandidateUploadBudget.AbsoluteCeilingBytes, limit.MaxRequestBodySize);
+            Assert.True(limit.MaxRequestBodySize > 30L * 1024 * 1024);
+        }
     }
 
     [Fact]

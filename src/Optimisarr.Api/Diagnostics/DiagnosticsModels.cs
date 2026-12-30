@@ -16,8 +16,9 @@ internal sealed record DiagnosticsBundle(
     string? Version,
     DateTimeOffset GeneratedAt,
     DiagnosticsEnvironment Environment,
-    SettingsDto Settings,
-    StatsDto Stats,
+    DiagnosticsReadiness Readiness,
+    SettingsDto? Settings,
+    StatsDto? Stats,
     IReadOnlyList<ToolCheckResult> Tools,
     HardwareCapabilityResult Hardware,
     IReadOnlyList<DiagnosticsLibrary> Libraries,
@@ -33,6 +34,24 @@ internal sealed record DiagnosticsEnvironment(
     string Framework,
     string ConfigPath,
     bool ConfigWritable);
+
+/// <summary>
+/// Admin-only readiness breakdown covering database availability and query health,
+/// required writable paths (config, work, quarantine), and required media tools.
+/// </summary>
+internal sealed record DiagnosticsReadiness(
+    bool Ready,
+    bool DatabaseAvailable,
+    string? DatabaseError,
+    IReadOnlyList<DiagnosticsReadinessPath> Paths,
+    IReadOnlyList<string> MissingRequiredTools,
+    IReadOnlyList<string> Failures);
+
+internal sealed record DiagnosticsReadinessPath(
+    string Role,
+    string Path,
+    bool Exists,
+    bool Writable);
 
 internal sealed record DiagnosticsLibrary(
     int Id, string Name, string MediaType, string RuleProfile, bool Enabled, int FileCount);

@@ -272,4 +272,39 @@ public sealed class DashboardTests
         Assert.Equal("image/png", artwork.Content.Headers.ContentType!.MediaType);
         Assert.Equal(HttpStatusCode.NotFound, (await client.GetAsync("/api/sidecar/jobs/10/artwork")).StatusCode);
     }
+
+    [Fact]
+    public async Task Security_headers_are_set_on_sidecar_responses()
+    {
+        var view = new WorkerDashboard("Quark", null, Path.GetTempPath(), 1);
+        var (app, client) = await Serve(view);
+        await using var host = app;
+
+        var responses = new[]
+        {
+            await client.GetAsync("/api/health"),
+            await client.GetAsync("/api/sidecar/status"),
+            await client.GetAsync("/api/sidecar/jobs/999/artwork"),
+            await client.PostAsJsonAsync("/api/sidecar/pair", new { server = "https://optimisarr.example", code = "12345678" }),
+        };
+
+        foreach (var response in responses)
+        {
+            using (response)
+            {
+                Assert.True(response.Headers.CacheControl?.NoStore);
+                Assert.Equal("nosniff", Assert.Single(response.Headers.GetValues("X-Content-Type-Options")));
+                Assert.Equal("DENY", Assert.Single(response.Headers.GetValues("X-Frame-Options")));
+                Assert.Equal("no-referrer", Assert.Single(response.Headers.GetValues("Referrer-Policy")));
+                Assert.Equal(DashboardHost.PermissionsPolicy, Assert.Single(response.Headers.GetValues("Permissions-Policy")));
+                Assert.Equal(DashboardHost.ContentSecurityPolicy, Assert.Single(response.Headers.GetValues("Content-Security-Policy")));
+                Assert.Contains("script-src 'self'", DashboardHost.ContentSecurityPolicy);
+                Assert.DoesNotContain("script-src 'self' 'unsafe-inline'", DashboardHost.ContentSecurityPolicy);
+                Assert.Contains("font-src 'self';", DashboardHost.ContentSecurityPolicy);
+                Assert.Contains("connect-src 'self';", DashboardHost.ContentSecurityPolicy);
+                Assert.Contains("frame-ancestors 'none'", DashboardHost.ContentSecurityPolicy);
+                Assert.Contains("object-src 'none'", DashboardHost.ContentSecurityPolicy);
+            }
+        }
+    }
 }

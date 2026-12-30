@@ -17,6 +17,7 @@ internal sealed class FakeWorkerServer(byte[] source, string sourceHash) : HttpM
     public byte[] Delivered = [];
     public bool Completed;
     public HttpStatusCode OffsetStatus = HttpStatusCode.OK;
+    public HttpStatusCode PatchStatus = HttpStatusCode.OK;
     /// <summary>The evidence body a worker offered, if it offered any.</summary>
     public string? QualityBody;
     /// <summary>Whether the candidate had already arrived when the evidence was offered.</summary>
@@ -93,6 +94,7 @@ internal sealed class FakeWorkerServer(byte[] source, string sourceHash) : HttpM
         if (path.EndsWith("/result", StringComparison.Ordinal))
         {
             if (Blink()) { return Task.FromResult(new HttpResponseMessage(HttpStatusCode.BadGateway)); }
+            if (PatchStatus != HttpStatusCode.OK) return Task.FromResult(new HttpResponseMessage(PatchStatus));
             var body = request.Content!.ReadAsByteArrayAsync(cancellationToken).Result;
             Delivered = [.. Delivered, .. body];
             return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK));
