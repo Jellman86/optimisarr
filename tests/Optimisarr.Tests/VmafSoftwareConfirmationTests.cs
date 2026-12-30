@@ -81,6 +81,58 @@ public sealed class VmafSoftwareConfirmationTests
         Assert.Equal(0, confirmations);
     }
 
+    [Fact]
+    public void Failed_cpu_exact_seek_score_requires_sequential_software_confirmation()
+    {
+        var result = QualityResult.Ok(Scores(harmonic: 75, fifthPercentile: 55, minimum: 40)) with
+        {
+            Acceleration = VmafAcceleration.None,
+            UsedExactWindowSeek = true
+        };
+
+        Assert.True(VmafSoftwareConfirmation.IsRequired(result, Policy));
+    }
+
+    [Fact]
+    public void Passing_exact_seek_score_does_not_require_sequential_confirmation()
+    {
+        var result = QualityResult.Ok(Scores(harmonic: 92, fifthPercentile: 75, minimum: 45)) with
+        {
+            Acceleration = VmafAcceleration.None,
+            UsedExactWindowSeek = true
+        };
+
+        Assert.False(VmafSoftwareConfirmation.IsRequired(result, Policy));
+    }
+
+    [Fact]
+    public void Software_confirmation_context_clears_acceleration_and_exact_window_seek()
+    {
+        var seek = new VmafExactWindowSeek(12_468, 959, 520.041146, 520.062);
+        var context = new QualityMeasurementContext(
+            ReferenceWidth: 1920,
+            ReferenceHeight: 1080,
+            ReferenceIsHdr: false,
+            HdrConvertedToSdr: false,
+            ReferenceStartSeconds: 520,
+            ReferenceDurationSeconds: 600,
+            DistortedStartSeconds: 520,
+            MeasureDurationSeconds: 40,
+            Acceleration: VmafAcceleration.Qsv,
+            ReferenceFrameRate: 24000d / 1001d,
+            PairFramesByNumber: true,
+            ModelVersion: QualityScoreCommandBuilder.LegacyHdModelVersion,
+            ReferenceVideoCodec: "h264",
+            ReferenceFrameCount: 14_386,
+            ExactWindowSeek: seek);
+
+        var software = VmafSoftwareConfirmation.SoftwareContext(context);
+
+        Assert.Equal(VmafAcceleration.None, software.Acceleration);
+        Assert.Null(software.ExactWindowSeek);
+        Assert.False(QualityScoreCommandBuilder.UsesExactWindowSeek(software));
+    }
+
     private static QualityScores Scores(double harmonic, double fifthPercentile, double minimum) =>
         new(
             VmafMean: harmonic,

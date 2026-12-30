@@ -1,12 +1,16 @@
 namespace Optimisarr.Core.Verification;
 
 /// <summary>
-/// Requires a software confirmation before a measured hardware-decoded VMAF failure can be used
-/// to reject an output. Independent seeks into differently encoded GOP layouts can expose decoder
-/// startup frames; software decoding is the authoritative fallback before a full re-encode.
+/// Requires an authoritative sequential software confirmation before a hardware-decoded or
+/// exact-seek VMAF failure can be used to reject an output. Independent seeks into differently
+/// encoded GOP layouts or H.264 intra-refresh streams can expose degraded startup pictures;
+/// sequential software decoding from frame 0 is always the authoritative fallback (#671).
 /// </summary>
 public static class VmafSoftwareConfirmation
 {
+    public static QualityMeasurementContext SoftwareContext(QualityMeasurementContext context) =>
+        context with { Acceleration = VmafAcceleration.None, ExactWindowSeek = null };
+
     public static async Task<QualityResult> ConfirmAsync(
         QualityResult result,
         VerificationPolicy policy,
@@ -16,7 +20,7 @@ public static class VmafSoftwareConfirmation
             : result;
 
     public static bool IsRequired(QualityResult result, VerificationPolicy policy) =>
-        result.Acceleration != VmafAcceleration.None
+        (result.Acceleration != VmafAcceleration.None || result.UsedExactWindowSeek)
         && result is { Measured: true, Scores: { } scores }
         && !MeetsGate(scores, policy);
 

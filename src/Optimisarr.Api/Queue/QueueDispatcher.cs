@@ -3036,7 +3036,7 @@ public sealed partial class QueueDispatcher(
                 () => qualityService.MeasureAsync(
                     work.Original.Path,
                     outputPath,
-                    context with { Acceleration = VmafAcceleration.None },
+                    VmafSoftwareConfirmation.SoftwareContext(context),
                     cancellationToken));
             if (!result.Measured || result.Scores is null)
             {

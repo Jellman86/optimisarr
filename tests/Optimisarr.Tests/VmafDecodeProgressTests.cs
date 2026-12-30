@@ -45,6 +45,81 @@ public sealed class VmafDecodeProgressTests
     }
 
     [Fact]
+    public void Exact_seek_windows_emit_first_frame_landing_probe_on_both_inputs_and_skip_lead_in_counters()
+    {
+        var context = Window with
+        {
+            ReferenceVideoCodec = "h264",
+            ReferenceDurationSeconds = 30,
+            ReferenceFrameCount = 1_500,
+            ExactWindowSeek = new VmafExactWindowSeek(FirstFrame: 500, FrameCount: 100, SeekSeconds: 9.99, ExpectedFirstFramePtsSeconds: 10.0)
+        };
+        var command = QualityScoreCommandBuilder.Build("candidate.mkv", "reference.mkv", "score", context, 2);
+
+        var plan = VmafDecodeProgress.Prepare(command, context);
+
+        Assert.Equal(0, plan.ReferenceEndFrame);
+        Assert.Equal(0, plan.CandidateEndFrame);
+        Assert.Equal(0.01, plan.ExpectedSeekLandingPtsSeconds!.Value, precision: 6);
+        Assert.Equal(0.01, plan.SeekLandingHalfFrameSeconds!.Value, precision: 6);
+        Assert.Contains("lavfi.optimisarr.seek.candidate", plan.Command.FilterGraph);
+        Assert.Contains("lavfi.optimisarr.seek.reference", plan.Command.FilterGraph);
+        Assert.Contains("enable='eq(n,0)'", plan.Command.FilterGraph);
+        Assert.DoesNotContain("lavfi.optimisarr.decode.", plan.Command.FilterGraph);
+        Assert.DoesNotContain("metadata=", command.FilterGraph);
+    }
+
+    [Fact]
+    public void Exact_seek_window_starting_at_frame_zero_adds_no_telemetry_filters()
+    {
+        var context = Window with
+        {
+            ReferenceStartSeconds = 0,
+            DistortedStartSeconds = 0,
+            ReferenceVideoCodec = "h264",
+            ReferenceDurationSeconds = 30,
+            ReferenceFrameCount = 1_500,
+            ExactWindowSeek = new VmafExactWindowSeek(FirstFrame: 0, FrameCount: 100, SeekSeconds: 0, ExpectedFirstFramePtsSeconds: 0)
+        };
+        var command = QualityScoreCommandBuilder.Build("candidate.mkv", "reference.mkv", "score", context, 2);
+
+        var plan = VmafDecodeProgress.Prepare(command, context);
+
+        Assert.Same(command, plan.Command);
+        Assert.Null(plan.ExpectedSeekLandingPtsSeconds);
+    }
+
+    [Fact]
+    public void Seek_landing_tracker_accepts_frame_zero_within_half_a_frame_even_with_interleaved_decoder_warnings()
+    {
+        var tracker = new VmafSeekLandingTracker("candidate", expectedRelativePtsSeconds: 0.020833, halfFrameSeconds: 0.020833);
+
+        Assert.Equal(DecodeProgressReading.Telemetry, tracker.Observe("frame:0    pts:21      pts_time:0.021"));
+        // Healthy open-GOP H.264 can emit decoder warnings on stderr without invalidating the frame header.
+        Assert.Equal(DecodeProgressReading.Unrelated, tracker.Observe("[h264 @ 0x1] mmco: unref short failure"));
+        Assert.Equal(DecodeProgressReading.Advanced, tracker.Observe("lavfi.optimisarr.seek.candidate=1"));
+
+        Assert.Equal(0.021, tracker.LandedPtsSeconds);
+        Assert.True(tracker.IsAligned);
+    }
+
+    [Theory]
+    [InlineData("frame:0    pts:63      pts_time:0.063")]
+    [InlineData("frame:0    pts:-21     pts_time:-0.021")]
+    [InlineData("frame:0    pts:3521    pts_time:3.521")]
+    [InlineData("frame:0    pts:N/A     pts_time:N/A")]
+    [InlineData("frame:1    pts:21      pts_time:0.021")]
+    public void Seek_landing_tracker_rejects_misaligned_or_invalid_first_frame_timestamps(string header)
+    {
+        var tracker = new VmafSeekLandingTracker("reference", expectedRelativePtsSeconds: 0.020833, halfFrameSeconds: 0.020833);
+
+        tracker.Observe(header);
+        tracker.Observe("lavfi.optimisarr.seek.reference=1");
+
+        Assert.False(tracker.IsAligned);
+    }
+
+    [Fact]
     public void Only_new_paired_decoded_frame_counters_keep_the_watchdog_alive()
     {
         var progress = new VmafDecodedFrameProgress("candidate", 500);

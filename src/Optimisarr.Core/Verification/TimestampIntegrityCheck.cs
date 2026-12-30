@@ -21,6 +21,14 @@ public sealed record TimestampCheckResult(
     double? FirstPresentationSeconds = null)
 {
     public static TimestampCheckResult NotMeasured { get; } = new(false, 0, null, null);
+
+    /// <summary>
+    /// All video packet presentation timestamps sorted in ascending presentation order, when
+    /// collected locally and every video packet carried a finite PTS. Never serialised over
+    /// remote worker verification payloads.
+    /// </summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public IReadOnlyList<double>? SortedPresentationTimestamps { get; init; }
 }
 /// <summary>
 /// Reads the output's video packet timestamps with ffprobe and, via the pure
@@ -61,11 +69,47 @@ public sealed class TimestampIntegrityCheck
     }
 
     public async Task<TimestampCheckResult> CheckAsync(string path, CancellationToken cancellationToken)
-        => await CheckAsync(path, MovingPictureStreamSpecifier, false, cancellationToken);
+        => await CheckAsync(path, MovingPictureStreamSpecifier, false, false, cancellationToken);
+
+    public async Task<TimestampCheckResult> CheckAsync(
+        string path,
+        bool collectPresentationTimestamps,
+        CancellationToken cancellationToken)
+        => await CheckAsync(path, MovingPictureStreamSpecifier, false, collectPresentationTimestamps, cancellationToken);
 
     /// <summary>Matches the encoder's source demuxing for inputs, such as VC-1, carrying only DTS.</summary>
     public async Task<TimestampCheckResult> CheckSourceAsync(string path, CancellationToken cancellationToken)
-        => await CheckAsync(path, MovingPictureStreamSpecifier, true, cancellationToken);
+        => await CheckAsync(path, MovingPictureStreamSpecifier, true, false, cancellationToken);
+
+    /// <summary>
+    /// Reads the source video packet timestamps. When <paramref name="collectPresentationTimestamps"/>
+    /// is true, first scans without <c>+genpts</c> so missing stored packet PTS (such as VfW MPEG-4
+    /// MKVs) are never hidden behind synthesized timestamps; if any packet lacks a stored PTS, re-reads
+    /// with <c>+genpts</c> for tail/sync checks while leaving <see cref="TimestampCheckResult.SortedPresentationTimestamps"/> null.
+    /// </summary>
+    public async Task<TimestampCheckResult> CheckSourceAsync(
+        string path,
+        bool collectPresentationTimestamps,
+        CancellationToken cancellationToken)
+    {
+        if (!collectPresentationTimestamps)
+        {
+            return await CheckAsync(path, MovingPictureStreamSpecifier, true, false, cancellationToken);
+        }
+
+        var (result, hasMissingPts) = await CheckWithDetailsAsync(
+            path,
+            MovingPictureStreamSpecifier,
+            generateMissingPts: false,
+            collectPresentationTimestamps: true,
+            cancellationToken);
+        if (!hasMissingPts)
+        {
+            return result;
+        }
+
+        return await CheckAsync(path, MovingPictureStreamSpecifier, true, false, cancellationToken);
+    }
 
     /// <summary>
     /// Reads the primary audio packet endpoint. This deliberately excludes subtitles and secondary
@@ -75,7 +119,7 @@ public sealed class TimestampIntegrityCheck
     public async Task<TimestampCheckResult> CheckPrimaryAudioAsync(
         string path,
         CancellationToken cancellationToken)
-        => await CheckAsync(path, "a:0", false, cancellationToken);
+        => await CheckAsync(path, "a:0", false, false, cancellationToken);
 
     /// <summary>
     /// Counts the source's and the candidate's decoded pictures. The source is always counted on the
@@ -338,11 +382,25 @@ public sealed class TimestampIntegrityCheck
         string path,
         string streamSpecifier,
         bool generateMissingPts,
+        bool collectPresentationTimestamps,
+        CancellationToken cancellationToken) =>
+        (await CheckWithDetailsAsync(
+            path,
+            streamSpecifier,
+            generateMissingPts,
+            collectPresentationTimestamps,
+            cancellationToken)).Result;
+
+    private async Task<(TimestampCheckResult Result, bool HasMissingPresentationTimestamp)> CheckWithDetailsAsync(
+        string path,
+        string streamSpecifier,
+        bool generateMissingPts,
+        bool collectPresentationTimestamps,
         CancellationToken cancellationToken)
     {
         if (!File.Exists(path))
         {
-            return TimestampCheckResult.NotMeasured;
+            return (TimestampCheckResult.NotMeasured, false);
         }
 
         TimestampIntegrity integrity;
@@ -369,7 +427,10 @@ public sealed class TimestampIntegrityCheck
 
             try
             {
-                integrity = await PacketTimestampParser.ParseAsync(process.StandardOutput, cancellationToken);
+                integrity = await PacketTimestampParser.ParseAsync(
+                    process.StandardOutput,
+                    cancellationToken,
+                    collectPresentationTimestamps);
                 await process.WaitForExitAsync(cancellationToken);
             }
             catch (OperationCanceledException)
@@ -383,23 +444,27 @@ public sealed class TimestampIntegrityCheck
         }
         catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException)
         {
-            return TimestampCheckResult.NotMeasured;
+            return (TimestampCheckResult.NotMeasured, false);
         }
 
         // No readable timestamps (probe failed or the stream carries none) means we have
         // no evidence to judge, so abstain rather than fail the output.
         if (exitCode != 0 || integrity.TimestampCount == 0)
         {
-            return TimestampCheckResult.NotMeasured;
+            return (TimestampCheckResult.NotMeasured, exitCode == 0 && integrity.HasMissingPresentationTimestamp);
         }
 
-        return new TimestampCheckResult(
+        var result = new TimestampCheckResult(
             true,
             integrity.NonMonotonicCount,
             integrity.FirstRegressionDetail,
             integrity.LastPresentationSeconds,
             integrity.TimestampCount,
-            integrity.FirstPresentationSeconds);
+            integrity.FirstPresentationSeconds)
+        {
+            SortedPresentationTimestamps = integrity.SortedPresentationTimestamps
+        };
+        return (result, integrity.HasMissingPresentationTimestamp);
     }
 
     private static void KillQuietly(Process process)

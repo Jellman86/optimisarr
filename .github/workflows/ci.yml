@@ -65,6 +65,35 @@ jobs:
       - run: dotnet build Optimisarr.slnx --configuration Release --no-restore -warnaserror
       - run: python3 scripts/check_openapi.py --configuration Release --no-build
       - run: dotnet test Optimisarr.slnx --configuration Release --no-build
+      - name: Verify exact VMAF window seek alignment against pinned FFmpeg 9.1
+        run: |
+          set -euo pipefail
+          vmaf_bin="$RUNNER_TEMP/ffmpeg-vmaf"
+          mkdir -p "$vmaf_bin"
+          cid="$(docker create mwader/static-ffmpeg:9.1@sha256:dd09509d8c2152bfa601c8c20e3dd166bde906d37951b9f7e8bbd922267f5ac9)"
+          trap 'docker rm -f "$cid" >/dev/null 2>&1 || true' EXIT
+          docker cp "$cid:/ffmpeg" "$vmaf_bin/ffmpeg"
+          docker cp "$cid:/ffprobe" "$vmaf_bin/ffprobe"
+          chmod +x "$vmaf_bin/ffmpeg" "$vmaf_bin/ffprobe"
+          PATH="$vmaf_bin:$PATH" OPTIMISARR_REQUIRE_FFMPEG_VMAF_TESTS=1 \
+            dotnet test tests/Optimisarr.Tests/Optimisarr.Tests.csproj \
+            --configuration Release --no-build \
+            --filter "FullyQualifiedName~VmafExactWindowSeekFfmpegIntegrationTests" \
+            --logger "trx;LogFileName=vmaf-exact-seek.trx" \
+            --results-directory "$RUNNER_TEMP/vmaf-seek-results"
+          python3 - "$RUNNER_TEMP/vmaf-seek-results/vmaf-exact-seek.trx" <<'PY'
+          import sys, xml.etree.ElementTree as ET
+          ns = {'t': 'http://microsoft.com/schemas/VisualStudio/TeamTest/2010'}
+          counters = ET.parse(sys.argv[1]).find('.//t:ResultSummary/t:Counters', ns)
+          total = int(counters.attrib['total'])
+          passed = int(counters.attrib['passed'])
+          failed = int(counters.attrib['failed'])
+          executed = int(counters.attrib['executed'])
+          skipped = total - executed
+          print(f'VMAF exact-seek integration tests: total={total} passed={passed} failed={failed} skipped={skipped}')
+          if total == 0 or failed != 0 or skipped != 0 or passed != total:
+              sys.exit(1)
+          PY
 
   frontend:
     name: Frontend check

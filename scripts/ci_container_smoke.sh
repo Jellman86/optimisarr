@@ -106,6 +106,35 @@ for _ in {1..30}; do
       awk -v score="$vmaf_mean" "BEGIN { exit !(score >= 90) }"
       rm -f "$vmaf_log" /tmp/optimisarr-vmaf-source.mkv /tmp/optimisarr-vmaf-preview.mkv
 
+      # Dual-FFmpeg exact-seek alignment (#671): jellyfin-ffprobe 7.1 and static ffmpeg-vmaf 9.1 can
+      # disagree on format.start_time for AAC-primed MKVs. Passing -seek_timestamp 1 with the stored
+      # absolute packet PTS minus half a frame must land on the exact same frames as sequential decode.
+      for spec in "24000/1001:41708:0.020854:96:48" "50:20000:0.010000:200:100"; do
+        IFS=: read -r rate step half first count <<EOF
+$spec
+EOF
+        "$OPTIMISARR_FFMPEG" -nostdin -v error -y \
+          -f lavfi -i "testsrc2=size=64x64:rate=$rate:duration=8" \
+          -f lavfi -i "sine=frequency=440:sample_rate=44100:duration=8" \
+          -map 0:v:0 -map 1:a:0 \
+          -c:v libx264 -g 24 -bf 2 -crf 18 -pix_fmt yuv420p \
+          -c:a aac /tmp/optimisarr-aac-seek-src.mkv
+        first_pts="$("$OPTIMISARR_FFPROBE" -v error -select_streams V:0 \
+          -show_entries packet=pts_time -of csv=p=0 /tmp/optimisarr-aac-seek-src.mkv \
+          | sort -g | sed -n "$((first + 1))p")"
+        seek_target="$(awk -v p="$first_pts" -v h="$half" "BEGIN { printf \"%.6f\", p - h }")"
+        "$OPTIMISARR_FFMPEG_VMAF" -nostdin -v error -i /tmp/optimisarr-aac-seek-src.mkv \
+          -map 0:V:0 -vf "trim=start_frame=$first:end_frame=$((first + count)),settb=AVTB,setpts=N*$step,format=yuv420p" \
+          -f framemd5 - | grep -v "^#" > /tmp/optimisarr-aac-seek-seq.md5
+        "$OPTIMISARR_FFMPEG_VMAF" -nostdin -v error -seek_timestamp 1 -ss "$seek_target" \
+          -i /tmp/optimisarr-aac-seek-src.mkv \
+          -map 0:V:0 -vf "trim=start_frame=0:end_frame=$count,settb=AVTB,setpts=N*$step,format=yuv420p" \
+          -f framemd5 - | grep -v "^#" > /tmp/optimisarr-aac-seek-abs.md5
+        test "$(wc -l < /tmp/optimisarr-aac-seek-seq.md5)" -eq "$count"
+        cmp -s /tmp/optimisarr-aac-seek-seq.md5 /tmp/optimisarr-aac-seek-abs.md5
+        rm -f /tmp/optimisarr-aac-seek-src.mkv /tmp/optimisarr-aac-seek-seq.md5 /tmp/optimisarr-aac-seek-abs.md5
+      done
+
       # Exercise representative production transcode argument shapes with the FFmpeg that ships
       # for real jobs. These are deliberately small synthetic fixtures, but unlike unit tests they
       # prove the selected encoders, muxers, stream maps, metadata, and artwork dispositions work

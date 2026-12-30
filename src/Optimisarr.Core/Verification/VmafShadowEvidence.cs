@@ -28,7 +28,8 @@ public static class VmafShadowPlan
     public static QualityMeasurementContext? RetainContext(QualityMeasurementContext context) =>
         new[] { context.ReferenceDurationSeconds, context.ReferenceFrameRate,
             context.ReferenceContainerLeadSeconds, context.DistortedContainerLeadSeconds,
-            context.ReferenceDecimation?.SourceFps, context.ReferenceDecimation?.TargetFps }
+            context.ReferenceDecimation?.SourceFps, context.ReferenceDecimation?.TargetFps,
+            context.ExactWindowSeek?.SeekSeconds, context.ExactWindowSeek?.ExpectedFirstFramePtsSeconds }
             .All(value => value is null || double.IsFinite(value.Value)) ? context : null;
 
     public static QualityScores? RetainScores(QualityScores? scores) => scores is not null
