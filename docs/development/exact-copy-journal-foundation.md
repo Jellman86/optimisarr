@@ -1,5 +1,11 @@
 # Exact-copy journal and claim foundation
 
+> **Historical record (reconciled 2026-12-30):** D3 manual exact-copy quarantine/restore and
+> opt-in daily Film/TV exact-copy cleanup have since shipped (`ExactDuplicateEndpoints`,
+> `DedupeQuarantineService`, `DedupeCleanupRunner`, `AutoDedupeService`; see
+> [`../usage/exact-copies.md`](../usage/exact-copies.md)). The sections below are preserved as the
+> dated record of the D3a/D3b safety foundation and concurrency gates.
+
 D3a of [issue #397](https://github.com/Jellman86/optimisarr/issues/397), 11 October 2026.
 This is the first safety foundation for D3. Manual exact-copy quarantine and restore are still
 unavailable. There is no dedupe mutation endpoint, confirmation button, automatic cleanup or
