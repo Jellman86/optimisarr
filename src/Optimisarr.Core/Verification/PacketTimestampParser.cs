@@ -22,6 +22,11 @@ public sealed record TimestampIntegrity(
     /// Null when not collected, empty, or any packet lacked a finite PTS.
     /// </summary>
     public IReadOnlyList<double>? SortedPresentationTimestamps { get; init; }
+
+    /// <summary>
+    /// True when any non-empty packet line lacked a finite presentation timestamp (<c>pts_time</c>).
+    /// </summary>
+    public bool HasMissingPresentationTimestamp { get; init; }
 }
 
 /// <summary>
@@ -101,7 +106,8 @@ internal sealed class PacketTimestampAccumulator(bool collectPresentationTimesta
                 _lastPresentationEndpoint,
                 _earliestPts ?? _earliestDts)
             {
-                SortedPresentationTimestamps = sorted
+                SortedPresentationTimestamps = sorted,
+                HasMissingPresentationTimestamp = _missingPresentationTimestamp
             };
         }
     }
@@ -118,17 +124,14 @@ internal sealed class PacketTimestampAccumulator(bool collectPresentationTimesta
 
         if (hasPts || hasDts) _timestampCount++;
 
-        if (_presentationTimestamps is not null)
+        if (!hasPts)
         {
-            if (hasPts)
-            {
-                _presentationTimestamps.Add(pts);
-            }
-            else
-            {
-                _missingPresentationTimestamp = true;
-                _presentationTimestamps = null;
-            }
+            _missingPresentationTimestamp = true;
+            _presentationTimestamps = null;
+        }
+        else if (_presentationTimestamps is not null)
+        {
+            _presentationTimestamps.Add(pts);
         }
 
         if (hasPts)

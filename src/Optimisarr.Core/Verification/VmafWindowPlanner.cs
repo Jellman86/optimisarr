@@ -15,15 +15,17 @@ public readonly record struct VmafFrameRange(long FirstFrame, long EndFrame)
 }
 
 /// <summary>
-/// Proven input seek positions for a sampled equal-frame VMAF window whose source and candidate
-/// share exact sorted video packet presentation timestamps and known container start origins (#671).
-/// Each seek targets half a frame before the window's first frame PTS adjusted by its own container
-/// origin, and the filter graph trims the exact same <see cref="FrameCount"/> frames as sequential decode.
+/// Proven absolute-timestamp seek target for a sampled equal-frame VMAF window whose source and
+/// candidate share exact sorted video packet presentation timestamps (#671). Both inputs pass
+/// <c>-seek_timestamp 1 -ss &lt;SeekSeconds&gt;</c> so FFmpeg seeks directly by stream PTS without
+/// depending on <c>format.start_time</c>, then trims the exact same <see cref="FrameCount"/>
+/// frames starting at <see cref="FirstFrame"/> as sequential decode.
 /// </summary>
 public sealed record VmafExactWindowSeek(
-    double DistortedSeekSeconds,
-    double ReferenceSeekSeconds,
-    long FrameCount);
+    long FirstFrame,
+    long FrameCount,
+    double SeekSeconds,
+    double ExpectedFirstFramePtsSeconds);
 
 /// <summary>
 /// File-level facts required to prove that sampled equal-frame VMAF windows may seek directly to
@@ -44,8 +46,6 @@ public sealed record VmafExactSeekEligibilityInput(
     bool CandidateIsDolbyVision,
     bool? SourceIsVariableFrameRate,
     bool? CandidateIsVariableFrameRate,
-    double? SourceContainerStartSeconds,
-    double? CandidateContainerStartSeconds,
     double? ReferenceFrameRate,
     double? CandidateFrameRate,
     int? SourceDecodedFrameCount,
@@ -66,7 +66,7 @@ public sealed record VmafExactSeekEligibilityInput(
 public static class VmafWindowPlanner
 {
     private const int WindowSeconds = 40;
-    private const int MinimumSampledDurationSeconds = 150;
+    public const int MinimumSampledDurationSeconds = 150;
 
     /// <summary>
     /// Computes the canonical decoded frame range [FirstFrame, EndFrame) for a sampled window.
@@ -139,9 +139,9 @@ public static class VmafWindowPlanner
 
 /// <summary>
 /// A proven constant-frame-rate Matroska pair whose source and candidate have equal decoded frame
-/// counts, exact identical sorted video presentation timestamps, and known container start origins.
-/// Computes per-window input seeks that land on the exact same first picture as sequential decode
-/// without decoding the lead-in from frame 0 (#671).
+/// counts and exact identical sorted video presentation timestamps. Computes per-window absolute
+/// stream-timestamp seeks (<c>-seek_timestamp 1 -ss</c>) that land on the exact same first picture
+/// as sequential decode without depending on <c>format.start_time</c> (#671).
 /// </summary>
 public sealed class VmafExactSeekPlan
 {
@@ -154,21 +154,15 @@ public sealed class VmafExactSeekPlan
     private const double SeekBoundaryMarginSeconds = 0.00001;
 
     private readonly IReadOnlyList<double> _sortedPresentationTimestamps;
-    private readonly double _sourceContainerStartSeconds;
-    private readonly double _candidateContainerStartSeconds;
     private readonly double _frameRate;
     private readonly int _decodedFrameCount;
 
     private VmafExactSeekPlan(
         IReadOnlyList<double> sortedPresentationTimestamps,
-        double sourceContainerStartSeconds,
-        double candidateContainerStartSeconds,
         double frameRate,
         int decodedFrameCount)
     {
         _sortedPresentationTimestamps = sortedPresentationTimestamps;
-        _sourceContainerStartSeconds = sourceContainerStartSeconds;
-        _candidateContainerStartSeconds = candidateContainerStartSeconds;
         _frameRate = frameRate;
         _decodedFrameCount = decodedFrameCount;
     }
@@ -252,14 +246,6 @@ public sealed class VmafExactSeekPlan
             return null;
         }
 
-        if (input.SourceContainerStartSeconds is not { } sourceContainerStart
-            || !double.IsFinite(sourceContainerStart)
-            || input.CandidateContainerStartSeconds is not { } candidateContainerStart
-            || !double.IsFinite(candidateContainerStart))
-        {
-            return null;
-        }
-
         if (!FramePairing.Applies(input.SourceDecodedFrameCount, input.CandidateDecodedFrameCount))
         {
             return null;
@@ -307,8 +293,6 @@ public sealed class VmafExactSeekPlan
 
         return new VmafExactSeekPlan(
             sourcePts,
-            sourceContainerStart,
-            candidateContainerStart,
             frameRate,
             decodedCount);
     }
@@ -336,40 +320,36 @@ public sealed class VmafExactSeekPlan
 
         if (range.FirstFrame == 0)
         {
-            return new VmafExactWindowSeek(0, 0, range.FrameCount);
+            return new VmafExactWindowSeek(
+                FirstFrame: 0,
+                FrameCount: range.FrameCount,
+                SeekSeconds: 0,
+                ExpectedFirstFramePtsSeconds: _sortedPresentationTimestamps[0]);
         }
 
         var firstIndex = (int)range.FirstFrame;
         var previousPts = _sortedPresentationTimestamps[firstIndex - 1];
         var firstPts = _sortedPresentationTimestamps[firstIndex];
-        var targetAbsoluteSeconds = firstPts - (0.5 / _frameRate);
+        // Passing -seek_timestamp 1 interprets -ss directly as an absolute stream timestamp,
+        // avoiding container format.start_time disagreements across audio-before-video layouts
+        // and across different ffprobe/ffmpeg builds (e.g. jellyfin-ffprobe 7.1 vs ffmpeg-vmaf 9.1).
+        var seekSeconds = Math.Round(firstPts - (0.5 / _frameRate), 6);
 
-        // FFmpeg's input -ss is relative to format.start_time. Subtracting each file's own
-        // container origin lands both seeks on the exact same absolute presentation time even
-        // when one file carries audio before its first video frame (#671).
-        var sourceSeek = Math.Round(targetAbsoluteSeconds - _sourceContainerStartSeconds, 6);
-        var candidateSeek = Math.Round(targetAbsoluteSeconds - _candidateContainerStartSeconds, 6);
-
-        if (!double.IsFinite(sourceSeek) || !double.IsFinite(candidateSeek)
-            || sourceSeek <= 0 || candidateSeek <= 0)
+        if (!double.IsFinite(seekSeconds) || seekSeconds <= 0)
         {
             return null;
         }
 
-        var effectiveSourceTarget = _sourceContainerStartSeconds + sourceSeek;
-        var effectiveCandidateTarget = _candidateContainerStartSeconds + candidateSeek;
-
-        if (effectiveSourceTarget <= previousPts + SeekBoundaryMarginSeconds
-            || effectiveSourceTarget >= firstPts - SeekBoundaryMarginSeconds
-            || effectiveCandidateTarget <= previousPts + SeekBoundaryMarginSeconds
-            || effectiveCandidateTarget >= firstPts - SeekBoundaryMarginSeconds)
+        if (seekSeconds <= previousPts + SeekBoundaryMarginSeconds
+            || seekSeconds >= firstPts - SeekBoundaryMarginSeconds)
         {
             return null;
         }
 
         return new VmafExactWindowSeek(
-            DistortedSeekSeconds: candidateSeek,
-            ReferenceSeekSeconds: sourceSeek,
-            FrameCount: range.FrameCount);
+            FirstFrame: range.FirstFrame,
+            FrameCount: range.FrameCount,
+            SeekSeconds: seekSeconds,
+            ExpectedFirstFramePtsSeconds: firstPts);
     }
 }

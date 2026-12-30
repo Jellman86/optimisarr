@@ -82,9 +82,33 @@ public sealed class VmafSoftwareConfirmationTests
     }
 
     [Fact]
-    public void Software_confirmation_context_clears_acceleration_and_preserves_exact_window_seek()
+    public void Failed_cpu_exact_seek_score_requires_sequential_software_confirmation()
     {
-        var seek = new VmafExactWindowSeek(520.041146, 519.999146, 959);
+        var result = QualityResult.Ok(Scores(harmonic: 75, fifthPercentile: 55, minimum: 40)) with
+        {
+            Acceleration = VmafAcceleration.None,
+            UsedExactWindowSeek = true
+        };
+
+        Assert.True(VmafSoftwareConfirmation.IsRequired(result, Policy));
+    }
+
+    [Fact]
+    public void Passing_exact_seek_score_does_not_require_sequential_confirmation()
+    {
+        var result = QualityResult.Ok(Scores(harmonic: 92, fifthPercentile: 75, minimum: 45)) with
+        {
+            Acceleration = VmafAcceleration.None,
+            UsedExactWindowSeek = true
+        };
+
+        Assert.False(VmafSoftwareConfirmation.IsRequired(result, Policy));
+    }
+
+    [Fact]
+    public void Software_confirmation_context_clears_acceleration_and_exact_window_seek()
+    {
+        var seek = new VmafExactWindowSeek(12_468, 959, 520.041146, 520.062);
         var context = new QualityMeasurementContext(
             ReferenceWidth: 1920,
             ReferenceHeight: 1080,
@@ -105,8 +129,8 @@ public sealed class VmafSoftwareConfirmationTests
         var software = VmafSoftwareConfirmation.SoftwareContext(context);
 
         Assert.Equal(VmafAcceleration.None, software.Acceleration);
-        Assert.Equal(seek, software.ExactWindowSeek);
-        Assert.True(QualityScoreCommandBuilder.UsesExactWindowSeek(software));
+        Assert.Null(software.ExactWindowSeek);
+        Assert.False(QualityScoreCommandBuilder.UsesExactWindowSeek(software));
     }
 
     private static QualityScores Scores(double harmonic, double fifthPercentile, double minimum) =>

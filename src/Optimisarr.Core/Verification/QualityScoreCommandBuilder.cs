@@ -192,7 +192,10 @@ public static class QualityScoreCommandBuilder
     public static bool UsesExactWindowSeek(QualityMeasurementContext context) =>
         ResolveExactWindowSeek(context) is not null;
 
-    private static VmafExactWindowSeek? ResolveExactWindowSeek(QualityMeasurementContext context)
+    internal static bool UsesActualInputSeek(QualityMeasurementContext context) =>
+        ResolveExactWindowSeek(context) is { SeekSeconds: > 0 };
+
+    internal static VmafExactWindowSeek? ResolveExactWindowSeek(QualityMeasurementContext context)
     {
         if (!UsesAbsoluteFramePairing(context)
             || context.MeasureDurationSeconds is not > 0
@@ -205,8 +208,8 @@ public static class QualityScoreCommandBuilder
             || context.ReferenceDenoise != Queue.NoiseReduction.Off
             || VmafExactSeekPlan.IsExcludedVideoCodec(context.ReferenceVideoCodec)
             || context.ExactWindowSeek is not { FrameCount: > 0 } candidate
-            || !double.IsFinite(candidate.DistortedSeekSeconds)
-            || !double.IsFinite(candidate.ReferenceSeekSeconds))
+            || !double.IsFinite(candidate.SeekSeconds)
+            || !double.IsFinite(candidate.ExpectedFirstFramePtsSeconds))
         {
             return null;
         }
@@ -217,19 +220,21 @@ public static class QualityScoreCommandBuilder
             context.ReferenceFrameRate!.Value,
             context.ReferenceFrameCount,
             context.ReferenceDurationSeconds);
-        if (expectedRange.FrameCount <= 0 || candidate.FrameCount != expectedRange.FrameCount)
+        if (expectedRange.FrameCount <= 0
+            || candidate.FirstFrame != expectedRange.FirstFrame
+            || candidate.FrameCount != expectedRange.FrameCount)
         {
             return null;
         }
 
         if (expectedRange.FirstFrame == 0)
         {
-            if (candidate.DistortedSeekSeconds != 0 || candidate.ReferenceSeekSeconds != 0)
+            if (candidate.SeekSeconds != 0)
             {
                 return null;
             }
         }
-        else if (candidate.DistortedSeekSeconds <= 0 || candidate.ReferenceSeekSeconds <= 0)
+        else if (candidate.SeekSeconds <= 0)
         {
             return null;
         }
@@ -343,7 +348,7 @@ public static class QualityScoreCommandBuilder
             ? "yuv420p10le"
             : "yuv420p";
         var distortedInputStart = resolvedExactSeek is not null
-            ? resolvedExactSeek.DistortedSeekSeconds > 0 ? resolvedExactSeek.DistortedSeekSeconds : (double?)null
+            ? resolvedExactSeek.SeekSeconds > 0 ? resolvedExactSeek.SeekSeconds : (double?)null
             : sequential ? null : InputSeek(
                 context.DistortedStartSeconds, context.MeasureDurationSeconds,
                 context.ReferenceFrameRate, context.ReferenceContainerLeadSeconds);
@@ -351,7 +356,7 @@ public static class QualityScoreCommandBuilder
         // or after the window start. Snapping the seek to the frame grid moves that instant by up
         // to half a frame, and a picture inside the gap then shifts every pair by one.
         var referenceInputStart = resolvedExactSeek is not null
-            ? resolvedExactSeek.ReferenceSeekSeconds > 0 ? resolvedExactSeek.ReferenceSeekSeconds : (double?)null
+            ? resolvedExactSeek.SeekSeconds > 0 ? resolvedExactSeek.SeekSeconds : (double?)null
             : sequential ? null : InputSeek(
                 context.ReferenceStartSeconds, context.MeasureDurationSeconds,
                 context.ReferenceFrameRate,
@@ -426,9 +431,15 @@ public static class QualityScoreCommandBuilder
         AppendDeviceInitialisation(arguments, acceleration);
         // Sampled VMAF seeks both independently encoded inputs just before the requested window.
         // The filter graph trims matching decoded pre-roll so different GOP layouts and decoder
-        // startup frames cannot contaminate the scored interval.
+        // startup frames cannot contaminate the scored interval. Exact-timestamp seeking also passes
+        // -seek_timestamp 1 so -ss targets the absolute stream PTS independent of format.start_time.
         if (distortedInputStart is > 0)
         {
+            if (exactWindowSeek)
+            {
+                arguments.Add("-seek_timestamp");
+                arguments.Add("1");
+            }
             arguments.Add("-ss");
             arguments.Add(FormatSeconds(distortedInputStart.Value));
         }
@@ -442,6 +453,11 @@ public static class QualityScoreCommandBuilder
         // libvmaf; comparing against a stream-copied clip can start on an earlier keyframe.
         if (referenceInputStart is > 0)
         {
+            if (exactWindowSeek)
+            {
+                arguments.Add("-seek_timestamp");
+                arguments.Add("1");
+            }
             arguments.Add("-ss");
             arguments.Add(FormatSeconds(referenceInputStart.Value));
         }

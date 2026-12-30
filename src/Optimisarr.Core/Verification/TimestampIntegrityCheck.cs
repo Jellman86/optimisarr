@@ -81,12 +81,35 @@ public sealed class TimestampIntegrityCheck
     public async Task<TimestampCheckResult> CheckSourceAsync(string path, CancellationToken cancellationToken)
         => await CheckAsync(path, MovingPictureStreamSpecifier, true, false, cancellationToken);
 
-    /// <summary>Matches the encoder's source demuxing for inputs, such as VC-1, carrying only DTS.</summary>
+    /// <summary>
+    /// Reads the source video packet timestamps. When <paramref name="collectPresentationTimestamps"/>
+    /// is true, first scans without <c>+genpts</c> so missing stored packet PTS (such as VfW MPEG-4
+    /// MKVs) are never hidden behind synthesized timestamps; if any packet lacks a stored PTS, re-reads
+    /// with <c>+genpts</c> for tail/sync checks while leaving <see cref="TimestampCheckResult.SortedPresentationTimestamps"/> null.
+    /// </summary>
     public async Task<TimestampCheckResult> CheckSourceAsync(
         string path,
         bool collectPresentationTimestamps,
         CancellationToken cancellationToken)
-        => await CheckAsync(path, MovingPictureStreamSpecifier, true, collectPresentationTimestamps, cancellationToken);
+    {
+        if (!collectPresentationTimestamps)
+        {
+            return await CheckAsync(path, MovingPictureStreamSpecifier, true, false, cancellationToken);
+        }
+
+        var (result, hasMissingPts) = await CheckWithDetailsAsync(
+            path,
+            MovingPictureStreamSpecifier,
+            generateMissingPts: false,
+            collectPresentationTimestamps: true,
+            cancellationToken);
+        if (!hasMissingPts)
+        {
+            return result;
+        }
+
+        return await CheckAsync(path, MovingPictureStreamSpecifier, true, false, cancellationToken);
+    }
 
     /// <summary>
     /// Reads the primary audio packet endpoint. This deliberately excludes subtitles and secondary
@@ -360,11 +383,24 @@ public sealed class TimestampIntegrityCheck
         string streamSpecifier,
         bool generateMissingPts,
         bool collectPresentationTimestamps,
+        CancellationToken cancellationToken) =>
+        (await CheckWithDetailsAsync(
+            path,
+            streamSpecifier,
+            generateMissingPts,
+            collectPresentationTimestamps,
+            cancellationToken)).Result;
+
+    private async Task<(TimestampCheckResult Result, bool HasMissingPresentationTimestamp)> CheckWithDetailsAsync(
+        string path,
+        string streamSpecifier,
+        bool generateMissingPts,
+        bool collectPresentationTimestamps,
         CancellationToken cancellationToken)
     {
         if (!File.Exists(path))
         {
-            return TimestampCheckResult.NotMeasured;
+            return (TimestampCheckResult.NotMeasured, false);
         }
 
         TimestampIntegrity integrity;
@@ -408,17 +444,17 @@ public sealed class TimestampIntegrityCheck
         }
         catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException)
         {
-            return TimestampCheckResult.NotMeasured;
+            return (TimestampCheckResult.NotMeasured, false);
         }
 
         // No readable timestamps (probe failed or the stream carries none) means we have
         // no evidence to judge, so abstain rather than fail the output.
         if (exitCode != 0 || integrity.TimestampCount == 0)
         {
-            return TimestampCheckResult.NotMeasured;
+            return (TimestampCheckResult.NotMeasured, exitCode == 0 && integrity.HasMissingPresentationTimestamp);
         }
 
-        return new TimestampCheckResult(
+        var result = new TimestampCheckResult(
             true,
             integrity.NonMonotonicCount,
             integrity.FirstRegressionDetail,
@@ -428,6 +464,7 @@ public sealed class TimestampIntegrityCheck
         {
             SortedPresentationTimestamps = integrity.SortedPresentationTimestamps
         };
+        return (result, integrity.HasMissingPresentationTimestamp);
     }
 
     private static void KillQuietly(Process process)

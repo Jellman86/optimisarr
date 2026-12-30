@@ -169,18 +169,28 @@ public sealed class VerificationService(
             // read both large files repeatedly after an AV1 parser error on the server.
             var inspectFullFile = decodeResult.Healthy || remoteEvidence is not null;
             // Collect sorted video packet PTS during the existing timestamp pass only when local
-            // sampled clip-VMAF will actually run, so exact-timestamp window seeking adds no extra
-            // ffprobe pass and allocates nothing for full-file, audio, image, or worker-measured jobs.
-            var collectVideoTimestamps = remoteEvidence is null
+            // sampled clip-VMAF can actually seek (non-HDR, non-decimated, non-temporal-filtered
+            // .mkv pair longer than the sampled-window threshold), avoiding allocations and extra
+            // work on obviously ineligible jobs (#671).
+            var collectCandidateVideoTimestamps = remoteEvidence is null
                 && remoteQuality is null
                 && clip is null
                 && reference.Kind == MediaKind.Video
                 && policy.RequiresVmaf(reference.Kind, reference.VideoReencoded)
-                && policy.ClipVmafEnabled;
+                && policy.ClipVmafEnabled
+                && !reference.IsHdr
+                && !reference.HdrConvertedToSdr
+                && !reference.IsDolbyVision
+                && !reference.Deinterlaced
+                && reference.Denoised == Optimisarr.Core.Queue.NoiseReduction.Off
+                && reference.FrameRate is null
+                && (reference.DurationSeconds is not { } knownDuration || knownDuration > VmafWindowPlanner.MinimumSampledDurationSeconds)
+                && string.Equals(Path.GetExtension(reference.Path), ".mkv", StringComparison.OrdinalIgnoreCase)
+                && string.Equals(Path.GetExtension(outputPath), ".mkv", StringComparison.OrdinalIgnoreCase);
             // Strict audio evidence has its own packet scan; legacy local audio keeps its existing path.
             var timestampResult = (reference.Kind == MediaKind.Audio ? remoteEvidence?.CandidateAudio : remoteEvidence?.CandidateVideo) ?? (!inspectFullFile || reference.Kind != MediaKind.Video
                 ? TimestampCheckResult.NotMeasured
-                : await timestamps.CheckAsync(outputPath, collectVideoTimestamps, cancellationToken));
+                : await timestamps.CheckAsync(outputPath, collectCandidateVideoTimestamps, cancellationToken));
             // A worker probed the file it delivered; this server has since changed its tags and cover art.
             var outputProbe = remoteEvidence is null || original.SourceMp4TagsCopied
                 ? await probe.ProbeAsync(outputPath, cancellationToken)
@@ -192,12 +202,27 @@ public sealed class VerificationService(
             var originalProbe = remoteEvidence is null
                 ? await probe.ProbeAsync(reference.Path, cancellationToken)
                 : MediaProbeService.Parse(remoteEvidence.SourceProbe!);
+            var collectSourceVideoTimestamps = collectCandidateVideoTimestamps
+                && timestampResult.SortedPresentationTimestamps is not null
+                && originalProbe.Success
+                && outputProbe.Success
+                && VmafExactSeekPlan.IsMatroskaFile(reference.Path, originalProbe.Container)
+                && VmafExactSeekPlan.IsMatroskaFile(outputPath, outputProbe.Container)
+                && !originalProbe.IsHdr
+                && !outputProbe.IsHdr
+                && !originalProbe.IsDolbyVision
+                && !outputProbe.IsDolbyVision
+                && originalProbe.IsVariableFrameRate == false
+                && outputProbe.IsVariableFrameRate == false
+                && !VmafExactSeekPlan.IsExcludedVideoCodec(originalProbe.VideoCodec)
+                && !VmafExactSeekPlan.IsExcludedVideoCodec(outputProbe.VideoCodec)
+                && (originalProbe.DurationSeconds is not { } probedDuration || probedDuration > VmafWindowPlanner.MinimumSampledDurationSeconds);
             // A container can continue long after a damaged picture stream. Read the original's
             // actual packet endpoint for normal jobs so tail verification compares video with
             // video and can report source corruption separately. Disposable clips have their own
             // deliberately bounded/reference-offset timeline, so keep their established checks.
             var originalTimestampResult = remoteEvidence?.SourceVideo ?? (inspectFullFile && reference.Kind == MediaKind.Video && clip is null
-                ? await timestamps.CheckSourceAsync(reference.Path, collectVideoTimestamps, cancellationToken)
+                ? await timestamps.CheckSourceAsync(reference.Path, collectSourceVideoTimestamps, cancellationToken)
                 : TimestampCheckResult.NotMeasured);
             var originalAudioTimestampResult = remoteEvidence?.SourceAudio ?? (inspectFullFile && reference.Kind == MediaKind.Video
                 && originalProbe.AudioTrackCount > 0
@@ -223,7 +248,7 @@ public sealed class VerificationService(
                     originalAudioTimestampResult.LastPresentationSeconds is { } audioEnd
                         ? Math.Max(0, audioEnd - (originalProbe.AudioStartSeconds ?? 0)) : null))
             {
-                var rechecked = await timestamps.CheckSourceAsync(reference.Path, collectVideoTimestamps, cancellationToken);
+                var rechecked = await timestamps.CheckSourceAsync(reference.Path, collectSourceVideoTimestamps, cancellationToken);
                 if (rechecked.Measured && rechecked.LastPresentationSeconds is not null)
                 {
                     originalTimestampResult = rechecked;
@@ -299,8 +324,6 @@ public sealed class VerificationService(
                         CandidateIsDolbyVision: outputProbe.IsDolbyVision,
                         SourceIsVariableFrameRate: originalProbe.IsVariableFrameRate,
                         CandidateIsVariableFrameRate: outputProbe.IsVariableFrameRate,
-                        SourceContainerStartSeconds: originalProbe.ContainerStartSeconds,
-                        CandidateContainerStartSeconds: outputProbe.ContainerStartSeconds,
                         ReferenceFrameRate: originalProbe.VideoFrameRate,
                         CandidateFrameRate: outputProbe.VideoFrameRate,
                         SourceDecodedFrameCount: sourceDecodedFrames,

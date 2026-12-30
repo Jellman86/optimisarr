@@ -35,6 +35,50 @@ public sealed class QualityScoreAggregatorTests
         Assert.Equal("middle sample failed", result.Error);
     }
 
+    [Fact]
+    public void Preserves_preprocessing_description_when_windows_mix_exact_seek_and_sequential_fallback()
+    {
+        var exactSeek = Scores(95, 94, 80, 90, 959) with
+        {
+            Preprocessing = "SDR · 23.976 fps, frames paired by number, exact-timestamp seek"
+        };
+        var sequential = Scores(93, 92, 78, 88, 959) with
+        {
+            Preprocessing = "SDR · 23.976 fps, frames paired by number, sequential decode"
+        };
+
+        var result = QualityScoreAggregator.Combine(
+            [QualityResult.Ok(exactSeek), QualityResult.Ok(exactSeek), QualityResult.Ok(sequential)],
+            "Three 40-second samples (early, middle and late)");
+
+        Assert.True(result.Measured);
+        Assert.Equal(
+            "SDR · 23.976 fps, frames paired by number, exact-timestamp seek with sequential fallback; Three 40-second samples (early, middle and late)",
+            result.Scores!.Preprocessing);
+    }
+
+    [Fact]
+    public void Preserves_preprocessing_description_when_hardware_exact_seek_falls_back_to_software_sequential()
+    {
+        var hardwareSeek = Scores(95, 94, 80, 90, 959) with
+        {
+            Preprocessing = "SDR · QSV decode + CPU VMAF · 23.976 fps, frames paired by number, exact-timestamp seek"
+        };
+        var softwareSequential = Scores(93, 92, 78, 88, 959) with
+        {
+            Preprocessing = "SDR · 23.976 fps, frames paired by number, sequential decode"
+        };
+
+        var result = QualityScoreAggregator.Combine(
+            [QualityResult.Ok(hardwareSeek), QualityResult.Ok(hardwareSeek), QualityResult.Ok(softwareSequential)],
+            "Three 40-second samples (early, middle and late)");
+
+        Assert.True(result.Measured);
+        Assert.Equal(
+            "SDR · QSV decode + CPU VMAF · 23.976 fps, frames paired by number, exact-timestamp seek with software sequential fallback; Three 40-second samples (early, middle and late)",
+            result.Scores!.Preprocessing);
+    }
+
     private static QualityScores Scores(double mean, double harmonic, double minimum, double fifth, int frames) =>
         new(mean, harmonic, minimum, null, null, "vmaf_v0.6.1", "SDR", fifth, frames);
 }

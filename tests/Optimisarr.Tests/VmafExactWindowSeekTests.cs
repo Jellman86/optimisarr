@@ -20,9 +20,7 @@ public sealed class VmafExactWindowSeekTests
     private static VmafExactSeekEligibilityInput EligibleInput(
         int frameCount = 14_386,
         double frameRate = FilmRate,
-        double videoStartSeconds = 0.042,
-        double sourceContainerStartSeconds = 0.042,
-        double candidateContainerStartSeconds = 0.0)
+        double videoStartSeconds = 0.042)
     {
         var pts = MatroskaCfrTimestamps(frameCount, frameRate, videoStartSeconds);
         return new VmafExactSeekEligibilityInput(
@@ -39,8 +37,6 @@ public sealed class VmafExactWindowSeekTests
             CandidateIsDolbyVision: false,
             SourceIsVariableFrameRate: false,
             CandidateIsVariableFrameRate: false,
-            SourceContainerStartSeconds: sourceContainerStartSeconds,
-            CandidateContainerStartSeconds: candidateContainerStartSeconds,
             ReferenceFrameRate: frameRate,
             CandidateFrameRate: frameRate,
             SourceDecodedFrameCount: frameCount,
@@ -54,17 +50,13 @@ public sealed class VmafExactWindowSeekTests
     }
 
     [Fact]
-    public void Eligible_cfr_mkv_pair_subtracts_each_container_start_and_seeks_half_a_frame_early()
+    public void Eligible_cfr_mkv_pair_computes_absolute_stream_seek_half_a_frame_before_first_window_pts()
     {
-        // Regression case from #671: both video streams start at 42 ms with identical sorted PTS
-        // across 14,386 frames, while the source container starts at 42 ms (no audio) and the
-        // candidate container starts at 0 ms (audio starts before video).
-        var input = EligibleInput(
-            frameCount: 14_386,
-            frameRate: FilmRate,
-            videoStartSeconds: 0.042,
-            sourceContainerStartSeconds: 0.042,
-            candidateContainerStartSeconds: 0.0);
+        // Both video streams start at 42 ms with identical sorted PTS across 14,386 frames.
+        // Using -seek_timestamp 1 targets the absolute stream PTS directly without subtracting
+        // format.start_time, so audio-before-video layouts and dual-FFmpeg builds (e.g.
+        // jellyfin-ffprobe 7.1 vs ffmpeg-vmaf 9.1 on AAC priming) cannot shift the seek (#671).
+        var input = EligibleInput(frameCount: 14_386, frameRate: FilmRate, videoStartSeconds: 0.042);
         var durationSeconds = 14_386 / FilmRate;
 
         var plan = VmafExactSeekPlan.TryCreate(input);
@@ -75,96 +67,44 @@ public sealed class VmafExactWindowSeekTests
 
         var expectedRange = VmafWindowPlanner.FrameRangeForWindow(520, 40, FilmRate, 14_386, durationSeconds);
         Assert.Equal(12_468, expectedRange.FirstFrame);
+        Assert.Equal(expectedRange.FirstFrame, seek.FirstFrame);
         Assert.Equal(expectedRange.FrameCount, seek.FrameCount);
 
         var firstPts = input.SourceSortedPresentationTimestamps![(int)expectedRange.FirstFrame];
         var halfFrame = 0.5 / FilmRate;
-        Assert.Equal(Math.Round(firstPts - 0.042 - halfFrame, 6), seek.ReferenceSeekSeconds);
-        Assert.Equal(Math.Round(firstPts - 0.0 - halfFrame, 6), seek.DistortedSeekSeconds);
-        Assert.Equal(0.042, Math.Round(seek.DistortedSeekSeconds - seek.ReferenceSeekSeconds, 6));
-    }
-
-    [Fact]
-    public void Both_containers_starting_at_the_same_nonzero_origin_both_subtract_it()
-    {
-        // With both containers starting at 42 ms, unadjusted seeks land one frame late on both sides.
-        var input = EligibleInput(
-            frameCount: 14_386,
-            frameRate: FilmRate,
-            videoStartSeconds: 0.042,
-            sourceContainerStartSeconds: 0.042,
-            candidateContainerStartSeconds: 0.042);
-        var durationSeconds = 14_386 / FilmRate;
-
-        var plan = VmafExactSeekPlan.TryCreate(input);
-        Assert.NotNull(plan);
-
-        var seek = plan.ForWindow(520, 40, durationSeconds);
-        Assert.NotNull(seek);
-
-        var firstPts = input.SourceSortedPresentationTimestamps![12_468];
-        var expected = Math.Round(firstPts - 0.042 - (0.5 / FilmRate), 6);
-        Assert.Equal(expected, seek.ReferenceSeekSeconds);
-        Assert.Equal(expected, seek.DistortedSeekSeconds);
-    }
-
-    [Fact]
-    public void Negative_container_start_origin_such_as_opus_preskip_is_subtracted_accurately()
-    {
-        var input = EligibleInput(
-            frameCount: 14_386,
-            frameRate: FilmRate,
-            videoStartSeconds: 0.042,
-            sourceContainerStartSeconds: 0.042,
-            candidateContainerStartSeconds: -0.080);
-        var durationSeconds = 14_386 / FilmRate;
-
-        var plan = VmafExactSeekPlan.TryCreate(input);
-        Assert.NotNull(plan);
-
-        var seek = plan.ForWindow(520, 40, durationSeconds);
-        Assert.NotNull(seek);
-
-        var firstPts = input.SourceSortedPresentationTimestamps![12_468];
-        var halfFrame = 0.5 / FilmRate;
-        Assert.Equal(Math.Round(firstPts - 0.042 - halfFrame, 6), seek.ReferenceSeekSeconds);
-        Assert.Equal(Math.Round(firstPts - (-0.080) - halfFrame, 6), seek.DistortedSeekSeconds);
+        Assert.Equal(Math.Round(firstPts - halfFrame, 6), seek.SeekSeconds);
+        Assert.Equal(firstPts, seek.ExpectedFirstFramePtsSeconds);
     }
 
     [Fact]
     public void Fifty_fps_cfr_mkv_pair_computes_ten_millisecond_half_frame_preroll()
     {
-        var input = EligibleInput(
-            frameCount: 10_000,
-            frameRate: 50,
-            videoStartSeconds: 0.0,
-            sourceContainerStartSeconds: 0.0,
-            candidateContainerStartSeconds: 0.0);
+        var input = EligibleInput(frameCount: 10_000, frameRate: 50, videoStartSeconds: 0.0);
 
         var plan = VmafExactSeekPlan.TryCreate(input);
         Assert.NotNull(plan);
 
         var seek = plan.ForWindow(startSeconds: 100, durationSeconds: 40, referenceDurationSeconds: 200);
         Assert.NotNull(seek);
+        Assert.Equal(5_000, seek.FirstFrame);
         Assert.Equal(2_000, seek.FrameCount);
-        Assert.Equal(99.99, seek.ReferenceSeekSeconds);
-        Assert.Equal(99.99, seek.DistortedSeekSeconds);
+        Assert.Equal(99.99, seek.SeekSeconds);
+        Assert.Equal(100.0, seek.ExpectedFirstFramePtsSeconds);
     }
 
     [Fact]
     public void Window_starting_at_frame_zero_produces_zero_seek_with_exact_frame_count()
     {
         // Videos between 151s and 199s have window 0 starting at 0s (first frame 0) while windows 1 and 2 seek.
-        var input = EligibleInput(frameCount: 4_800, frameRate: 24, videoStartSeconds: 0.0,
-            sourceContainerStartSeconds: 0.0, candidateContainerStartSeconds: 0.0);
+        var input = EligibleInput(frameCount: 4_800, frameRate: 24, videoStartSeconds: 0.0);
 
         var plan = VmafExactSeekPlan.TryCreate(input);
         Assert.NotNull(plan);
 
         var early = plan.ForWindow(startSeconds: 0, durationSeconds: 40, referenceDurationSeconds: 200);
         Assert.NotNull(early);
-        Assert.Equal(0, early.ReferenceSeekSeconds);
-        Assert.Equal(0, early.DistortedSeekSeconds);
+        Assert.Equal(0, early.FirstFrame);
+        Assert.Equal(0, early.SeekSeconds);
         Assert.Equal(960, early.FrameCount);
     }
 
@@ -181,8 +121,7 @@ public sealed class VmafExactWindowSeekTests
     public void Non_mkv_containers_or_extensions_are_rejected(
         string sourcePath, string candidatePath, string? sourceContainer, string? candidateContainer)
     {
-        var input = EligibleInput(frameCount: 500, frameRate: 25, videoStartSeconds: 0,
-            sourceContainerStartSeconds: 0, candidateContainerStartSeconds: 0) with
+        var input = EligibleInput(frameCount: 500, frameRate: 25, videoStartSeconds: 0) with
         {
             SourcePath = sourcePath,
             CandidatePath = candidatePath,
@@ -204,8 +143,7 @@ public sealed class VmafExactWindowSeekTests
     [InlineData("h264", "")]
     public void Vc1_and_unknown_video_codecs_are_rejected(string? sourceCodec, string? candidateCodec)
     {
-        var input = EligibleInput(frameCount: 500, frameRate: 25, videoStartSeconds: 0,
-            sourceContainerStartSeconds: 0, candidateContainerStartSeconds: 0) with
+        var input = EligibleInput(frameCount: 500, frameRate: 25, videoStartSeconds: 0) with
         {
             SourceVideoCodec = sourceCodec,
             CandidateVideoCodec = candidateCodec
@@ -223,8 +161,7 @@ public sealed class VmafExactWindowSeekTests
     public void Hdr_tonemapped_and_dolby_vision_material_stays_on_sequential_path(
         bool sourceHdr, bool candidateHdr, bool hdrConverted, bool sourceDv, bool candidateDv)
     {
-        var input = EligibleInput(frameCount: 500, frameRate: 25, videoStartSeconds: 0,
-            sourceContainerStartSeconds: 0, candidateContainerStartSeconds: 0) with
+        var input = EligibleInput(frameCount: 500, frameRate: 25, videoStartSeconds: 0) with
         {
             SourceIsHdr = sourceHdr,
             CandidateIsHdr = candidateHdr,
@@ -245,8 +182,7 @@ public sealed class VmafExactWindowSeekTests
     [InlineData(null, null)]
     public void Variable_or_unknown_frame_rate_flags_are_rejected(bool? sourceVfr, bool? candidateVfr)
     {
-        var input = EligibleInput(frameCount: 500, frameRate: 25, videoStartSeconds: 0,
-            sourceContainerStartSeconds: 0, candidateContainerStartSeconds: 0) with
+        var input = EligibleInput(frameCount: 500, frameRate: 25, videoStartSeconds: 0) with
         {
             SourceIsVariableFrameRate = sourceVfr,
             CandidateIsVariableFrameRate = candidateVfr
@@ -272,8 +208,7 @@ public sealed class VmafExactWindowSeekTests
             t += 1.0 / 30.0;
         }
 
-        var input = EligibleInput(frameCount: 120, frameRate: 15, videoStartSeconds: 0,
-            sourceContainerStartSeconds: 0, candidateContainerStartSeconds: 0) with
+        var input = EligibleInput(frameCount: 120, frameRate: 15, videoStartSeconds: 0) with
         {
             SourceSortedPresentationTimestamps = pts,
             CandidateSortedPresentationTimestamps = (double[])pts.Clone()
@@ -289,8 +224,7 @@ public sealed class VmafExactWindowSeekTests
     [InlineData(-0.000001)]
     public void Near_equal_or_rounded_timestamps_are_rejected_without_rounding(double deltaSeconds)
     {
-        var input = EligibleInput(frameCount: 500, frameRate: FilmRate, videoStartSeconds: 0,
-            sourceContainerStartSeconds: 0, candidateContainerStartSeconds: 0);
+        var input = EligibleInput(frameCount: 500, frameRate: FilmRate, videoStartSeconds: 0);
         var candidatePts = input.CandidateSortedPresentationTimestamps!.ToArray();
         candidatePts[250] += deltaSeconds;
 
@@ -306,8 +240,7 @@ public sealed class VmafExactWindowSeekTests
         var sourcePts = Enumerable.Range(0, 500).Select(i => Math.Round(i / FilmRate, 6)).ToArray();
         var candidatePts = Enumerable.Range(0, 500).Select(i => Math.Round(i / FilmRate, 3)).ToArray();
 
-        var input = EligibleInput(frameCount: 500, frameRate: FilmRate, videoStartSeconds: 0,
-            sourceContainerStartSeconds: 0, candidateContainerStartSeconds: 0) with
+        var input = EligibleInput(frameCount: 500, frameRate: FilmRate, videoStartSeconds: 0) with
         {
             SourceSortedPresentationTimestamps = sourcePts,
             CandidateSortedPresentationTimestamps = candidatePts
@@ -319,8 +252,7 @@ public sealed class VmafExactWindowSeekTests
     [Fact]
     public void Duplicate_or_unsorted_or_missing_or_unequal_counts_are_rejected()
     {
-        var baseInput = EligibleInput(frameCount: 500, frameRate: 25, videoStartSeconds: 0,
-            sourceContainerStartSeconds: 0, candidateContainerStartSeconds: 0);
+        var baseInput = EligibleInput(frameCount: 500, frameRate: 25, videoStartSeconds: 0);
 
         // Unequal decoded frame counts
         Assert.Null(VmafExactSeekPlan.TryCreate(baseInput with { CandidateDecodedFrameCount = 499 }));
@@ -358,28 +290,10 @@ public sealed class VmafExactWindowSeekTests
         }));
     }
 
-    [Theory]
-    [InlineData(null, 0.0)]
-    [InlineData(0.0, null)]
-    [InlineData(double.NaN, 0.0)]
-    [InlineData(0.0, double.PositiveInfinity)]
-    public void Unknown_or_nonfinite_container_start_origins_are_rejected(double? sourceStart, double? candidateStart)
-    {
-        var input = EligibleInput(frameCount: 500, frameRate: 25, videoStartSeconds: 0,
-            sourceContainerStartSeconds: 0, candidateContainerStartSeconds: 0) with
-        {
-            SourceContainerStartSeconds = sourceStart,
-            CandidateContainerStartSeconds = candidateStart
-        };
-
-        Assert.Null(VmafExactSeekPlan.TryCreate(input));
-    }
-
     [Fact]
     public void Temporal_reference_filters_decimation_and_failed_probes_stay_on_sequential_path()
     {
-        var baseInput = EligibleInput(frameCount: 500, frameRate: 25, videoStartSeconds: 0,
-            sourceContainerStartSeconds: 0, candidateContainerStartSeconds: 0);
+        var baseInput = EligibleInput(frameCount: 500, frameRate: 25, videoStartSeconds: 0);
 
         Assert.Null(VmafExactSeekPlan.TryCreate(baseInput with { ReferenceDeinterlace = true }));
         Assert.Null(VmafExactSeekPlan.TryCreate(baseInput with { ReferenceDenoise = NoiseReduction.Light }));
@@ -390,11 +304,10 @@ public sealed class VmafExactWindowSeekTests
     }
 
     [Fact]
-    public void Non_positive_adjusted_seek_for_nonzero_first_frame_falls_back_to_sequential()
+    public void Non_positive_absolute_seek_for_nonzero_first_frame_falls_back_to_sequential()
     {
-        // Abnormal container start after the target window start would yield a negative -ss.
-        var input = EligibleInput(frameCount: 500, frameRate: 25, videoStartSeconds: 0,
-            sourceContainerStartSeconds: 5.0, candidateContainerStartSeconds: 0.0);
+        // Negative leading video timestamps where pts[first] - halfFrame <= 0 cannot pass a positive -ss.
+        var input = EligibleInput(frameCount: 500, frameRate: 25, videoStartSeconds: -10.0);
 
         var plan = VmafExactSeekPlan.TryCreate(input);
         Assert.NotNull(plan);
@@ -402,7 +315,7 @@ public sealed class VmafExactWindowSeekTests
     }
 
     [Fact]
-    public void Command_builder_emits_per_input_seeks_and_zero_based_exact_frame_trim()
+    public void Command_builder_emits_seek_timestamp_before_each_ss_and_zero_based_exact_frame_trim()
     {
         var context = new QualityMeasurementContext(
             ReferenceWidth: 1920,
@@ -420,39 +333,48 @@ public sealed class VmafExactWindowSeekTests
             ReferenceVideoCodec: "h264",
             ReferenceFrameCount: 14_386,
             ExactWindowSeek: new VmafExactWindowSeek(
-                DistortedSeekSeconds: 520.041146,
-                ReferenceSeekSeconds: 519.999146,
-                FrameCount: 959));
+                FirstFrame: 12_468,
+                FrameCount: 959,
+                SeekSeconds: 520.041146,
+                ExpectedFirstFramePtsSeconds: 520.062));
 
         Assert.True(QualityScoreCommandBuilder.UsesAbsoluteFramePairing(context));
         Assert.True(QualityScoreCommandBuilder.UsesExactWindowSeek(context));
 
         var command = QualityScoreCommandBuilder.Build("/work/out.mkv", "/media/src.mkv", "/tmp/score.json", context, threads: 4);
 
+        Assert.Equal("1", ValueAfter(command.Arguments, "-seek_timestamp", occurrence: 1));
         Assert.Equal("520.041146", ValueAfter(command.Arguments, "-ss", occurrence: 1));
         Assert.Equal("/work/out.mkv", ValueAfter(command.Arguments, "-i", occurrence: 1));
-        Assert.Equal("519.999146", ValueAfter(command.Arguments, "-ss", occurrence: 2));
+        Assert.Equal("1", ValueAfter(command.Arguments, "-seek_timestamp", occurrence: 2));
+        Assert.Equal("520.041146", ValueAfter(command.Arguments, "-ss", occurrence: 2));
         Assert.Equal("/media/src.mkv", ValueAfter(command.Arguments, "-i", occurrence: 2));
+        Assert.True(IndexOf(command.Arguments, "-seek_timestamp", 1) < IndexOf(command.Arguments, "-ss", 1));
+        Assert.True(IndexOf(command.Arguments, "-ss", 1) < IndexOf(command.Arguments, "-i", 1));
+        Assert.True(IndexOf(command.Arguments, "-seek_timestamp", 2) < IndexOf(command.Arguments, "-ss", 2));
+        Assert.True(IndexOf(command.Arguments, "-ss", 2) < IndexOf(command.Arguments, "-i", 2));
         Assert.Equal("40", ValueAfter(command.Arguments, "-t", occurrence: 1));
         Assert.Equal(2, command.FilterGraph.Split("trim=start_frame=0:end_frame=959,settb=AVTB,setpts=N*41708").Length - 1);
         Assert.DoesNotContain("fps=", command.FilterGraph);
         Assert.Contains("exact-timestamp seek", command.Preprocessing);
         Assert.DoesNotContain("sequential decode", command.Preprocessing);
 
-        // Software confirmation drops GPU flags while preserving the exact per-input seeks.
+        // Software confirmation drops BOTH GPU flags AND ExactWindowSeek so a failing window is
+        // always confirmed sequentially from frame 0 on CPU (never rejecting on an exact-seek score).
         var softwareContext = VmafSoftwareConfirmation.SoftwareContext(context);
         var softwareCommand = QualityScoreCommandBuilder.Build("/work/out.mkv", "/media/src.mkv", "/tmp/score.json", softwareContext, threads: 4);
         Assert.DoesNotContain("-hwaccel", softwareCommand.Arguments);
+        Assert.DoesNotContain("-seek_timestamp", softwareCommand.Arguments);
+        Assert.DoesNotContain("-ss", softwareCommand.Arguments);
         Assert.DoesNotContain("hwdownload", softwareCommand.FilterGraph);
-        Assert.Equal("520.041146", ValueAfter(softwareCommand.Arguments, "-ss", occurrence: 1));
-        Assert.Equal("519.999146", ValueAfter(softwareCommand.Arguments, "-ss", occurrence: 2));
-        Assert.Equal(2, softwareCommand.FilterGraph.Split("trim=start_frame=0:end_frame=959,settb=AVTB,setpts=N*41708").Length - 1);
+        Assert.Equal(2, softwareCommand.FilterGraph.Split("trim=start_frame=12468:end_frame=13427,settb=AVTB,setpts=N*41708").Length - 1);
+        Assert.Contains("sequential decode", softwareCommand.Preprocessing);
     }
 
     [Fact]
-    public void Command_builder_ignores_exact_seek_for_hdr_vc1_temporal_filters_or_mismatched_frame_count()
+    public void Command_builder_ignores_exact_seek_for_hdr_vc1_temporal_filters_or_mismatched_range()
     {
-        var validSeek = new VmafExactWindowSeek(117.99, 117.99, 2_000);
+        var validSeek = new VmafExactWindowSeek(FirstFrame: 5_900, FrameCount: 2_000, SeekSeconds: 117.99, ExpectedFirstFramePtsSeconds: 118.0);
         var baseContext = new QualityMeasurementContext(
             ReferenceWidth: 1920,
             ReferenceHeight: 1080,
@@ -478,13 +400,16 @@ public sealed class VmafExactWindowSeekTests
             baseContext with { ReferenceVideoCodec = null },
             baseContext with { ReferenceDeinterlace = true },
             baseContext with { ReferenceDenoise = NoiseReduction.Light },
+            baseContext with { ExactWindowSeek = validSeek with { FirstFrame = 5_899 } },
             baseContext with { ExactWindowSeek = validSeek with { FrameCount = 1_999 } },
-            baseContext with { ExactWindowSeek = new VmafExactWindowSeek(0, 0, 2_000) },
-            baseContext with { ExactWindowSeek = new VmafExactWindowSeek(-1, 117.99, 2_000) }
+            baseContext with { ExactWindowSeek = validSeek with { SeekSeconds = 0 } },
+            baseContext with { ExactWindowSeek = validSeek with { SeekSeconds = -1 } },
+            baseContext with { ExactWindowSeek = validSeek with { ExpectedFirstFramePtsSeconds = double.NaN } }
         })
         {
             Assert.False(QualityScoreCommandBuilder.UsesExactWindowSeek(rejected));
             var command = QualityScoreCommandBuilder.Build("/work/out.mkv", "/media/src.mkv", "/tmp/score.json", rejected, threads: 4);
+            Assert.DoesNotContain("-seek_timestamp", command.Arguments);
             Assert.DoesNotContain("-ss", command.Arguments);
             Assert.Equal(2, command.FilterGraph.Split("trim=start_frame=5900:end_frame=7900,settb=AVTB,setpts=N*20000").Length - 1);
             Assert.Contains("sequential decode", command.Preprocessing);
@@ -508,10 +433,11 @@ public sealed class VmafExactWindowSeekTests
             ModelVersion: QualityScoreCommandBuilder.LegacyHdModelVersion,
             ReferenceVideoCodec: "h264",
             ReferenceFrameCount: 4_500,
-            ExactWindowSeek: new VmafExactWindowSeek(0, 0, 1_000));
+            ExactWindowSeek: new VmafExactWindowSeek(FirstFrame: 0, FrameCount: 1_000, SeekSeconds: 0, ExpectedFirstFramePtsSeconds: 0));
 
         Assert.True(QualityScoreCommandBuilder.UsesExactWindowSeek(context));
         var command = QualityScoreCommandBuilder.Build("/work/out.mkv", "/media/src.mkv", "/tmp/score.json", context, threads: 4);
+        Assert.DoesNotContain("-seek_timestamp", command.Arguments);
         Assert.DoesNotContain("-ss", command.Arguments);
         Assert.Equal(2, command.FilterGraph.Split("trim=start_frame=0:end_frame=1000,settb=AVTB,setpts=N*40000").Length - 1);
         Assert.Contains("exact-timestamp seek", command.Preprocessing);
@@ -536,13 +462,19 @@ public sealed class VmafExactWindowSeekTests
             EncodedVideo: new VmafEncodedVideo(1920, 1080, 10),
             ReferenceVideoCodec: "h264",
             ReferenceFrameCount: 14_386,
-            ExactWindowSeek: new VmafExactWindowSeek(520.041146, 519.999146, 959));
+            ExactWindowSeek: new VmafExactWindowSeek(
+                FirstFrame: 12_468,
+                FrameCount: 959,
+                SeekSeconds: 520.041146,
+                ExpectedFirstFramePtsSeconds: 520.062));
 
         var command = QualityScoreCommandBuilder.Build("/work/out.mkv", "/media/src.mkv", "/tmp/score.json", context, threads: 4);
 
         Assert.DoesNotContain("-hwaccel", command.Arguments);
+        Assert.Equal("1", ValueAfter(command.Arguments, "-seek_timestamp", occurrence: 1));
         Assert.Equal("520.041146", ValueAfter(command.Arguments, "-ss", occurrence: 1));
-        Assert.Equal("519.999146", ValueAfter(command.Arguments, "-ss", occurrence: 2));
+        Assert.Equal("1", ValueAfter(command.Arguments, "-seek_timestamp", occurrence: 2));
+        Assert.Equal("520.041146", ValueAfter(command.Arguments, "-ss", occurrence: 2));
         Assert.Equal(2, command.FilterGraph.Split("trim=start_frame=0:end_frame=959,settb=AVTB,setpts=N*41708").Length - 1);
         Assert.Equal(2, command.FilterGraph.Split("format=yuv420p10le").Length - 1);
         Assert.Contains("vmaf_v1.0.16_3d0h\\:cambi.enc_width=1920", command.FilterGraph);
@@ -557,6 +489,20 @@ public sealed class VmafExactWindowSeekTests
             if (arguments[index] == option && ++seen == occurrence)
             {
                 return arguments[index + 1];
+            }
+        }
+
+        throw new InvalidOperationException($"Missing occurrence {occurrence} of {option}.");
+    }
+
+    private static int IndexOf(IReadOnlyList<string> arguments, string option, int occurrence)
+    {
+        var seen = 0;
+        for (var index = 0; index < arguments.Count; index++)
+        {
+            if (arguments[index] == option && ++seen == occurrence)
+            {
+                return index;
             }
         }
 

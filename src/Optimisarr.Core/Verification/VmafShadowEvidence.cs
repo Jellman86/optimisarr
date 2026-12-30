@@ -29,7 +29,7 @@ public static class VmafShadowPlan
         new[] { context.ReferenceDurationSeconds, context.ReferenceFrameRate,
             context.ReferenceContainerLeadSeconds, context.DistortedContainerLeadSeconds,
             context.ReferenceDecimation?.SourceFps, context.ReferenceDecimation?.TargetFps,
-            context.ExactWindowSeek?.DistortedSeekSeconds, context.ExactWindowSeek?.ReferenceSeekSeconds }
+            context.ExactWindowSeek?.SeekSeconds, context.ExactWindowSeek?.ExpectedFirstFramePtsSeconds }
             .All(value => value is null || double.IsFinite(value.Value)) ? context : null;
 
     public static QualityScores? RetainScores(QualityScores? scores) => scores is not null

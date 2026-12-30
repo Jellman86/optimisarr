@@ -9,7 +9,11 @@ public sealed class FfmpegVmafFactAttribute : FactAttribute
 
     public FfmpegVmafFactAttribute()
     {
-        if (UnavailableReason.Value is { } reason)
+        var required = string.Equals(
+            Environment.GetEnvironmentVariable("OPTIMISARR_REQUIRE_FFMPEG_VMAF_TESTS"),
+            "1",
+            StringComparison.Ordinal);
+        if (!required && UnavailableReason.Value is { } reason)
         {
             Skip = reason;
         }

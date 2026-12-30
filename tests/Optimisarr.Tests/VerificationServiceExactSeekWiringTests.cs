@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json;
 using Optimisarr.Api.Queue;
 using Optimisarr.Core.Domain;
@@ -47,7 +48,7 @@ public sealed class VerificationServiceExactSeekWiringTests : IDisposable
     }
 
     [PosixFact]
-    public async Task Eligible_cfr_mkv_pair_with_container_start_offset_uses_exact_seeks_including_software_confirmation()
+    public async Task Eligible_cfr_mkv_pair_uses_seek_timestamp_and_falls_back_sequentially_on_gate_miss()
     {
         var source = Path.Combine(_root, "Movie.mkv");
         var candidate = Path.Combine(_root, "Movie.out.mkv");
@@ -62,7 +63,7 @@ public sealed class VerificationServiceExactSeekWiringTests : IDisposable
             candidateFormatName: "matroska,webm",
             sourceCodec: "h264",
             candidateCodec: "hevc",
-            sourceContainerStart: "0.042000",
+            sourceContainerStart: "-0.023000",
             candidateContainerStart: "0.000000",
             sourceRate: "25/1",
             sourceAvgRate: "25/1",
@@ -72,8 +73,8 @@ public sealed class VerificationServiceExactSeekWiringTests : IDisposable
             videoStartSeconds: 0.042,
             candidatePtsOffsetSeconds: 0.0,
             hdrTransfer: null);
-        // Fail the QSV run on window 3 so VmafSoftwareConfirmation re-scores it on CPU.
-        var ffmpeg = WriteFakeFfmpeg(vmafLog, failQsvOnThirdWindow: true);
+        // Fail the QSV exact-seek run on window 3 so VmafSoftwareConfirmation re-scores it sequentially on CPU.
+        var ffmpeg = WriteFakeFfmpeg(vmafLog, mode: "fail-third-window");
 
         var service = CreateVerificationService(ffprobe, ffmpeg);
         var policy = VerificationPolicy.Default with
@@ -107,39 +108,167 @@ public sealed class VerificationServiceExactSeekWiringTests : IDisposable
             vmafAcceleration: VmafAcceleration.Qsv);
 
         Assert.True(outcome.Report.Passed, string.Join("; ", outcome.Report.Checks.Select(c => $"{c.Name}:{c.Outcome}:{c.Detail}")));
+        var qualityCheck = Assert.Single(outcome.Report.Checks, c => c.Name == "Perceptual quality (VMAF)");
+        Assert.Contains("exact-timestamp seek with software sequential fallback", qualityCheck.Detail);
 
         var invocations = File.ReadAllLines(vmafLog)
             .Select(line => JsonSerializer.Deserialize<string[]>(line)!)
             .ToList();
 
-        // 3 sampled windows on QSV + 1 software confirmation on the 3rd window.
+        // 3 sampled windows on QSV + 1 sequential software confirmation on the 3rd window.
         Assert.Equal(4, invocations.Count);
 
-        // Window 0 starts at 0s (first frame 0) -> no -ss, trim=start_frame=0:end_frame=1000.
+        // Window 0 starts at 0s (first frame 0) -> no -seek_timestamp or -ss.
+        Assert.DoesNotContain("-seek_timestamp", invocations[0]);
         Assert.DoesNotContain("-ss", invocations[0]);
         Assert.Contains("trim=start_frame=0:end_frame=1000,settb=AVTB,setpts=N*40000", FilterGraph(invocations[0]));
 
         // Window 1 (start=80s -> frame 2000, pts=80.042):
-        // candidate seek = 80.042 - 0.000 - 0.020 = 80.022
-        // source seek    = 80.042 - 0.042 - 0.020 = 79.980
+        // Both inputs pass -seek_timestamp 1 -ss 80.022 (80.042 - 0.020), ignoring format.start_time=-0.023.
+        Assert.Equal("1", ValueAfter(invocations[1], "-seek_timestamp", 1));
         Assert.Equal("80.022", ValueAfter(invocations[1], "-ss", 1));
-        Assert.Equal("79.98", ValueAfter(invocations[1], "-ss", 2));
+        Assert.Equal("1", ValueAfter(invocations[1], "-seek_timestamp", 2));
+        Assert.Equal("80.022", ValueAfter(invocations[1], "-ss", 2));
         Assert.Contains("trim=start_frame=0:end_frame=1000,settb=AVTB,setpts=N*40000", FilterGraph(invocations[1]));
-        Assert.DoesNotContain("metadata=", FilterGraph(invocations[1]));
+        Assert.Contains("lavfi.optimisarr.seek.candidate", FilterGraph(invocations[1]));
+        Assert.Contains("lavfi.optimisarr.seek.reference", FilterGraph(invocations[1]));
 
         // Window 2 (start=160s -> frame 4000, pts=160.042) on QSV:
         Assert.Contains("-hwaccel", invocations[2]);
         Assert.Equal("160.022", ValueAfter(invocations[2], "-ss", 1));
-        Assert.Equal("159.98", ValueAfter(invocations[2], "-ss", 2));
-        Assert.Contains("trim=start_frame=0:end_frame=1000,settb=AVTB,setpts=N*40000", FilterGraph(invocations[2]));
+        Assert.Equal("160.022", ValueAfter(invocations[2], "-ss", 2));
 
-        // Software confirmation pass for Window 2 drops QSV flags AND keeps exact per-input seeks.
+        // Software confirmation pass for Window 2 drops QSV flags AND exact seeking -> sequential CPU from frame 0.
         Assert.DoesNotContain("-hwaccel", invocations[3]);
+        Assert.DoesNotContain("-seek_timestamp", invocations[3]);
+        Assert.DoesNotContain("-ss", invocations[3]);
         Assert.DoesNotContain("hwdownload", FilterGraph(invocations[3]));
-        Assert.Equal("160.022", ValueAfter(invocations[3], "-ss", 1));
-        Assert.Equal("159.98", ValueAfter(invocations[3], "-ss", 2));
-        Assert.Contains("trim=start_frame=0:end_frame=1000,settb=AVTB,setpts=N*40000", FilterGraph(invocations[3]));
-        Assert.DoesNotContain("metadata=", FilterGraph(invocations[3]));
+        Assert.Contains("trim=start_frame=4000:end_frame=5000,settb=AVTB,setpts=N*40000", FilterGraph(invocations[3]));
+    }
+
+    [PosixFact]
+    public async Task Cpu_exact_seek_window_that_misses_the_gate_is_reconfirmed_sequentially()
+    {
+        var source = Path.Combine(_root, "IntraRefresh.mkv");
+        var candidate = Path.Combine(_root, "IntraRefresh.out.mkv");
+        File.WriteAllBytes(source, new byte[2048]);
+        File.WriteAllBytes(candidate, new byte[1024]);
+
+        var vmafLog = Path.Combine(_root, "vmaf-cpu-confirm.jsonl");
+        var ffprobe = WriteFakeFfprobe(
+            sourcePath: source,
+            candidatePath: candidate,
+            sourceFormatName: "matroska,webm",
+            candidateFormatName: "matroska,webm",
+            sourceCodec: "h264",
+            candidateCodec: "hevc",
+            sourceContainerStart: "0.000000",
+            candidateContainerStart: "0.000000",
+            sourceRate: "25/1",
+            sourceAvgRate: "25/1",
+            candidateRate: "25/1",
+            candidateAvgRate: "25/1",
+            frameCount: 5_000,
+            videoStartSeconds: 0.0,
+            candidatePtsOffsetSeconds: 0.0,
+            hdrTransfer: null);
+        // On CPU, window 2 scores 70 on exact seek (e.g. intra-refresh) and 95 sequentially.
+        var ffmpeg = WriteFakeFfmpeg(vmafLog, mode: "fail-third-window-cpu");
+
+        var service = CreateVerificationService(ffprobe, ffmpeg);
+        var policy = VerificationPolicy.Default with
+        {
+            QualityGateEnabled = true,
+            ClipVmafEnabled = true,
+            MinimumVmafHarmonicMean = 85,
+            MinimumVmafMin = 60,
+            MinimumVmafCatastrophicMin = 30,
+            AudioLoudnessGateEnabled = false,
+            AudioClippingGateEnabled = false
+        };
+        var snapshot = new OriginalSnapshot(
+            Path: source,
+            SizeBytes: 2048,
+            DurationSeconds: 200,
+            AudioTrackCount: 0,
+            SubtitleTrackCount: 0,
+            IsHdr: false,
+            HdrConvertedToSdr: false,
+            Kind: MediaKind.Video,
+            VideoReencoded: true,
+            ExpectedVideoCodec: "hevc",
+            VmafModel: QualityScoreCommandBuilder.LegacyHdModelVersion);
+
+        var outcome = await service.VerifyAsync(
+            snapshot,
+            candidate,
+            policy,
+            CancellationToken.None,
+            vmafAcceleration: VmafAcceleration.None);
+
+        Assert.True(outcome.Report.Passed, string.Join("; ", outcome.Report.Checks.Select(c => $"{c.Name}:{c.Outcome}:{c.Detail}")));
+        var qualityCheck = Assert.Single(outcome.Report.Checks, c => c.Name == "Perceptual quality (VMAF)");
+        Assert.Contains("exact-timestamp seek with sequential fallback", qualityCheck.Detail);
+
+        var invocations = File.ReadAllLines(vmafLog)
+            .Select(line => JsonSerializer.Deserialize<string[]>(line)!)
+            .ToList();
+        Assert.Equal(4, invocations.Count);
+        Assert.Contains("-seek_timestamp", invocations[2]);
+        Assert.DoesNotContain("-seek_timestamp", invocations[3]);
+        Assert.DoesNotContain("-ss", invocations[3]);
+        Assert.Contains("trim=start_frame=4000:end_frame=5000", FilterGraph(invocations[3]));
+    }
+
+    [PosixTheory]
+    [InlineData("misaligned-landing")]
+    [InlineData("missing-landing")]
+    [InlineData("timeout")]
+    public async Task Exact_seek_landing_mismatch_missing_telemetry_or_timeout_falls_back_sequentially(string mode)
+    {
+        var source = Path.Combine(_root, $"fallback-{mode}-src.mkv");
+        var candidate = Path.Combine(_root, $"fallback-{mode}-out.mkv");
+        File.WriteAllText(source, "source");
+        File.WriteAllText(candidate, "candidate");
+
+        var vmafLog = Path.Combine(_root, $"vmaf-{mode}.jsonl");
+        var ffmpeg = WriteFakeFfmpeg(vmafLog, mode: mode);
+        var quality = new QualityScoreService(ffmpeg, TimeSpan.FromMilliseconds(500));
+        var context = new QualityMeasurementContext(
+            ReferenceWidth: 1920,
+            ReferenceHeight: 1080,
+            ReferenceIsHdr: false,
+            HdrConvertedToSdr: false,
+            ReferenceStartSeconds: 80,
+            ReferenceDurationSeconds: 200,
+            DistortedStartSeconds: 80,
+            MeasureDurationSeconds: 40,
+            ReferenceFrameRate: 25,
+            PairFramesByNumber: true,
+            ModelVersion: QualityScoreCommandBuilder.LegacyHdModelVersion,
+            ReferenceVideoCodec: "h264",
+            ReferenceFrameCount: 5_000,
+            ExactWindowSeek: new VmafExactWindowSeek(
+                FirstFrame: 2_000,
+                FrameCount: 1_000,
+                SeekSeconds: 79.98,
+                ExpectedFirstFramePtsSeconds: 80.0));
+
+        var result = await quality.MeasureAsync(source, candidate, context, CancellationToken.None);
+
+        Assert.True(result.Measured, result.Error);
+        Assert.False(result.UsedExactWindowSeek);
+        Assert.Equal(95.0, result.Scores!.VmafHarmonicMean);
+        Assert.Contains("sequential decode", result.Scores.Preprocessing);
+
+        var invocations = File.ReadAllLines(vmafLog)
+            .Select(line => JsonSerializer.Deserialize<string[]>(line)!)
+            .ToList();
+        Assert.Equal(2, invocations.Count);
+        Assert.Contains("-seek_timestamp", invocations[0]);
+        Assert.DoesNotContain("-seek_timestamp", invocations[1]);
+        Assert.DoesNotContain("-ss", invocations[1]);
+        Assert.Contains("trim=start_frame=2000:end_frame=3000", FilterGraph(invocations[1]));
     }
 
     [PosixTheory]
@@ -148,14 +277,16 @@ public sealed class VerificationServiceExactSeekWiringTests : IDisposable
     [InlineData("vc1")]
     [InlineData("hdr")]
     [InlineData("timestamp-mismatch")]
+    [InlineData("missing-source-pts")]
     public async Task Ineligible_pairs_stay_on_sequential_decode_path(string scenario)
     {
-        var source = Path.Combine(_root, scenario == "non-mkv" ? "Movie.mp4" : "Movie.mkv");
-        var candidate = Path.Combine(_root, "Movie.out.mkv");
+        var source = Path.Combine(_root, scenario == "non-mkv" ? "Movie.mp4" : $"Movie-{scenario}.mkv");
+        var candidate = Path.Combine(_root, $"Movie-{scenario}.out.mkv");
         File.WriteAllBytes(source, new byte[2048]);
         File.WriteAllBytes(candidate, new byte[1024]);
 
         var vmafLog = Path.Combine(_root, $"vmaf-{scenario}.jsonl");
+        var ffprobeLog = Path.Combine(_root, $"ffprobe-{scenario}.jsonl");
         var ffprobe = WriteFakeFfprobe(
             sourcePath: source,
             candidatePath: candidate,
@@ -172,8 +303,10 @@ public sealed class VerificationServiceExactSeekWiringTests : IDisposable
             frameCount: 5_000,
             videoStartSeconds: 0.0,
             candidatePtsOffsetSeconds: scenario == "timestamp-mismatch" ? 0.001 : 0.0,
-            hdrTransfer: scenario == "hdr" ? "smpte2084" : null);
-        var ffmpeg = WriteFakeFfmpeg(vmafLog, failQsvOnThirdWindow: false);
+            hdrTransfer: scenario == "hdr" ? "smpte2084" : null,
+            missingRawSourcePts: scenario == "missing-source-pts",
+            invocationLogPath: ffprobeLog);
+        var ffmpeg = WriteFakeFfmpeg(vmafLog, mode: "normal");
 
         var service = CreateVerificationService(ffprobe, ffmpeg);
         var policy = VerificationPolicy.Default with
@@ -213,10 +346,89 @@ public sealed class VerificationServiceExactSeekWiringTests : IDisposable
             .ToList();
         Assert.Equal(3, invocations.Count);
 
-        // None of the three windows may use -ss; windows 1 and 2 must decode sequentially to start_frame.
-        Assert.All(invocations, args => Assert.DoesNotContain("-ss", args));
+        // None of the three windows may use -seek_timestamp or -ss; windows 1 and 2 decode sequentially.
+        Assert.All(invocations, args =>
+        {
+            Assert.DoesNotContain("-seek_timestamp", args);
+            Assert.DoesNotContain("-ss", args);
+        });
         Assert.Contains("trim=start_frame=2000:end_frame=3000", FilterGraph(invocations[1]));
         Assert.Contains("trim=start_frame=4000:end_frame=5000", FilterGraph(invocations[2]));
+
+        // Obviously ineligible sources (non-MKV, HDR, VFR, VC-1) skip collecting source stored PTS,
+        // so the source timestamp scan runs directly with +genpts in a single pass.
+        if (scenario is "non-mkv" or "hdr" or "vfr" or "vc1")
+        {
+            var sourcePacketCalls = File.ReadAllLines(ffprobeLog)
+                .Select(line => JsonSerializer.Deserialize<string[]>(line)!)
+                .Where(args => args.Contains("packet=pts_time,dts_time,duration_time") && args[^1] == source)
+                .ToList();
+            Assert.Single(sourcePacketCalls);
+            Assert.Contains("+genpts", sourcePacketCalls[0]);
+        }
+    }
+
+    [PosixFact]
+    public async Task Short_videos_at_or_below_sampled_threshold_skip_collecting_stored_source_timestamps()
+    {
+        var source = Path.Combine(_root, "Short.mkv");
+        var candidate = Path.Combine(_root, "Short.out.mkv");
+        File.WriteAllBytes(source, new byte[2048]);
+        File.WriteAllBytes(candidate, new byte[1024]);
+
+        var vmafLog = Path.Combine(_root, "vmaf-short.jsonl");
+        var ffprobeLog = Path.Combine(_root, "ffprobe-short.jsonl");
+        var ffprobe = WriteFakeFfprobe(
+            sourcePath: source,
+            candidatePath: candidate,
+            sourceFormatName: "matroska,webm",
+            candidateFormatName: "matroska,webm",
+            sourceCodec: "h264",
+            candidateCodec: "hevc",
+            sourceContainerStart: "0.000000",
+            candidateContainerStart: "0.000000",
+            sourceRate: "25/1",
+            sourceAvgRate: "25/1",
+            candidateRate: "25/1",
+            candidateAvgRate: "25/1",
+            frameCount: 2_500,
+            videoStartSeconds: 0.0,
+            candidatePtsOffsetSeconds: 0.0,
+            hdrTransfer: null,
+            durationSeconds: 100,
+            invocationLogPath: ffprobeLog);
+        var ffmpeg = WriteFakeFfmpeg(vmafLog, mode: "normal");
+
+        var service = CreateVerificationService(ffprobe, ffmpeg);
+        var policy = VerificationPolicy.Default with
+        {
+            QualityGateEnabled = true,
+            ClipVmafEnabled = true,
+            AudioLoudnessGateEnabled = false,
+            AudioClippingGateEnabled = false
+        };
+        var snapshot = new OriginalSnapshot(
+            Path: source,
+            SizeBytes: 2048,
+            DurationSeconds: 100,
+            AudioTrackCount: 0,
+            SubtitleTrackCount: 0,
+            IsHdr: false,
+            HdrConvertedToSdr: false,
+            Kind: MediaKind.Video,
+            VideoReencoded: true,
+            ExpectedVideoCodec: "hevc",
+            VmafModel: QualityScoreCommandBuilder.LegacyHdModelVersion);
+
+        var outcome = await service.VerifyAsync(snapshot, candidate, policy, CancellationToken.None);
+        Assert.True(outcome.Report.Passed, string.Join("; ", outcome.Report.Checks.Select(c => $"{c.Name}:{c.Outcome}:{c.Detail}")));
+
+        var sourcePacketCalls = File.ReadAllLines(ffprobeLog)
+            .Select(line => JsonSerializer.Deserialize<string[]>(line)!)
+            .Where(args => args.Contains("packet=pts_time,dts_time,duration_time") && args[^1] == source)
+            .ToList();
+        Assert.Single(sourcePacketCalls);
+        Assert.Contains("+genpts", sourcePacketCalls[0]);
     }
 
     private static VerificationService CreateVerificationService(string ffprobe, string ffmpeg) =>
@@ -247,13 +459,21 @@ public sealed class VerificationServiceExactSeekWiringTests : IDisposable
         int frameCount,
         double videoStartSeconds,
         double candidatePtsOffsetSeconds,
-        string? hdrTransfer)
+        string? hdrTransfer,
+        bool missingRawSourcePts = false,
+        int durationSeconds = 200,
+        string? invocationLogPath = null)
     {
         var tool = Path.Combine(_root, "ffprobe-" + Guid.NewGuid().ToString("N")[..8]);
         var script = """
-            import json, sys
+            import json, pathlib, sys
 
             args = sys.argv[1:]
+            log_file = __LOG_FILE__
+            if log_file:
+                with pathlib.Path(log_file).open('a') as f:
+                    f.write(json.dumps(args) + '\n')
+
             target = args[-1]
             is_source = target == __SOURCE_PATH__
 
@@ -264,7 +484,8 @@ public sealed class VerificationServiceExactSeekWiringTests : IDisposable
             if 'packet=pts_time,dts_time,duration_time' in args:
                 start = __VIDEO_START__
                 offset = 0.0 if is_source else __CANDIDATE_PTS_OFFSET__
-                # Emit in B-frame-reordered pairs so sorting is exercised too.
+                has_genpts = '+genpts' in args
+                omit_raw_pts = is_source and __MISSING_RAW_SOURCE_PTS__ and not has_genpts
                 lines = []
                 for i in range(__FRAME_COUNT__):
                     pts = start + (i * 0.04) + (offset if i == 2500 else 0.0)
@@ -273,7 +494,8 @@ public sealed class VerificationServiceExactSeekWiringTests : IDisposable
                 for i in range(0, len(lines) - 1, 2):
                     p0, d0 = lines[i]
                     p1, d1 = lines[i + 1]
-                    sys.stdout.write(f'{p1:.6f},{d0:.6f},0.040000\n')
+                    p1_str = 'N/A' if (omit_raw_pts and i == 100) else f'{p1:.6f}'
+                    sys.stdout.write(f'{p1_str},{d0:.6f},0.040000\n')
                     sys.stdout.write(f'{p0:.6f},{d1:.6f},0.040000\n')
                 sys.exit(0)
 
@@ -294,7 +516,7 @@ public sealed class VerificationServiceExactSeekWiringTests : IDisposable
                 'r_frame_rate': r_rate,
                 'avg_frame_rate': avg_rate,
                 'start_time': __VIDEO_START_STR__,
-                'duration': '200.000000',
+                'duration': __DURATION_STR__,
             }
             if transfer:
                 stream['color_transfer'] = transfer
@@ -304,16 +526,18 @@ public sealed class VerificationServiceExactSeekWiringTests : IDisposable
                 'streams': [stream],
                 'format': {
                     'format_name': fmt_name,
-                    'duration': '200.000000',
+                    'duration': __DURATION_STR__,
                     'start_time': cstart,
                 }
             }
             print(json.dumps(payload))
             """
+            .Replace("__LOG_FILE__", invocationLogPath is null ? "None" : JsonSerializer.Serialize(invocationLogPath), StringComparison.Ordinal)
             .Replace("__SOURCE_PATH__", JsonSerializer.Serialize(sourcePath), StringComparison.Ordinal)
-            .Replace("__FRAME_COUNT__", frameCount.ToString(System.Globalization.CultureInfo.InvariantCulture), StringComparison.Ordinal)
-            .Replace("__VIDEO_START__", videoStartSeconds.ToString(System.Globalization.CultureInfo.InvariantCulture), StringComparison.Ordinal)
-            .Replace("__CANDIDATE_PTS_OFFSET__", candidatePtsOffsetSeconds.ToString(System.Globalization.CultureInfo.InvariantCulture), StringComparison.Ordinal)
+            .Replace("__FRAME_COUNT__", frameCount.ToString(CultureInfo.InvariantCulture), StringComparison.Ordinal)
+            .Replace("__VIDEO_START__", videoStartSeconds.ToString(CultureInfo.InvariantCulture), StringComparison.Ordinal)
+            .Replace("__CANDIDATE_PTS_OFFSET__", candidatePtsOffsetSeconds.ToString(CultureInfo.InvariantCulture), StringComparison.Ordinal)
+            .Replace("__MISSING_RAW_SOURCE_PTS__", missingRawSourcePts ? "True" : "False", StringComparison.Ordinal)
             .Replace("__SOURCE_FORMAT__", JsonSerializer.Serialize(sourceFormatName), StringComparison.Ordinal)
             .Replace("__CANDIDATE_FORMAT__", JsonSerializer.Serialize(candidateFormatName), StringComparison.Ordinal)
             .Replace("__SOURCE_CODEC__", JsonSerializer.Serialize(sourceCodec), StringComparison.Ordinal)
@@ -325,7 +549,8 @@ public sealed class VerificationServiceExactSeekWiringTests : IDisposable
             .Replace("__CANDIDATE_RATE__", JsonSerializer.Serialize(candidateRate), StringComparison.Ordinal)
             .Replace("__CANDIDATE_AVG_RATE__", JsonSerializer.Serialize(candidateAvgRate), StringComparison.Ordinal)
             .Replace("__HDR_TRANSFER__", hdrTransfer is null ? "None" : JsonSerializer.Serialize(hdrTransfer), StringComparison.Ordinal)
-            .Replace("__VIDEO_START_STR__", JsonSerializer.Serialize(videoStartSeconds.ToString("0.000000", System.Globalization.CultureInfo.InvariantCulture)), StringComparison.Ordinal);
+            .Replace("__VIDEO_START_STR__", JsonSerializer.Serialize(videoStartSeconds.ToString("0.000000", CultureInfo.InvariantCulture)), StringComparison.Ordinal)
+            .Replace("__DURATION_STR__", JsonSerializer.Serialize($"{durationSeconds}.000000"), StringComparison.Ordinal);
         File.WriteAllText(tool, TestPython.Shebang + script + "\n");
         if (!OperatingSystem.IsWindows())
         {
@@ -334,13 +559,14 @@ public sealed class VerificationServiceExactSeekWiringTests : IDisposable
         return tool;
     }
 
-    private string WriteFakeFfmpeg(string vmafLogPath, bool failQsvOnThirdWindow)
+    private string WriteFakeFfmpeg(string vmafLogPath, string mode)
     {
         var tool = Path.Combine(_root, "ffmpeg-" + Guid.NewGuid().ToString("N")[..8]);
         var script = """
-            import json, pathlib, re, sys
+            import json, pathlib, re, sys, time
 
             args = sys.argv[1:]
+            mode = __MODE__
             if '-lavfi' in args:
                 graph = args[args.index('-lavfi') + 1]
                 log_match = re.search(r'log_path=([^:]+)', graph)
@@ -350,8 +576,29 @@ public sealed class VerificationServiceExactSeekWiringTests : IDisposable
                 with log_file.open('a') as f:
                     f.write(json.dumps(args) + '\n')
                 call_index = len(existing)
-                fail_third = __FAIL_THIRD__
-                score = 70.0 if (fail_third and call_index == 2 and '-hwaccel' in args) else 95.0
+                is_exact_seek = '-seek_timestamp' in args
+
+                if mode == 'timeout' and is_exact_seek:
+                    time.sleep(30)
+                    sys.exit(0)
+
+                if is_exact_seek and mode != 'missing-landing':
+                    ref_pts = '3.520' if mode == 'misaligned-landing' else '0.020'
+                    sys.stdout.write(f'frame:0    pts:20      pts_time:{ref_pts}\n')
+                    sys.stdout.write('lavfi.optimisarr.seek.reference=1\n')
+                    sys.stdout.flush()
+                    sys.stderr.write('frame:0    pts:20      pts_time:0.020\n')
+                    sys.stderr.write('lavfi.optimisarr.seek.candidate=1\n')
+                    sys.stderr.flush()
+
+                score = 95.0
+                if mode == 'fail-third-window' and call_index == 2 and '-hwaccel' in args:
+                    score = 70.0
+                elif mode == 'fail-third-window-cpu' and call_index == 2 and is_exact_seek:
+                    score = 70.0
+                elif mode == 'misaligned-landing' and is_exact_seek:
+                    score = 10.0
+
                 payload = {
                     'frames': [{'frameNum': 0, 'metrics': {'vmaf': score}}, {'frameNum': 1, 'metrics': {'vmaf': score}}],
                     'pooled_metrics': {'vmaf': {'mean': score, 'harmonic_mean': score, 'min': score}}
@@ -367,7 +614,7 @@ public sealed class VerificationServiceExactSeekWiringTests : IDisposable
             sys.exit(0)
             """
             .Replace("__VMAF_LOG__", JsonSerializer.Serialize(vmafLogPath), StringComparison.Ordinal)
-            .Replace("__FAIL_THIRD__", failQsvOnThirdWindow ? "True" : "False", StringComparison.Ordinal);
+            .Replace("__MODE__", JsonSerializer.Serialize(mode), StringComparison.Ordinal);
         File.WriteAllText(tool, TestPython.Shebang + script + "\n");
         if (!OperatingSystem.IsWindows())
         {

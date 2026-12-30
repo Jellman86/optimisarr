@@ -11,6 +11,9 @@ public sealed record QualityResult(bool Measured, QualityScores? Scores, string?
     public VmafAcceleration Acceleration { get; init; } = VmafAcceleration.None;
     // Research pairs reuse the baseline's alignment instead of optimising each model separately.
     public string? DistortedShiftToken { get; init; }
+    // True when this measurement ran with an exact-timestamp input seek (-seek_timestamp 1 -ss),
+    // so a failing score is always re-confirmed sequentially before any candidate can be rejected.
+    public bool UsedExactWindowSeek { get; init; }
 
     public static QualityResult Ok(QualityScores scores) => new(true, scores, null);
 
@@ -103,7 +106,7 @@ public sealed class QualityScoreService(
                 effectiveContext,
                 threads);
             var executable = executableFor(requestedAcceleration);
-            var result = await RunMeasurementAsync(
+            var attempt = await RunMeasurementAsync(
                 executable,
                 command,
                 logPath,
@@ -111,45 +114,137 @@ public sealed class QualityScoreService(
                 cancellationToken,
                 progress);
 
-            if (result.Measured || requestedAcceleration == VmafAcceleration.None)
+            if (attempt.Result.Measured)
             {
-                return result with { DistortedShiftToken = effectiveContext.DistortedShiftToken };
+                return attempt.Result with { DistortedShiftToken = effectiveContext.DistortedShiftToken };
             }
+
+            var triedExactSeek = QualityScoreCommandBuilder.UsesActualInputSeek(effectiveContext);
+            var hardwareFailed = false;
 
             // Hardware decode is codec/profile/driver dependent, and CUDA VMAF also requires a
             // compatible GPU at runtime. Acceleration is only an optimisation: discard its log and
             // rerun the canonical software graph so a hardware limitation cannot fail verification.
-            DeleteQuietly(logPath);
-            var fallbackContext = context with { Acceleration = VmafAcceleration.None };
-            if (fallbackContext.DistortedShiftToken is null or { Length: 0 })
+            // If exact seeking already failed due to a misaligned landing (e.g. wrong Cues) or a
+            // stall timeout (e.g. MKV without Cues), skip retrying exact seek on CPU and fall back
+            // straight to sequential decode below.
+            if (requestedAcceleration != VmafAcceleration.None
+                && (!triedExactSeek || attempt.FailureKind == MeasurementFailureKind.Other))
             {
-                fallbackContext = fallbackContext with
+                hardwareFailed = true;
+                DeleteQuietly(logPath);
+                var fallbackContext = context with { Acceleration = VmafAcceleration.None };
+                if (fallbackContext.DistortedShiftToken is null or { Length: 0 })
                 {
-                    DistortedShiftToken = await ChooseAlignmentAsync(_ffmpeg, referencePath, distortedPath,
-                        fallbackContext, threads, cancellationToken)
-                };
-            }
-            var fallbackCommand = BuildCommand(
-                distortedPath,
-                referencePath,
-                logPath,
-                fallbackContext,
-                threads);
-            var fallback = await RunMeasurementAsync(
-                _ffmpeg,
-                fallbackCommand,
-                logPath,
-                fallbackContext,
-                cancellationToken,
-                progress);
+                    fallbackContext = fallbackContext with
+                    {
+                        DistortedShiftToken = await ChooseAlignmentAsync(_ffmpeg, referencePath, distortedPath,
+                            fallbackContext, threads, cancellationToken)
+                    };
+                }
+                var fallbackCommand = BuildCommand(
+                    distortedPath,
+                    referencePath,
+                    logPath,
+                    fallbackContext,
+                    threads);
+                var fallback = await RunMeasurementAsync(
+                    _ffmpeg,
+                    fallbackCommand,
+                    logPath,
+                    fallbackContext,
+                    cancellationToken,
+                    progress);
 
-            if (!fallback.Measured)
+                if (fallback.Result.Measured)
+                {
+                    return fallback.Result with { DistortedShiftToken = fallbackContext.DistortedShiftToken };
+                }
+
+                if (!triedExactSeek)
+                {
+                    return QualityResult.Failed(
+                        $"Accelerated VMAF failed ({attempt.Result.Error}); software fallback failed: {fallback.Result.Error}");
+                }
+
+                attempt = fallback;
+            }
+
+            // Exact-timestamp seeking is purely a speed optimisation: any landing mismatch (wrong
+            // Cues), missing landing telemetry, watchdog timeout (e.g. MKV without Cues), or decode
+            // error falls back automatically to the sequential decode-from-start path (#671).
+            if (triedExactSeek)
             {
+                DeleteQuietly(logPath);
+                var sequentialAcceleration = !hardwareFailed
+                    && requestedAcceleration != VmafAcceleration.None
+                    && attempt.FailureKind == MeasurementFailureKind.SeekLandingMismatch
+                        ? requestedAcceleration
+                        : VmafAcceleration.None;
+                var sequentialContext = context with
+                {
+                    Acceleration = sequentialAcceleration,
+                    ExactWindowSeek = null
+                };
+                if (sequentialContext.DistortedShiftToken is null or { Length: 0 })
+                {
+                    sequentialContext = sequentialContext with
+                    {
+                        DistortedShiftToken = await ChooseAlignmentAsync(
+                            executableFor(sequentialAcceleration), referencePath, distortedPath,
+                            sequentialContext, threads, cancellationToken)
+                    };
+                }
+                var sequentialCommand = BuildCommand(
+                    distortedPath,
+                    referencePath,
+                    logPath,
+                    sequentialContext,
+                    threads);
+                var sequential = await RunMeasurementAsync(
+                    executableFor(sequentialAcceleration),
+                    sequentialCommand,
+                    logPath,
+                    sequentialContext,
+                    cancellationToken,
+                    progress);
+
+                if (sequential.Result.Measured)
+                {
+                    return sequential.Result with { DistortedShiftToken = sequentialContext.DistortedShiftToken };
+                }
+
+                if (sequentialAcceleration != VmafAcceleration.None)
+                {
+                    DeleteQuietly(logPath);
+                    var cpuSequentialContext = sequentialContext with { Acceleration = VmafAcceleration.None };
+                    var cpuSequentialCommand = BuildCommand(
+                        distortedPath,
+                        referencePath,
+                        logPath,
+                        cpuSequentialContext,
+                        threads);
+                    var cpuSequential = await RunMeasurementAsync(
+                        _ffmpeg,
+                        cpuSequentialCommand,
+                        logPath,
+                        cpuSequentialContext,
+                        cancellationToken,
+                        progress);
+                    if (cpuSequential.Result.Measured)
+                    {
+                        return cpuSequential.Result with { DistortedShiftToken = cpuSequentialContext.DistortedShiftToken };
+                    }
+
+                    return QualityResult.Failed(
+                        $"Exact-seek VMAF failed ({attempt.Result.Error}); sequential software fallback failed: {cpuSequential.Result.Error}");
+                }
+
                 return QualityResult.Failed(
-                    $"Accelerated VMAF failed ({result.Error}); software fallback failed: {fallback.Error}");
+                    $"Exact-seek VMAF failed ({attempt.Result.Error}); sequential fallback failed: {sequential.Result.Error}");
             }
 
-            return fallback with { DistortedShiftToken = fallbackContext.DistortedShiftToken };
+            return attempt.Result with { DistortedShiftToken = effectiveContext.DistortedShiftToken };
         }
         catch (ArgumentException ex)
         {
@@ -174,7 +269,19 @@ public sealed class QualityScoreService(
             context,
             threads);
 
-    private async Task<QualityResult> RunMeasurementAsync(
+    private enum MeasurementFailureKind
+    {
+        None,
+        Other,
+        SeekLandingMismatch,
+        ProgressTimeout
+    }
+
+    private readonly record struct MeasurementAttempt(
+        QualityResult Result,
+        MeasurementFailureKind FailureKind);
+
+    private async Task<MeasurementAttempt> RunMeasurementAsync(
         string executable,
         QualityScoreCommand command,
         string logPath,
@@ -184,10 +291,18 @@ public sealed class QualityScoreService(
     {
         string stderr;
         int exitCode;
+        var tracked = VmafDecodeProgress.Prepare(command, context);
+        var referenceSeekLanding = tracked.ExpectedSeekLandingPtsSeconds is { } expectedReferencePts
+            && tracked.SeekLandingHalfFrameSeconds is { } referenceHalfFrame
+                ? new VmafSeekLandingTracker("reference", expectedReferencePts, referenceHalfFrame)
+                : null;
+        var candidateSeekLanding = tracked.ExpectedSeekLandingPtsSeconds is { } expectedCandidatePts
+            && tracked.SeekLandingHalfFrameSeconds is { } candidateHalfFrame
+                ? new VmafSeekLandingTracker("candidate", expectedCandidatePts, candidateHalfFrame)
+                : null;
 
         try
         {
-            var tracked = VmafDecodeProgress.Prepare(command, context);
             var referenceDecode = new VmafDecodedFrameProgress("reference", tracked.ReferenceEndFrame);
             var candidateDecode = new VmafDecodedFrameProgress("candidate", tracked.CandidateEndFrame);
             using var process = CreateProcess(executable, tracked.Command.Arguments);
@@ -201,13 +316,14 @@ public sealed class QualityScoreService(
                 if (!stalled.IsCancellationRequested) stalled.CancelAfter(_measurementProgressTimeout);
             }
             long outputMicroseconds = 0;
-            var stdoutTask = ReadMeasurementOutputAsync(process.StandardOutput, referenceDecode,
+            var stdoutTask = ReadMeasurementOutputAsync(process.StandardOutput, referenceDecode, referenceSeekLanding,
                 null, null, readers.Token, renewDeadline, _ => { }, captureErrors: false);
             // When clip-VMAF caps the measurement, progress is a fraction of the clip, not the file.
             var measuredSeconds = (double?)context.MeasureDurationSeconds ?? context.ReferenceDurationSeconds;
             var stderrTask = ReadMeasurementOutputAsync(
                 process.StandardError,
                 candidateDecode,
+                candidateSeekLanding,
                 measuredSeconds,
                 progress,
                 readers.Token,
@@ -233,9 +349,11 @@ public sealed class QualityScoreService(
                 var window = FormattableString.Invariant($"window at {context.ReferenceStartSeconds ?? 0:0.###}s");
                 var position = FormattableString.Invariant(
                     $"decoded reference/candidate frames {referenceDecode.LastFrame}/{candidateDecode.LastFrame}, VMAF output {Interlocked.Read(ref outputMicroseconds) / 1_000_000.0:0.###}s");
-                return QualityResult.Failed(FormattableString.Invariant(
-                    $"FFmpeg made no decoding or VMAF progress for {_measurementProgressTimeout.TotalSeconds:0.###} seconds ({window}; {position}); measurement stopped to protect the host.")
-                    + (reaped ? "" : " Process cleanup could not be confirmed."));
+                return new(
+                    QualityResult.Failed(FormattableString.Invariant(
+                        $"FFmpeg made no decoding or VMAF progress for {_measurementProgressTimeout.TotalSeconds:0.###} seconds ({window}; {position}); measurement stopped to protect the host.")
+                        + (reaped ? "" : " Process cleanup could not be confirmed.")),
+                    MeasurementFailureKind.ProgressTimeout);
             }
             catch
             {
@@ -248,19 +366,32 @@ public sealed class QualityScoreService(
         }
         catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException)
         {
-            return QualityResult.Failed($"Could not run ffmpeg libvmaf: {ex.Message}");
+            return new(QualityResult.Failed($"Could not run ffmpeg libvmaf: {ex.Message}"), MeasurementFailureKind.Other);
         }
 
         if (exitCode != 0)
         {
             var message = FirstLine(stderr) ?? $"ffmpeg libvmaf exited with code {exitCode}";
-            return QualityResult.Failed(message);
+            return new(QualityResult.Failed(message), MeasurementFailureKind.Other);
+        }
+
+        if (referenceSeekLanding is not null && candidateSeekLanding is not null
+            && (!referenceSeekLanding.IsAligned || !candidateSeekLanding.IsAligned))
+        {
+            static string FormatPts(double? pts) =>
+                pts is { } value ? FormattableString.Invariant($"{value:0.######}s") : "missing";
+            return new(
+                QualityResult.Failed(FormattableString.Invariant(
+                    $"Exact-seek landing did not match expected first frame offset {referenceSeekLanding.ExpectedRelativePtsSeconds:0.######}s ± {referenceSeekLanding.HalfFrameSeconds:0.######}s (reference {FormatPts(referenceSeekLanding.LandedPtsSeconds)}, candidate {FormatPts(candidateSeekLanding.LandedPtsSeconds)}).")),
+                MeasurementFailureKind.SeekLandingMismatch);
         }
 
         if (!File.Exists(logPath))
         {
-            return QualityResult.Failed(
-                "libvmaf produced no log because no comparable video frames were available.");
+            return new(
+                QualityResult.Failed(
+                    "libvmaf produced no log because no comparable video frames were available."),
+                MeasurementFailureKind.Other);
         }
 
         var json = await File.ReadAllTextAsync(logPath, cancellationToken);
@@ -275,8 +406,14 @@ public sealed class QualityScoreService(
         }
 
         return scores is null
-            ? QualityResult.Failed("libvmaf log contained no comparable video frames or usable VMAF score.")
-            : QualityResult.Ok(scores) with { Acceleration = context.Acceleration };
+            ? new(QualityResult.Failed("libvmaf log contained no comparable video frames or usable VMAF score."), MeasurementFailureKind.Other)
+            : new(
+                QualityResult.Ok(scores) with
+                {
+                    Acceleration = context.Acceleration,
+                    UsedExactWindowSeek = referenceSeekLanding is not null
+                },
+                MeasurementFailureKind.None);
     }
 
     /// <summary>
@@ -427,6 +564,7 @@ public sealed class QualityScoreService(
     private static async Task<string> ReadMeasurementOutputAsync(
         StreamReader reader,
         VmafDecodedFrameProgress decodeProgress,
+        VmafSeekLandingTracker? seekLanding,
         double? durationSeconds,
         IProgress<double>? progress,
         CancellationToken cancellationToken,
@@ -441,6 +579,15 @@ public sealed class QualityScoreService(
         string? line;
         while ((line = await reader.ReadLineAsync(cancellationToken).ConfigureAwait(false)) is not null)
         {
+            if (seekLanding is not null)
+            {
+                var landing = seekLanding.Observe(line);
+                if (landing != DecodeProgressReading.Unrelated)
+                {
+                    if (landing == DecodeProgressReading.Advanced) onProgress();
+                    continue;
+                }
+            }
             var decoding = decodeProgress.Observe(line);
             if (decoding != DecodeProgressReading.Unrelated)
             {

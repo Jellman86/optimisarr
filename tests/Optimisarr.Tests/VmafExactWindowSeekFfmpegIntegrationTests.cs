@@ -9,8 +9,9 @@ namespace Optimisarr.Tests;
 /// <summary>
 /// Real FFmpeg + libvmaf integration proof for #671: verifies ordered per-frame SHA-256 hashes
 /// and exact per-frame VMAF scores (seek vs sequential decode-from-start) across mismatched GOP
-/// layouts, audio-before-video container-start offsets, 50 fps CFR, 4K CFR, and ineligible
-/// non-MKV / VFR / HDR fixtures. Runs automatically where local ffmpeg+libvmaf is installed.
+/// layouts, AAC-primed MKVs, audio-before-video container-start offsets, 50 fps CFR, 4K CFR,
+/// wrong Cues automatic fallback, H.264 intra-refresh sequential confirmation, and ineligible
+/// non-MKV / VFR / HDR fixtures. Runs locally and in CI against pinned FFmpeg 9.1.
 /// </summary>
 public sealed class VmafExactWindowSeekFfmpegIntegrationTests : IDisposable
 {
@@ -58,13 +59,14 @@ public sealed class VmafExactWindowSeekFfmpegIntegrationTests : IDisposable
     }
 
     [FfmpegVmafFact]
-    public async Task Audio_before_video_container_start_offset_matches_sequential_frame_hashes_and_per_frame_vmaf()
+    public async Task Aac_primed_and_audio_before_video_container_offsets_match_sequential_frame_hashes_and_per_frame_vmaf()
     {
-        // Regression from #671: both video streams start at 42 ms with identical sorted video PTS.
-        // Source container starts at 42 ms (video-only); candidate container starts at 0 ms (audio
-        // begins before video); a second candidate has a negative container start (-80 ms); a third
-        // shares the 42 ms container start.
-        var source = Path.Combine(_root, "source-42ms.mkv");
+        // Regression from #671:
+        // 1. Both video streams start at 42 ms with identical sorted video PTS while containers
+        //    start at 42 ms (video-only), 0 ms (AAC audio at 0), or -80 ms (audio before 0).
+        // 2. AAC-primed MKVs at 23.976 fps and 50 fps where ffprobe 7.1 and ffmpeg 9.1 can disagree
+        //    on format.start_time; -seek_timestamp 1 targets absolute stream PTS directly.
+        var source42 = Path.Combine(_root, "source-42ms.mkv");
         var candidateAudioAtZero = Path.Combine(_root, "candidate-audio-0ms.mkv");
         var candidateNegativeStart = Path.Combine(_root, "candidate-audio-neg.mkv");
         var candidateBothAt42ms = Path.Combine(_root, "candidate-42ms.mkv");
@@ -74,11 +76,11 @@ public sealed class VmafExactWindowSeekFfmpegIntegrationTests : IDisposable
             "-f", "lavfi", "-i", "testsrc2=size=160x90:rate=24000/1001:duration=10",
             "-c:v", "libx264", "-g", "24", "-bf", "2", "-crf", "18", "-pix_fmt", "yuv420p",
             "-output_ts_offset", "0.042",
-            source
+            source42
         ]);
         await RunFfmpegAsync([
             "-y", "-v", "error",
-            "-i", source,
+            "-i", source42,
             "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=10",
             "-map", "0:v:0", "-map", "1:a:0",
             "-fps_mode:v", "passthrough", "-enc_time_base:v", "demux",
@@ -88,7 +90,7 @@ public sealed class VmafExactWindowSeekFfmpegIntegrationTests : IDisposable
         ]);
         await RunFfmpegAsync([
             "-y", "-v", "error",
-            "-i", source,
+            "-i", source42,
             "-itsoffset", "-0.060",
             "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=10",
             "-map", "0:v:0", "-map", "1:a:0",
@@ -99,7 +101,7 @@ public sealed class VmafExactWindowSeekFfmpegIntegrationTests : IDisposable
         ]);
         await RunFfmpegAsync([
             "-y", "-v", "error",
-            "-i", source,
+            "-i", source42,
             "-map", "0:v:0",
             "-fps_mode:v", "passthrough", "-enc_time_base:v", "demux",
             "-c:v", "libx265", "-x265-params", "log-level=error:keyint=60:bframes=4", "-crf", "26",
@@ -107,7 +109,7 @@ public sealed class VmafExactWindowSeekFfmpegIntegrationTests : IDisposable
             candidateBothAt42ms
         ]);
 
-        var sourceProbe = await _probe.ProbeAsync(source, CancellationToken.None);
+        var sourceProbe = await _probe.ProbeAsync(source42, CancellationToken.None);
         var zeroProbe = await _probe.ProbeAsync(candidateAudioAtZero, CancellationToken.None);
         var negativeProbe = await _probe.ProbeAsync(candidateNegativeStart, CancellationToken.None);
         var bothProbe = await _probe.ProbeAsync(candidateBothAt42ms, CancellationToken.None);
@@ -117,22 +119,195 @@ public sealed class VmafExactWindowSeekFfmpegIntegrationTests : IDisposable
         Assert.True(negativeProbe.ContainerStartSeconds < -0.04, $"Expected negative container start, got {negativeProbe.ContainerStartSeconds}");
         Assert.Equal(0.042, bothProbe.ContainerStartSeconds!.Value, precision: 3);
 
-        // First prove that naive unadjusted seeking (passing the same absolute video time without
-        // subtracting source's 42 ms container start) lands on the WRONG frames on the source.
-        var sourceTs = await _timestamps.CheckSourceAsync(source, collectPresentationTimestamps: true, CancellationToken.None);
-        var sourceFrames = await _timestamps.CountDecodedFramesAsync(source, CancellationToken.None);
-        var duration = Math.Max(0, sourceTs.LastPresentationSeconds!.Value - (sourceProbe.VideoStartSeconds ?? 0));
-        var range = VmafWindowPlanner.FrameRangeForWindow(5, 3, sourceProbe.VideoFrameRate!.Value, sourceFrames, duration);
-        var step = (long)Math.Round(1_000_000 / sourceProbe.VideoFrameRate.Value);
-        var unadjustedSeek = sourceTs.SortedPresentationTimestamps![(int)range.FirstFrame] - (0.5 / sourceProbe.VideoFrameRate.Value);
-        var seqSourceHashes = await ReadOrderedFrameHashesAsync(source, seekSeconds: null, range.FirstFrame, range.FrameCount, step);
-        var unadjustedSourceHashes = await ReadOrderedFrameHashesAsync(source, seekSeconds: unadjustedSeek, 0, range.FrameCount, step);
-        Assert.NotEqual(seqSourceHashes, unadjustedSourceHashes);
+        await AssertExactSeekMatchesSequentialAsync(source42, candidateAudioAtZero, windowStartSeconds: 5, windowDurationSeconds: 3);
+        await AssertExactSeekMatchesSequentialAsync(source42, candidateNegativeStart, windowStartSeconds: 5, windowDurationSeconds: 3);
+        await AssertExactSeekMatchesSequentialAsync(source42, candidateBothAt42ms, windowStartSeconds: 5, windowDurationSeconds: 3);
 
-        // Now prove container-start subtraction restores exact frame hashes and exact per-frame VMAF on all 3 pairs.
-        await AssertExactSeekMatchesSequentialAsync(source, candidateAudioAtZero, windowStartSeconds: 5, windowDurationSeconds: 3);
-        await AssertExactSeekMatchesSequentialAsync(source, candidateNegativeStart, windowStartSeconds: 5, windowDurationSeconds: 3);
-        await AssertExactSeekMatchesSequentialAsync(source, candidateBothAt42ms, windowStartSeconds: 5, windowDurationSeconds: 3);
+        // AAC-primed MKV pair at 23.976 fps and 50 fps (negative audio priming on 44.1 kHz AAC).
+        foreach (var (rateArg, tag) in new[] { ("24000/1001", "23976"), ("50", "50fps") })
+        {
+            var aacSource = Path.Combine(_root, $"aac-primed-src-{tag}.mkv");
+            var aacCandidate = Path.Combine(_root, $"aac-primed-out-{tag}.mkv");
+            await RunFfmpegAsync([
+                "-y", "-v", "error",
+                "-f", "lavfi", "-i", $"testsrc2=size=160x90:rate={rateArg}:duration=8",
+                "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=44100:duration=8",
+                "-map", "0:v:0", "-map", "1:a:0",
+                "-c:v", "libx264", "-g", "24", "-bf", "2", "-crf", "18", "-pix_fmt", "yuv420p",
+                "-c:a", "aac",
+                aacSource
+            ]);
+            await RunFfmpegAsync([
+                "-y", "-v", "error", "-i", aacSource,
+                "-map", "0:v:0", "-map", "0:a:0",
+                "-fps_mode:v", "passthrough", "-enc_time_base:v", "demux",
+                "-c:v", "libx265", "-x265-params", "log-level=error:keyint=60:bframes=4", "-crf", "26",
+                "-c:a", "copy",
+                aacCandidate
+            ]);
+
+            await AssertExactSeekMatchesSequentialAsync(aacSource, aacCandidate, windowStartSeconds: 4, windowDurationSeconds: 2);
+        }
+    }
+
+    [FfmpegVmafFact]
+    public async Task Wrong_cues_entry_is_caught_by_first_frame_pts_probe_and_falls_back_sequentially()
+    {
+        var goodSource = Path.Combine(_root, "cues-good-source.mkv");
+        var corruptedSource = Path.Combine(_root, "cues-corrupted-source.mkv");
+        var candidate = Path.Combine(_root, "cues-candidate.mkv");
+
+        await RunFfmpegAsync([
+            "-y", "-v", "error",
+            "-f", "lavfi", "-i", "testsrc2=size=160x90:rate=24:duration=10",
+            "-c:v", "libx264", "-g", "24", "-bf", "0", "-crf", "18", "-pix_fmt", "yuv420p",
+            goodSource
+        ]);
+        await RunFfmpegAsync([
+            "-y", "-v", "error", "-i", goodSource,
+            "-fps_mode:v", "passthrough", "-enc_time_base:v", "demux",
+            "-c:v", "libx265", "-x265-params", "log-level=error:keyint=48", "-crf", "24",
+            candidate
+        ]);
+
+        // Corrupt the CuePoint at t=4000ms (selected when seeking to 5.0 - 0.5/24 = 4.979167s)
+        // to point to the t=8000ms cluster (72 frames late!).
+        CorruptMatroskaCueClusterPosition(goodSource, corruptedSource, targetCueTimeMs: 4_000, redirectToCueTimeMs: 8_000);
+
+        var sourceProbe = await _probe.ProbeAsync(corruptedSource, CancellationToken.None);
+        var candidateProbe = await _probe.ProbeAsync(candidate, CancellationToken.None);
+        var sourceTs = await _timestamps.CheckSourceAsync(corruptedSource, collectPresentationTimestamps: true, CancellationToken.None);
+        var candidateTs = await _timestamps.CheckAsync(candidate, collectPresentationTimestamps: true, CancellationToken.None);
+        var sourceFrames = await _timestamps.CountDecodedFramesAsync(corruptedSource, CancellationToken.None);
+        var candidateFrames = await _timestamps.CountDecodedFramesAsync(candidate, CancellationToken.None);
+
+        var plan = VmafExactSeekPlan.TryCreate(BuildEligibilityInput(
+            corruptedSource, candidate, sourceProbe, candidateProbe, sourceTs, candidateTs, sourceFrames, candidateFrames));
+        Assert.NotNull(plan);
+
+        var duration = Math.Max(0, sourceTs.LastPresentationSeconds!.Value - (sourceProbe.VideoStartSeconds ?? 0));
+        var seek = plan.ForWindow(startSeconds: 5, durationSeconds: 2, referenceDurationSeconds: duration);
+        Assert.NotNull(seek);
+
+        var baseContext = new QualityMeasurementContext(
+            ReferenceWidth: sourceProbe.Width!.Value,
+            ReferenceHeight: sourceProbe.Height!.Value,
+            ReferenceIsHdr: false,
+            HdrConvertedToSdr: false,
+            ReferenceStartSeconds: 5,
+            ReferenceDurationSeconds: duration,
+            DistortedStartSeconds: 5,
+            MeasureDurationSeconds: 2,
+            ReferenceFrameRate: sourceProbe.VideoFrameRate,
+            PairFramesByNumber: true,
+            ModelVersion: QualityScoreCommandBuilder.LegacyHdModelVersion,
+            ReferenceVideoCodec: sourceProbe.VideoCodec,
+            ReferenceFrameCount: sourceFrames);
+
+        // First prove the raw unguarded exact-seek command silently produces a catastrophically wrong VMAF score.
+        var unguardedLog = Path.Combine(_root, "cues-unguarded.json");
+        var unguardedCmd = QualityScoreCommandBuilder.Build(candidate, corruptedSource, unguardedLog, baseContext with { ExactWindowSeek = seek }, threads: 2);
+        await RunFfmpegAsync(unguardedCmd.Arguments);
+        var unguardedScores = QualityScoreParser.Parse(await File.ReadAllTextAsync(unguardedLog));
+        Assert.NotNull(unguardedScores);
+        Assert.True(unguardedScores.VmafHarmonicMean < 30, $"Expected corrupted Cues seek to misalign frames, got {unguardedScores.VmafHarmonicMean}");
+
+        // Now prove QualityScoreService catches the misaligned first-frame pts_time and recovers the exact sequential score.
+        var sequential = await _quality.MeasureAsync(corruptedSource, candidate, baseContext, CancellationToken.None);
+        var guarded = await _quality.MeasureAsync(corruptedSource, candidate, baseContext with { ExactWindowSeek = seek }, CancellationToken.None);
+
+        Assert.True(sequential.Measured, sequential.Error);
+        Assert.True(guarded.Measured, guarded.Error);
+        Assert.False(guarded.UsedExactWindowSeek);
+        Assert.Contains("sequential decode", guarded.Scores!.Preprocessing);
+        Assert.True(guarded.Scores.VmafHarmonicMean > 90, $"Expected recovered VMAF > 90, got {guarded.Scores.VmafHarmonicMean}");
+        Assert.Equal(sequential.Scores!.VmafHarmonicMean, guarded.Scores.VmafHarmonicMean);
+        Assert.Equal(sequential.Scores.VmafMin, guarded.Scores.VmafMin);
+        Assert.Equal(sequential.Scores.FrameCount, guarded.Scores.FrameCount);
+    }
+
+    [FfmpegVmafFact]
+    public async Task H264_intra_refresh_degraded_seek_score_is_reconfirmed_sequentially_and_never_rejects_good_encode()
+    {
+        var source = Path.Combine(_root, "intra-refresh-src.mkv");
+        var candidate = Path.Combine(_root, "intra-refresh-out.mkv");
+
+        await RunFfmpegAsync([
+            "-y", "-v", "error",
+            "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=24:duration=10",
+            "-c:v", "libx264", "-g", "48", "-bf", "0", "-x264-params", "intra-refresh=1", "-crf", "18", "-pix_fmt", "yuv420p",
+            source
+        ]);
+        await RunFfmpegAsync([
+            "-y", "-v", "error", "-i", source,
+            "-fps_mode:v", "passthrough", "-enc_time_base:v", "demux",
+            "-c:v", "libx265", "-x265-params", "log-level=error:keyint=48", "-crf", "22",
+            candidate
+        ]);
+
+        var sourceProbe = await _probe.ProbeAsync(source, CancellationToken.None);
+        var candidateProbe = await _probe.ProbeAsync(candidate, CancellationToken.None);
+        var sourceTs = await _timestamps.CheckSourceAsync(source, collectPresentationTimestamps: true, CancellationToken.None);
+        var candidateTs = await _timestamps.CheckAsync(candidate, collectPresentationTimestamps: true, CancellationToken.None);
+        var sourceFrames = await _timestamps.CountDecodedFramesAsync(source, CancellationToken.None);
+        var candidateFrames = await _timestamps.CountDecodedFramesAsync(candidate, CancellationToken.None);
+
+        var plan = VmafExactSeekPlan.TryCreate(BuildEligibilityInput(
+            source, candidate, sourceProbe, candidateProbe, sourceTs, candidateTs, sourceFrames, candidateFrames));
+        Assert.NotNull(plan);
+
+        var duration = Math.Max(0, sourceTs.LastPresentationSeconds!.Value - (sourceProbe.VideoStartSeconds ?? 0));
+        var seek = plan.ForWindow(startSeconds: 5, durationSeconds: 2, referenceDurationSeconds: duration);
+        Assert.NotNull(seek);
+
+        var baseContext = new QualityMeasurementContext(
+            ReferenceWidth: sourceProbe.Width!.Value,
+            ReferenceHeight: sourceProbe.Height!.Value,
+            ReferenceIsHdr: false,
+            HdrConvertedToSdr: false,
+            ReferenceStartSeconds: 5,
+            ReferenceDurationSeconds: duration,
+            DistortedStartSeconds: 5,
+            MeasureDurationSeconds: 2,
+            ReferenceFrameRate: sourceProbe.VideoFrameRate,
+            PairFramesByNumber: true,
+            ModelVersion: QualityScoreCommandBuilder.LegacyHdModelVersion,
+            ReferenceVideoCodec: sourceProbe.VideoCodec,
+            ReferenceFrameCount: sourceFrames);
+
+        var sequential = await _quality.MeasureAsync(source, candidate, baseContext, CancellationToken.None);
+        var seekContext = baseContext with { ExactWindowSeek = seek };
+        var seekResult = await _quality.MeasureAsync(source, candidate, seekContext, CancellationToken.None);
+
+        Assert.True(sequential.Measured, sequential.Error);
+        Assert.True(seekResult.Measured, seekResult.Error);
+        Assert.True(seekResult.UsedExactWindowSeek);
+        // Intra-refresh recovery degrades initial frames after a seek even when frame timestamps align.
+        Assert.True(
+            seekResult.Scores!.VmafMin < sequential.Scores!.VmafMin - 1.0,
+            $"Expected intra-refresh seek min VMAF ({seekResult.Scores.VmafMin}) to be noticeably lower than sequential ({sequential.Scores.VmafMin}).");
+
+        // Place the gate between the degraded seek score and the true sequential score.
+        var threshold = (seekResult.Scores.VmafMin!.Value + sequential.Scores.VmafMin!.Value) / 2.0;
+        var policy = VerificationPolicy.Default with
+        {
+            QualityGateEnabled = true,
+            MinimumVmafHarmonicMean = Math.Min(sequential.Scores.VmafHarmonicMean!.Value - 0.5, 90),
+            MinimumVmafMin = threshold,
+            MinimumVmafCatastrophicMin = threshold
+        };
+
+        Assert.True(VmafSoftwareConfirmation.IsRequired(seekResult, policy));
+        var confirmed = await VmafSoftwareConfirmation.ConfirmAsync(
+            seekResult,
+            policy,
+            () => _quality.MeasureAsync(source, candidate, VmafSoftwareConfirmation.SoftwareContext(seekContext), CancellationToken.None));
+
+        Assert.True(confirmed.Measured, confirmed.Error);
+        Assert.False(confirmed.UsedExactWindowSeek);
+        Assert.True(VmafSoftwareConfirmation.MeetsGate(confirmed.Scores!, policy));
+        Assert.Equal(sequential.Scores.VmafHarmonicMean, confirmed.Scores!.VmafHarmonicMean);
+        Assert.Equal(sequential.Scores.VmafMin, confirmed.Scores.VmafMin);
     }
 
     [FfmpegVmafFact]
@@ -261,16 +436,16 @@ public sealed class VmafExactWindowSeekFfmpegIntegrationTests : IDisposable
         Assert.Null(await TryBuildExactSeekPlanAsync(hdrSource, hdrCandidate));
     }
 
-    private async Task<VmafExactSeekPlan?> TryBuildExactSeekPlanAsync(string source, string candidate)
-    {
-        var sourceProbe = await _probe.ProbeAsync(source, CancellationToken.None);
-        var candidateProbe = await _probe.ProbeAsync(candidate, CancellationToken.None);
-        var sourceTs = await _timestamps.CheckSourceAsync(source, collectPresentationTimestamps: true, CancellationToken.None);
-        var candidateTs = await _timestamps.CheckAsync(candidate, collectPresentationTimestamps: true, CancellationToken.None);
-        var sourceFrames = await _timestamps.CountDecodedFramesAsync(source, CancellationToken.None);
-        var candidateFrames = await _timestamps.CountDecodedFramesAsync(candidate, CancellationToken.None);
-
-        return VmafExactSeekPlan.TryCreate(new VmafExactSeekEligibilityInput(
+    private static VmafExactSeekEligibilityInput BuildEligibilityInput(
+        string source,
+        string candidate,
+        MediaProbeResult sourceProbe,
+        MediaProbeResult candidateProbe,
+        TimestampCheckResult sourceTs,
+        TimestampCheckResult candidateTs,
+        int? sourceFrames,
+        int? candidateFrames) =>
+        new(
             SourcePath: source,
             CandidatePath: candidate,
             SourceContainer: sourceProbe.Container,
@@ -284,8 +459,6 @@ public sealed class VmafExactWindowSeekFfmpegIntegrationTests : IDisposable
             CandidateIsDolbyVision: candidateProbe.IsDolbyVision,
             SourceIsVariableFrameRate: sourceProbe.IsVariableFrameRate,
             CandidateIsVariableFrameRate: candidateProbe.IsVariableFrameRate,
-            SourceContainerStartSeconds: sourceProbe.ContainerStartSeconds,
-            CandidateContainerStartSeconds: candidateProbe.ContainerStartSeconds,
             ReferenceFrameRate: sourceProbe.VideoFrameRate,
             CandidateFrameRate: candidateProbe.VideoFrameRate,
             SourceDecodedFrameCount: sourceFrames,
@@ -297,7 +470,19 @@ public sealed class VmafExactWindowSeekFfmpegIntegrationTests : IDisposable
             SourceSortedPresentationTimestamps: sourceTs.SortedPresentationTimestamps,
             CandidateSortedPresentationTimestamps: candidateTs.SortedPresentationTimestamps,
             SourceProbeSucceeded: sourceProbe.Success,
-            CandidateProbeSucceeded: candidateProbe.Success));
+            CandidateProbeSucceeded: candidateProbe.Success);
+
+    private async Task<VmafExactSeekPlan?> TryBuildExactSeekPlanAsync(string source, string candidate)
+    {
+        var sourceProbe = await _probe.ProbeAsync(source, CancellationToken.None);
+        var candidateProbe = await _probe.ProbeAsync(candidate, CancellationToken.None);
+        var sourceTs = await _timestamps.CheckSourceAsync(source, collectPresentationTimestamps: true, CancellationToken.None);
+        var candidateTs = await _timestamps.CheckAsync(candidate, collectPresentationTimestamps: true, CancellationToken.None);
+        var sourceFrames = await _timestamps.CountDecodedFramesAsync(source, CancellationToken.None);
+        var candidateFrames = await _timestamps.CountDecodedFramesAsync(candidate, CancellationToken.None);
+
+        return VmafExactSeekPlan.TryCreate(BuildEligibilityInput(
+            source, candidate, sourceProbe, candidateProbe, sourceTs, candidateTs, sourceFrames, candidateFrames));
     }
 
     private async Task AssertExactSeekMatchesSequentialAsync(
@@ -321,35 +506,8 @@ public sealed class VmafExactWindowSeekFfmpegIntegrationTests : IDisposable
         Assert.NotNull(candidateTs.SortedPresentationTimestamps);
         Assert.Equal(sourceTs.SortedPresentationTimestamps, candidateTs.SortedPresentationTimestamps);
 
-        var plan = VmafExactSeekPlan.TryCreate(new VmafExactSeekEligibilityInput(
-            SourcePath: source,
-            CandidatePath: candidate,
-            SourceContainer: sourceProbe.Container,
-            CandidateContainer: candidateProbe.Container,
-            SourceVideoCodec: sourceProbe.VideoCodec,
-            CandidateVideoCodec: candidateProbe.VideoCodec,
-            SourceIsHdr: sourceProbe.IsHdr,
-            CandidateIsHdr: candidateProbe.IsHdr,
-            HdrConvertedToSdr: false,
-            SourceIsDolbyVision: sourceProbe.IsDolbyVision,
-            CandidateIsDolbyVision: candidateProbe.IsDolbyVision,
-            SourceIsVariableFrameRate: sourceProbe.IsVariableFrameRate,
-            CandidateIsVariableFrameRate: candidateProbe.IsVariableFrameRate,
-            SourceContainerStartSeconds: sourceProbe.ContainerStartSeconds,
-            CandidateContainerStartSeconds: candidateProbe.ContainerStartSeconds,
-            ReferenceFrameRate: sourceProbe.VideoFrameRate,
-            CandidateFrameRate: candidateProbe.VideoFrameRate,
-            SourceDecodedFrameCount: sourceFrames,
-            CandidateDecodedFrameCount: candidateFrames,
-            SourceTimestampsMeasured: sourceTs.Measured,
-            CandidateTimestampsMeasured: candidateTs.Measured,
-            SourceNonMonotonicTimestampCount: sourceTs.NonMonotonicCount,
-            CandidateNonMonotonicTimestampCount: candidateTs.NonMonotonicCount,
-            SourceSortedPresentationTimestamps: sourceTs.SortedPresentationTimestamps,
-            CandidateSortedPresentationTimestamps: candidateTs.SortedPresentationTimestamps,
-            SourceProbeSucceeded: sourceProbe.Success,
-            CandidateProbeSucceeded: candidateProbe.Success));
-
+        var plan = VmafExactSeekPlan.TryCreate(BuildEligibilityInput(
+            source, candidate, sourceProbe, candidateProbe, sourceTs, candidateTs, sourceFrames, candidateFrames));
         Assert.NotNull(plan);
 
         var referenceDuration = Math.Max(0, sourceTs.LastPresentationSeconds!.Value - (sourceProbe.VideoStartSeconds ?? 0));
@@ -364,14 +522,14 @@ public sealed class VmafExactWindowSeekFfmpegIntegrationTests : IDisposable
             referenceDuration);
         var step = (long)Math.Round(1_000_000 / sourceProbe.VideoFrameRate.Value);
 
-        // 1. Prove ordered per-frame SHA-256 hashes match identically on BOTH inputs.
+        // 1. Prove ordered per-frame SHA-256 hashes match identically on BOTH inputs using -seek_timestamp 1.
         var seqSourceHashes = await ReadOrderedFrameHashesAsync(source, seekSeconds: null, range.FirstFrame, range.FrameCount, step);
-        var seekSourceHashes = await ReadOrderedFrameHashesAsync(source, seekSeconds: seek.ReferenceSeekSeconds, 0, seek.FrameCount, step);
+        var seekSourceHashes = await ReadOrderedFrameHashesAsync(source, seekSeconds: seek.SeekSeconds, 0, seek.FrameCount, step);
         Assert.Equal((int)range.FrameCount, seqSourceHashes.Count);
         Assert.Equal(seqSourceHashes, seekSourceHashes);
 
         var seqCandidateHashes = await ReadOrderedFrameHashesAsync(candidate, seekSeconds: null, range.FirstFrame, range.FrameCount, step);
-        var seekCandidateHashes = await ReadOrderedFrameHashesAsync(candidate, seekSeconds: seek.DistortedSeekSeconds, 0, seek.FrameCount, step);
+        var seekCandidateHashes = await ReadOrderedFrameHashesAsync(candidate, seekSeconds: seek.SeekSeconds, 0, seek.FrameCount, step);
         Assert.Equal((int)range.FrameCount, seqCandidateHashes.Count);
         Assert.Equal(seqCandidateHashes, seekCandidateHashes);
 
@@ -393,11 +551,13 @@ public sealed class VmafExactWindowSeekFfmpegIntegrationTests : IDisposable
 
         var seqLog = Path.Combine(_root, $"vmaf-seq-{Guid.NewGuid():N}.json");
         var seekLog = Path.Combine(_root, $"vmaf-seek-{Guid.NewGuid():N}.json");
-
         var threads = Math.Clamp(Environment.ProcessorCount, 1, 4);
+
         var seqCmd = QualityScoreCommandBuilder.Build(candidate, source, seqLog, baseContext, threads: threads);
         var seekCmd = QualityScoreCommandBuilder.Build(candidate, source, seekLog, baseContext with { ExactWindowSeek = seek }, threads: threads);
+        Assert.DoesNotContain("-seek_timestamp", seqCmd.Arguments);
         Assert.DoesNotContain("-ss", seqCmd.Arguments);
+        Assert.Contains("-seek_timestamp", seekCmd.Arguments);
         Assert.Contains("-ss", seekCmd.Arguments);
 
         await RunFfmpegAsync(seqCmd.Arguments);
@@ -408,25 +568,143 @@ public sealed class VmafExactWindowSeekFfmpegIntegrationTests : IDisposable
         Assert.Equal((int)range.FrameCount, seqPerFrame.Count);
         Assert.Equal(seqPerFrame, seekPerFrame);
 
-        // 3. Prove QualityScoreService.MeasureAsync (and VmafSoftwareConfirmation.SoftwareContext) produce identical scores.
+        // 3. Prove QualityScoreService.MeasureAsync passes its first-frame pts_time landing check
+        //    and returns exact-seek scores matching sequential decode.
         var seqMeasured = await _quality.MeasureAsync(source, candidate, baseContext, CancellationToken.None);
-        var seekMeasured = await _quality.MeasureAsync(
-            source,
-            candidate,
-            VmafSoftwareConfirmation.SoftwareContext(baseContext with
-            {
-                Acceleration = VmafAcceleration.Qsv,
-                ExactWindowSeek = seek
-            }),
-            CancellationToken.None);
+        var seekMeasured = await _quality.MeasureAsync(source, candidate, baseContext with { ExactWindowSeek = seek }, CancellationToken.None);
 
         Assert.True(seqMeasured.Measured, seqMeasured.Error);
         Assert.True(seekMeasured.Measured, seekMeasured.Error);
+        Assert.False(seqMeasured.UsedExactWindowSeek);
+        Assert.True(seekMeasured.UsedExactWindowSeek);
         Assert.Equal(seqMeasured.Scores!.FrameCount, seekMeasured.Scores!.FrameCount);
         Assert.Equal(seqMeasured.Scores.VmafMean, seekMeasured.Scores.VmafMean);
         Assert.Equal(seqMeasured.Scores.VmafHarmonicMean, seekMeasured.Scores.VmafHarmonicMean);
         Assert.Equal(seqMeasured.Scores.VmafMin, seekMeasured.Scores.VmafMin);
         Assert.Equal(seqMeasured.Scores.VmafFifthPercentile, seekMeasured.Scores.VmafFifthPercentile);
+    }
+
+    private static void CorruptMatroskaCueClusterPosition(
+        string inputPath,
+        string outputPath,
+        long targetCueTimeMs,
+        long redirectToCueTimeMs)
+    {
+        var data = File.ReadAllBytes(inputPath);
+        ReadOnlySpan<byte> cuesId = [0x1C, 0x53, 0xBB, 0x6B];
+        var cuesPos = data.AsSpan().LastIndexOf(cuesId);
+        Assert.True(cuesPos >= 0, "Matroska Cues element not found.");
+
+        var pos = cuesPos + 4;
+        var cuesSize = ReadEbmlVint(data, ref pos);
+        var cuesEnd = pos + (int)cuesSize;
+        var entries = new Dictionary<long, (int Offset, int Length, ulong Value)>();
+
+        while (pos < cuesEnd)
+        {
+            var elementId = ReadEbmlId(data, ref pos);
+            var elementSize = (int)ReadEbmlVint(data, ref pos);
+            var elementEnd = pos + elementSize;
+            if (elementId == 0xBB) // CuePoint
+            {
+                var p = pos;
+                long? cueTime = null;
+                (int Offset, int Length, ulong Value)? clusterPos = null;
+                while (p < elementEnd)
+                {
+                    var childId = ReadEbmlId(data, ref p);
+                    var childSize = (int)ReadEbmlVint(data, ref p);
+                    if (childId == 0xB3) // CueTime
+                    {
+                        cueTime = (long)ReadBigEndianUInt(data, p, childSize);
+                    }
+                    else if (childId == 0xB7) // CueTrackPositions
+                    {
+                        var tp = p;
+                        var tpEnd = p + childSize;
+                        while (tp < tpEnd)
+                        {
+                            var trackId = ReadEbmlId(data, ref tp);
+                            var trackSize = (int)ReadEbmlVint(data, ref tp);
+                            if (trackId == 0xF1) // CueClusterPosition
+                            {
+                                clusterPos = (tp, trackSize, ReadBigEndianUInt(data, tp, trackSize));
+                            }
+                            tp += trackSize;
+                        }
+                    }
+                    p += childSize;
+                }
+
+                if (cueTime is { } t && clusterPos is { } cp)
+                {
+                    entries[t] = cp;
+                }
+            }
+            pos = elementEnd;
+        }
+
+        Assert.True(entries.TryGetValue(targetCueTimeMs, out var target), $"CueTime {targetCueTimeMs}ms not found.");
+        Assert.True(entries.TryGetValue(redirectToCueTimeMs, out var redirect), $"CueTime {redirectToCueTimeMs}ms not found.");
+        WriteBigEndianUInt(data, target.Offset, target.Length, redirect.Value);
+        File.WriteAllBytes(outputPath, data);
+    }
+
+    private static ulong ReadEbmlId(byte[] data, ref int pos)
+    {
+        var first = data[pos];
+        var length = 1;
+        var mask = 0x80;
+        while ((first & mask) == 0)
+        {
+            mask >>= 1;
+            length++;
+        }
+        ulong id = 0;
+        for (var i = 0; i < length; i++)
+        {
+            id = (id << 8) | data[pos + i];
+        }
+        pos += length;
+        return id;
+    }
+
+    private static ulong ReadEbmlVint(byte[] data, ref int pos)
+    {
+        var first = data[pos];
+        var length = 1;
+        var mask = 0x80;
+        while ((first & mask) == 0)
+        {
+            mask >>= 1;
+            length++;
+        }
+        ulong value = (ulong)(first & (mask - 1));
+        for (var i = 1; i < length; i++)
+        {
+            value = (value << 8) | data[pos + i];
+        }
+        pos += length;
+        return value;
+    }
+
+    private static ulong ReadBigEndianUInt(byte[] data, int offset, int length)
+    {
+        ulong value = 0;
+        for (var i = 0; i < length; i++)
+        {
+            value = (value << 8) | data[offset + i];
+        }
+        return value;
+    }
+
+    private static void WriteBigEndianUInt(byte[] data, int offset, int length, ulong value)
+    {
+        for (var i = length - 1; i >= 0; i--)
+        {
+            data[offset + i] = (byte)(value & 0xFF);
+            value >>= 8;
+        }
     }
 
     private static List<double> ReadPerFrameVmafScores(string jsonPath)
@@ -449,6 +727,8 @@ public sealed class VmafExactWindowSeekFfmpegIntegrationTests : IDisposable
         var args = new List<string> { "-nostdin", "-v", "error" };
         if (seekSeconds is > 0)
         {
+            args.Add("-seek_timestamp");
+            args.Add("1");
             args.Add("-ss");
             args.Add(seekSeconds.Value.ToString("0.######", CultureInfo.InvariantCulture));
         }

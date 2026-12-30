@@ -268,6 +268,7 @@ public sealed class PacketTimestampParserTests
 
         var collected = PacketTimestampParser.Parse(csv, collectPresentationTimestamps: true);
         Assert.Equal([0.042, 0.083, 0.125, 0.167], collected.SortedPresentationTimestamps);
+        Assert.False(collected.HasMissingPresentationTimestamp);
     }
 
     [Fact]
@@ -283,8 +284,56 @@ public sealed class PacketTimestampParserTests
         NaN,0.040000,0.040000
         """;
 
-        Assert.Null(PacketTimestampParser.Parse(missingPts, collectPresentationTimestamps: true).SortedPresentationTimestamps);
-        Assert.Null(PacketTimestampParser.Parse(nonFinitePts, collectPresentationTimestamps: true).SortedPresentationTimestamps);
+        var missing = PacketTimestampParser.Parse(missingPts, collectPresentationTimestamps: true);
+        var nonFinite = PacketTimestampParser.Parse(nonFinitePts, collectPresentationTimestamps: true);
+        Assert.Null(missing.SortedPresentationTimestamps);
+        Assert.True(missing.HasMissingPresentationTimestamp);
+        Assert.Null(nonFinite.SortedPresentationTimestamps);
+        Assert.True(nonFinite.HasMissingPresentationTimestamp);
+    }
+
+    [PosixFact]
+    public async Task Source_timestamp_collection_rejects_missing_stored_pts_hidden_by_genpts()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "optimisarr-genpts-guard-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            var source = Path.Combine(root, "vfw.mkv");
+            File.WriteAllText(source, "dummy");
+            var logPath = Path.Combine(root, "calls.log");
+            var ffprobe = Path.Combine(root, "ffprobe");
+            File.WriteAllText(ffprobe, TestPython.Shebang + $"""
+                import pathlib, sys
+                args = sys.argv[1:]
+                has_genpts = '+genpts' in args
+                with pathlib.Path({System.Text.Json.JsonSerializer.Serialize(logPath)}).open('a') as f:
+                    f.write('genpts\n' if has_genpts else 'raw\n')
+                if has_genpts:
+                    print('0.000000,0.000000,0.040000')
+                    print('0.040000,0.040000,0.040000')
+                else:
+                    print('0.000000,0.000000,0.040000')
+                    print('N/A,0.040000,0.040000')
+                """);
+            if (!OperatingSystem.IsWindows())
+            {
+                File.SetUnixFileMode(ffprobe, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            }
+
+            var result = await new TimestampIntegrityCheck(ffprobe)
+                .CheckSourceAsync(source, collectPresentationTimestamps: true, CancellationToken.None);
+
+            // Tail/sync checks still receive the +genpts timeline, while exact seeking is blocked.
+            Assert.True(result.Measured);
+            Assert.Equal(0.08, result.LastPresentationSeconds!.Value, precision: 6);
+            Assert.Null(result.SortedPresentationTimestamps);
+            Assert.Equal(["raw", "genpts"], File.ReadAllLines(logPath));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
     }
 
     [Fact]
