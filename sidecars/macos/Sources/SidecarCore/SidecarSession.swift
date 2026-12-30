@@ -479,7 +479,7 @@ public final class SidecarSession: ObservableObject {
 
     private func nativeRoots() -> [URL] {
         if let nativeScratchRoots { return nativeScratchRoots }
-        var roots = [JobRunner.defaultScratchRoot(), FileManager.default.temporaryDirectory]
+        var roots = [JobRunner.defaultScratchRoot(), CapabilityProber.defaultScratchDirectory()]
         if case let .folder(folder) = nativeRecoveryLocation() { roots.append(folder) }
         return roots
     }

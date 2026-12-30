@@ -49,10 +49,19 @@ public struct CapabilityProber: Sendable {
     private let scratchDirectory: URL
     private let native: NativeQualityCapabilityProber?
 
+    /// Dedicated Optimisarr-owned directory for throwaway capability probes. Isolating probes from
+    /// the shared user temporary directory prevents unrelated apps' `$TMPDIR` clutter from tripping
+    /// native scratch recovery's 4,096-entry scan limit and pausing new job claims.
+    public static func defaultScratchDirectory(
+        under temporaryDirectory: URL = FileManager.default.temporaryDirectory
+    ) -> URL {
+        temporaryDirectory.appendingPathComponent("OptimisarrSidecar/capability-probe", isDirectory: true)
+    }
+
     public init(
         ffmpeg: URL? = CapabilityProber.bundledFfmpeg(),
         runner: CommandRunner = ProcessCommandRunner(),
-        scratchDirectory: URL = FileManager.default.temporaryDirectory,
+        scratchDirectory: URL = CapabilityProber.defaultScratchDirectory(),
         native: NativeQualityCapabilityProber? = NativeQualityCapabilityProber.bundled()
     ) {
         self.ffmpeg = ffmpeg
@@ -134,6 +143,7 @@ public struct CapabilityProber: Sendable {
     }
 
     private func provedV1(ffmpeg: URL) async -> VmafCapability {
+        ensureScratchDirectory()
         for model in ["vmaf_v1.0.16_3d0h", "vmaf_v1.0.16_1d5h_2160"] {
             let log = scratchDirectory.appendingPathComponent("optimisarr-vmaf-\(UUID().uuidString).json")
             defer { try? FileManager.default.removeItem(at: log) }
@@ -169,6 +179,7 @@ public struct CapabilityProber: Sendable {
             return []
         }
 
+        ensureScratchDirectory()
         let clip = scratchDirectory
             .appendingPathComponent("optimisarr-hwprobe-\(UUID().uuidString).mp4")
         defer { try? FileManager.default.removeItem(at: clip) }
@@ -182,10 +193,17 @@ public struct CapabilityProber: Sendable {
         return decoded.exitCode == 0 ? ["videotoolbox"] : []
     }
 
+    private func ensureScratchDirectory() {
+        try? FileManager.default.createDirectory(
+            at: scratchDirectory,
+            withIntermediateDirectories: true,
+            attributes: [.posixPermissions: 0o700]
+        )
+    }
+
     /// Real free space where the candidate would be written, not a guess. A worker that cannot hold
     /// the output has no business starting the encode, and the server checks this before offering.
     private func freeScratchBytes() -> Int64 {
-        let values = try? scratchDirectory.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
-        return values?.volumeAvailableCapacityForImportantUsage ?? 0
+        JobRunner.availableScratchBytes(at: scratchDirectory) ?? 0
     }
 }

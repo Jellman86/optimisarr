@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Isolate macOS sidecar capability probes into a dedicated `$TMPDIR/OptimisarrSidecar/capability-probe` subdirectory instead of scanning the shared user `$TMPDIR` root directly, preventing unrelated temporary files (>4,096 entries) from tripping native scratch recovery's `ScanLimited` guard and pausing new job claims (#713). The fail-closed 4,096-entry guard remains active on Optimisarr's own scratch and capability-probe directories. No migration.
+
 ## 0.2.32 - 2026-12-29
 
 - Drop the three empty legacy diagnostic capture tables (`DiagnosticEvents`, `DiagnosticWorkerReceipts`, and `DiagnosticCaptureSessions`) and remove their unused EF Core entities now that 0.2.31 has shipped the replacement per-job and worker log files (#677). Rolling back one release to 0.2.31 continues to work; rolling back directly to 0.2.30 or earlier is no longer supported after this migration. Migration: `DropDiagnosticCaptureTables` (idempotent).

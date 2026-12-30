@@ -128,7 +128,7 @@ struct AcceptanceWorker {
             try FileManager.default.createDirectory(at: mountParent, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
             var readiness = NativeWorkReadiness.blocked
             for attempt in 1...3 {
-                readiness = await runtime.refresh(roots: [scratch, FileManager.default.temporaryDirectory])
+                readiness = await runtime.refresh(roots: [scratch])
                 try FileHandle.standardError.write(contentsOf: Data("Native startup attempt \(attempt): \(readiness)\n".utf8))
                 if readiness == .ready { break }
                 try await Task.sleep(for: .milliseconds(200))
@@ -172,7 +172,7 @@ struct AcceptanceWorker {
                 return
             }
             guard assignment.nativeQuality != nil else { throw NativeQualityHostError() }
-            let runner = JobRunner(client: client, scratchRoot: scratch, settings: settings, nativeTools: tools, nativeRuntime: runtime,
+            let runner = JobRunner(client: client, scratchRoot: scratch, capabilityScratchRoot: scratch, settings: settings, nativeTools: tools, nativeRuntime: runtime,
                 nativeMountParent: mountParent)
             let outcome = await runner.execute(assignment, pairing: pairing) { value in
                 if let event = try? JSONSerialization.data(withJSONObject: ["type": "progress", "jobId": assignment.jobId, "stage": value.summary]) {
@@ -248,22 +248,15 @@ struct AcceptanceWorker {
                 audioMetric: env["OPTIMISARR_AUDIO_QUALITY"].map { URL(fileURLWithPath: $0) },
                 metadataTool: env["OPTIMISARR_EXIFTOOL"].map { URL(fileURLWithPath: $0) })
         }
-        var capabilities = await CapabilityProber(ffmpeg: ffmpeg,
-            native: nativeTools.map { NativeQualityCapabilityProber(tools: $0) }).probe(name: name, maxConcurrency: 1)
         if CommandLine.arguments.contains("--discover") {
+            let capabilities = await CapabilityProber(ffmpeg: ffmpeg,
+                native: nativeTools.map { NativeQualityCapabilityProber(tools: $0) }).probe(name: name, maxConcurrency: 1)
             let data = try JSONSerialization.data(withJSONObject: ["videoEncoders": capabilities.videoEncoders,
                                                                    "operatingSystem": "macos"])
             print(String(decoding: data, as: UTF8.self))
             return
         }
         let encoder = try required("OPTIMISARR_ACCEPTANCE_ENCODER")
-        guard capabilities.videoEncoders.contains(encoder) else {
-            throw NSError(domain: "AcceptanceWorker", code: 2,
-                          userInfo: [NSLocalizedDescriptionKey: "Encoder did not pass the production capability probe: \(encoder)"])
-        }
-        // A single proved capability makes the production scheduler deterministic without
-        // adding a test-only dispatch path to the application.
-        capabilities.videoEncoders = [encoder]
         let server = try required("OPTIMISARR_ACCEPTANCE_SERVER")
         let scratch = URL(fileURLWithPath: try required("OPTIMISARR_ACCEPTANCE_SCRATCH"))
         guard !FileManager.default.fileExists(atPath: scratch.path) else {
@@ -271,6 +264,15 @@ struct AcceptanceWorker {
                           userInfo: [NSLocalizedDescriptionKey: "Scratch directory must be new"])
         }
         try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
+        var capabilities = await CapabilityProber(ffmpeg: ffmpeg, scratchDirectory: scratch,
+            native: nativeTools.map { NativeQualityCapabilityProber(tools: $0) }).probe(name: name, maxConcurrency: 1)
+        guard capabilities.videoEncoders.contains(encoder) else {
+            throw NSError(domain: "AcceptanceWorker", code: 2,
+                          userInfo: [NSLocalizedDescriptionKey: "Encoder did not pass the production capability probe: \(encoder)"])
+        }
+        // A single proved capability makes the production scheduler deterministic without
+        // adding a test-only dispatch path to the application.
+        capabilities.videoEncoders = [encoder]
         let client = SidecarClient()
         let settings = SettingsSnapshot(workLocation: .folder(scratch),
             memoryBudgetBytes: WorkLocationPolicy.defaultBudget(physicalBytes: Int64(ProcessInfo.processInfo.physicalMemory)))
@@ -282,12 +284,13 @@ struct AcceptanceWorker {
                     service: required("OPTIMISARR_NATIVE_ACCOUNTING_SERVICE")), tools: nativeTools)
         } else { runtime = nil }
         let runner = JobRunner(client: client, ffmpeg: ffmpeg, ffprobe: ffprobe, scratchRoot: scratch,
+            capabilityScratchRoot: scratch,
             settings: settings, nativeTools: nativeTools, nativeRuntime: runtime ?? .shared)
         // Exercise the same recovery and concurrent heartbeat loop as the installed app.
         let session = SidecarSession(client: client, store: InMemoryCredentialStore(),
             capabilities: capabilities, prober: nil, settingsSnapshot: settings, executor: runner,
             scratchCapacity: { JobRunner.availableScratchBytes(at: scratch) ?? 0 },
-            nativeRuntime: runtime, nativeScratchRoots: [scratch, FileManager.default.temporaryDirectory],
+            nativeRuntime: runtime, nativeScratchRoots: [scratch],
             nativeResources: NativeWorkerResources(settings: settings, scratchRoot: scratch).refresh,
             recoverNativeScratch: {
                 if let nativeTools { _ = try? await NativeScratchRecoveryService(tools: nativeTools).recover(root: scratch) }

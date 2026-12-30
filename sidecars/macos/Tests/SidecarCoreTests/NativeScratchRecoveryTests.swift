@@ -58,6 +58,17 @@ struct NativeScratchRecoveryTests {
         #expect(helper.roots == [root.path, "/capability", "/chosen", root.path])
     }
 
+    @Test("default working-root recovery isolates capability probes from shared $TMPDIR")
+    func defaultCapabilityRootIsIsolatedFromSharedTemp() async {
+        let helper = ScratchRecoveryHelper(pages: [NativeScratchRecovery()])
+        let service = NativeScratchRecoveryService(tools: tools, helper: helper)
+        await service.recoverWorkingRoots(settings: SettingsSnapshot(), defaultRoot: root)
+        let sharedTemp = FileManager.default.temporaryDirectory.standardizedFileURL.path
+        let normalized = helper.roots.map { URL(fileURLWithPath: $0).standardizedFileURL.path }
+        #expect(!normalized.contains(sharedTemp))
+        #expect(normalized.contains(where: { $0.hasPrefix(sharedTemp + "/") }))
+    }
+
     @Test("timeout waits for cancellation and does not attempt an unsafe filesystem fallback")
     func timeout() async {
         let helper = ScratchRecoveryHelper(hang: true)

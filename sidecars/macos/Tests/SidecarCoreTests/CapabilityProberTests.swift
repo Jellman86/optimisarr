@@ -210,4 +210,58 @@ struct CapabilityProberTests {
 
         #expect(await prober(runner).probe(name: "Mac").hardwareDecoders.isEmpty)
     }
+
+    @Test("default capability probe scratch lives in a dedicated subdirectory rather than shared $TMPDIR")
+    func isolatesDefaultScratchFromSharedTemp() async throws {
+        let helper = RecordingCapabilityHelper()
+        let native = NativeQualityCapabilityProber(tools: NativeQualityCapabilityTests.tools, helper: helper)
+        let runner = ScriptedRunner(["encoders": (0, listing), "filters": (0, "libvmaf"), "hevc_videotoolbox": (0, "")])
+        let prober = CapabilityProber(ffmpeg: NativeQualityCapabilityTests.tools.ffmpeg, runner: runner, native: native)
+
+        _ = await prober.probe(name: "Mac")
+
+        let probedRoot = try #require(helper.scratchRoot)
+        let sharedTemp = FileManager.default.temporaryDirectory.standardizedFileURL.path
+        let normalizedRoot = URL(fileURLWithPath: probedRoot).standardizedFileURL.path
+        #expect(normalizedRoot != sharedTemp)
+        #expect(normalizedRoot.hasPrefix(sharedTemp + "/"))
+    }
+
+    @Test("probing creates a missing dedicated scratch directory and still reports positive free space")
+    func createsMissingScratchDirectoryAndReportsFreeSpace() async {
+        let missing = FileManager.default.temporaryDirectory
+            .appendingPathComponent("optimisarr-probe-missing-\(UUID().uuidString)/nested", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: missing.deletingLastPathComponent()) }
+        let runner = ScriptedRunner([
+            "encoders": (0, listing), "filters": (0, "libvmaf"),
+            "hevc_videotoolbox": (0, ""),
+            "hwaccels": (0, "Hardware acceleration methods:\nvideotoolbox"),
+            "decode": (0, ""),
+        ])
+        let prober = CapabilityProber(
+            ffmpeg: URL(fileURLWithPath: "/fake/ffmpeg"),
+            runner: runner,
+            scratchDirectory: missing,
+            native: nil
+        )
+
+        let capabilities = await prober.probe(name: "Mac")
+
+        #expect(capabilities.vmaf == .cpu)
+        #expect(capabilities.hardwareDecoders == ["videotoolbox"])
+        #expect(capabilities.freeScratchBytes > 0)
+        #expect(FileManager.default.fileExists(atPath: missing.path))
+    }
+}
+
+private final class RecordingCapabilityHelper: NativeQualityExchanging, @unchecked Sendable {
+    private let lock = NSLock()
+    private var root: String?
+    var scratchRoot: String? { lock.withLock { root } }
+    func exchange(request: Data, expectedJobId: Int?, report: @escaping @Sendable (NativeQualityEvent) -> Void) async throws -> NativeQualityReply {
+        let json = try JSONSerialization.jsonObject(with: request) as? [String: Any]
+        lock.withLock { root = json?["scratchRoot"] as? String }
+        return NativeQualityReply(type: "capabilities", jobId: nil, delivered: false, capacityBlocked: false,
+            capabilities: NativeQualityCapabilityTests.proof)
+    }
 }

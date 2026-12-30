@@ -417,6 +417,31 @@ struct NativeQualityJobRunnerTests {
         #expect(budget.reservedBytes == 0)
     }
 
+    @Test("shared $TMPDIR scan-limit clutter does not block native job execution")
+    func crowdedSharedTempDoesNotBlockNativeRun() async throws {
+        let sharedTemp = FileManager.default.temporaryDirectory.standardizedFileURL.path
+        let budget = MemoryWorkBudget()
+        let fixture = try NativeRuntimeTestFixture(); defer { fixture.close() }
+        let helper = NativeExchangeFixture(budget: budget) { _ in
+            NativeQualityReply(type: "completed", jobId: 12, delivered: true, capacityBlocked: false, capabilities: nil)
+        }
+        let service = NativeResourceRetirementService(tools: tools, helper: helper)
+        let registry = try NativeWorkRegistry(journal: fixture.journal, bootSession: fixture.boot, memory: budget, disk: fixture.disk,
+            retirement: NativeWorkRetirement(service: service, retireRam: { _ in true }))
+        let runtime = NativeWorkRuntime(open: { registry }, toolsAvailable: true, recover: { scanned in
+            if scanned.standardizedFileURL.path == sharedTemp {
+                return NativeScratchRecovery(scanLimited: true)
+            }
+            return NativeScratchRecovery()
+        })
+        let runner = NativeQualityJobRunner(client: SidecarClient(transport: StubTransport(status: 204)), tools: tools, helper: helper,
+            scratchRoot: root, memoryBudget: budget, runtime: runtime, availableMemory: { 100_000 },
+            workspace: { _, _ in NativeDiskCapacity(volume: "fixture", availableBytes: 100_000) })
+        let outcome = await runner.execute(try #require(Assignment.decode(NativeQualityAssignmentTests.wire())), pairing: pairing) { _ in }
+        #expect(outcome == .delivered(jobId: 12, bytes: nil))
+        #expect(helper.requests.contains("run"))
+    }
+
 }
 
 @Suite("Native progress evidence")
