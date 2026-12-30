@@ -28,7 +28,8 @@ public sealed record CandidateUploadContract(
     double? MinimumSizeSavingPercent = null,
     double? DurationSeconds = null,
     int? Width = null,
-    int? Height = null);
+    int? Height = null,
+    double? FrameRate = null);
 
 /// <summary>
 /// Outcome of checking whether the staging volume has enough free space for incoming bytes
@@ -64,18 +65,22 @@ public sealed record CandidateUploadBudget(
 
     private const double Reference1080pPixels = 1920.0 * 1080.0;
 
+    /// <summary>Reference frame rate (30 fps) for scaling unconstrained video upload ceilings.</summary>
+    public const double ReferenceVideoFrameRate = 30.0;
+
     /// <summary>
-    /// Generous 1080p video ceiling when the size-saving gate is off (~200 Mbps / 25 MiB/s),
-    /// comfortably accommodating AV1 film-grain compatibility encodes to H.264 even at CRF 16
-    /// (which can exceed 20x the AV1 source size) while still capping runaway uploads by duration.
+    /// Generous 1080p30 video ceiling when the size-saving gate is off (~419 Mbps / 50 MiB/s),
+    /// comfortably accommodating high-expansion compatibility encodes (such as AV1 film grain to
+    /// H.264 CRF 16 or synthetic CRF 0/10 masters) while still capping runaway uploads by duration,
+    /// picture dimensions, and frame rate.
     /// </summary>
-    public const long Video1080pCeilingBytesPerSecond = 25L * MiB;
+    public const long Video1080pCeilingBytesPerSecond = 50L * MiB;
 
-    public const long MinVideoCeilingBytesPerSecond = 8L * MiB;
+    public const long MinVideoCeilingBytesPerSecond = 16L * MiB;
 
-    public const long MaxVideoCeilingBytesPerSecond = 125L * MiB;
+    public const long MaxVideoCeilingBytesPerSecond = 500L * MiB;
 
-    public const long UnknownResolutionVideoCeilingBytesPerSecond = 50L * MiB;
+    public const long UnknownResolutionVideoCeilingBytesPerSecond = 100L * MiB;
 
     /// <summary>Generous audio ceiling when the size-saving gate is off (~16.8 Mbps / 2 MiB/s).</summary>
     public const long AudioCeilingBytesPerSecond = 2L * MiB;
@@ -207,18 +212,25 @@ public sealed record CandidateUploadBudget(
             return Math.Max(audioTotal, sourceFloor);
         }
 
+        var frameRateScale = contract.FrameRate is { } fps && double.IsFinite(fps) && fps > 0
+            ? Math.Max(fps / ReferenceVideoFrameRate, 1.0)
+            : 1.0;
+
         double videoBytesPerSecond;
         if (contract.Width is > 0 && contract.Height is > 0)
         {
             var pixelScale = ((double)contract.Width.Value * contract.Height.Value) / Reference1080pPixels;
             videoBytesPerSecond = Math.Clamp(
-                pixelScale * Video1080pCeilingBytesPerSecond,
+                pixelScale * frameRateScale * Video1080pCeilingBytesPerSecond,
                 MinVideoCeilingBytesPerSecond,
                 MaxVideoCeilingBytesPerSecond);
         }
         else
         {
-            videoBytesPerSecond = UnknownResolutionVideoCeilingBytesPerSecond;
+            videoBytesPerSecond = Math.Clamp(
+                frameRateScale * UnknownResolutionVideoCeilingBytesPerSecond,
+                MinVideoCeilingBytesPerSecond,
+                MaxVideoCeilingBytesPerSecond);
         }
 
         var videoPayload = ScaleDoubleClamped(duration, videoBytesPerSecond);

@@ -115,6 +115,79 @@ public sealed class CandidateUploadBudgetTests
     }
 
     [Fact]
+    public void Size_gate_off_video_factors_frame_rate_for_high_bitrate_1080p60_and_1080p24_clips()
+    {
+        // 10s 1080p60 CRF 10 synthetic master (~25.3 MiB/s -> ~253 MiB): frame rate scales 60/30 = 2x
+        // over the 50 MiB/s 1080p30 baseline -> 100 MiB/s, giving ~4x headroom.
+        var clip1080p60 = CandidateUploadBudget.Compute(new CandidateUploadContract(
+            SourceBytes: 10L * MiB,
+            RequireSizeReduction: false,
+            Kind: MediaKind.Video,
+            DurationSeconds: 10,
+            Width: 1920,
+            Height: 1080,
+            FrameRate: 60));
+
+        Assert.NotNull(clip1080p60);
+        Assert.Equal(
+            10L * MiB + 10L * (2 * CandidateUploadBudget.Video1080pCeilingBytesPerSecond) + CandidateUploadBudget.ExpandingHeadroomBytes,
+            clip1080p60.MaxBytes);
+        Assert.True(clip1080p60.MaxBytes > 253L * MiB * 3);
+
+        // Even when FrameRate is unknown on a 1080p60 CRF 10 clip, the 50 MiB/s 1080p baseline fits comfortably.
+        var unknownFps1080p60 = CandidateUploadBudget.Compute(new CandidateUploadContract(
+            SourceBytes: 10L * MiB,
+            RequireSizeReduction: false,
+            Kind: MediaKind.Video,
+            DurationSeconds: 10,
+            Width: 1920,
+            Height: 1080));
+        Assert.True(unknownFps1080p60!.MaxBytes > 253L * MiB * 2);
+
+        // 10s 1080p24 CRF 0 synthetic master (~28.2 MiB/s -> ~282 MiB): max(24/30, 1) = 1.0 -> 50 MiB/s.
+        var clip1080p24Crf0 = CandidateUploadBudget.Compute(new CandidateUploadContract(
+            SourceBytes: 10L * MiB,
+            RequireSizeReduction: false,
+            Kind: MediaKind.Video,
+            DurationSeconds: 10,
+            Width: 1920,
+            Height: 1080,
+            FrameRate: 24));
+
+        Assert.NotNull(clip1080p24Crf0);
+        Assert.Equal(
+            10L * MiB + 10L * CandidateUploadBudget.Video1080pCeilingBytesPerSecond + CandidateUploadBudget.ExpandingHeadroomBytes,
+            clip1080p24Crf0.MaxBytes);
+        Assert.True(clip1080p24Crf0.MaxBytes > 282L * MiB * 1.9);
+
+        // 4K60 scales linearly by pixel ratio (4x) and frame rate (2x) -> 400 MiB/s (<= 500 MiB/s cap);
+        // 8K60 clamps to MaxVideoCeilingBytesPerSecond (500 MiB/s).
+        var clip4k60 = CandidateUploadBudget.Compute(new CandidateUploadContract(
+            SourceBytes: 20L * MiB,
+            RequireSizeReduction: false,
+            Kind: MediaKind.Video,
+            DurationSeconds: 10,
+            Width: 3840,
+            Height: 2160,
+            FrameRate: 60));
+        Assert.Equal(
+            20L * MiB + 10L * 400L * MiB + CandidateUploadBudget.ExpandingHeadroomBytes,
+            clip4k60!.MaxBytes);
+
+        var clip8k60 = CandidateUploadBudget.Compute(new CandidateUploadContract(
+            SourceBytes: 20L * MiB,
+            RequireSizeReduction: false,
+            Kind: MediaKind.Video,
+            DurationSeconds: 10,
+            Width: 7680,
+            Height: 4320,
+            FrameRate: 60));
+        Assert.Equal(
+            20L * MiB + 10L * CandidateUploadBudget.MaxVideoCeilingBytesPerSecond + CandidateUploadBudget.ExpandingHeadroomBytes,
+            clip8k60!.MaxBytes);
+    }
+
+    [Fact]
     public void Size_gate_off_falls_back_to_absolute_ceiling_when_duration_or_image_dimensions_are_unknown()
     {
         var unknownVideo = CandidateUploadBudget.Compute(new CandidateUploadContract(

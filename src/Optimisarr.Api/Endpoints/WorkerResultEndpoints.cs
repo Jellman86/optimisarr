@@ -113,11 +113,19 @@ internal static partial class WorkerResultEndpoints
                 return BudgetUnavailable();
             }
 
+            // Never let an oversized or low-space single-shot POST disturb an already-sealed
+            // D3b5 completion; sealed uploads are immutable for completion retries.
+            if (lease.ResultUploadSealedBytes is not null)
+            {
+                return UploadChanged();
+            }
+
+            Func<string, bool>? isDirectoryReserved = http.HttpContext.RequestServices.GetService<QueueDispatcher>() is { } dispatcher ? dispatcher.IsWorkDirectoryReserved : null;
             if (http.ContentLength is { } declaredLength && declaredLength > budget.MaxBytes)
             {
                 return await TerminateOverBudgetLeaseAsync(
-                    db, claims, snapshot, http, settings, hub,
-                    budget.MaxBytes, stagedBytes: 0, attemptedBytes: declaredLength, cancellationToken);
+                    db, claims, environment, snapshot, http, settings, hub,
+                    budget.MaxBytes, stagedBytes: 0, attemptedBytes: declaredLength, cancellationToken, isDirectoryReserved);
             }
 
             var loggedUnknownSpace = false;
@@ -130,7 +138,9 @@ internal static partial class WorkerResultEndpoints
                 reclaimable);
             if (!upfrontSpace.Allowed)
             {
-                return InsufficientStorage(upfrontSpace);
+                return await HandleInsufficientStorageAsync(
+                    db, claims, environment, snapshot, http, settings, hub, uploadOptions,
+                    upfrontSpace, cancellationToken, isDirectoryReserved);
             }
 
             var start = await StartUploadAsync(db, claims, snapshot, http, settings, singleShot: true, 0, cancellationToken, uploadOptions, logger);
@@ -139,8 +149,14 @@ internal static partial class WorkerResultEndpoints
                 if (start.BudgetExceeded)
                 {
                     return await TerminateOverBudgetLeaseAsync(
-                        db, claims, snapshot, http, settings, hub,
-                        budget.MaxBytes, start.StagedBytes, start.AttemptedBytes, cancellationToken);
+                        db, claims, environment, snapshot, http, settings, hub,
+                        budget.MaxBytes, start.StagedBytes, start.AttemptedBytes, cancellationToken, isDirectoryReserved);
+                }
+                if (start.SpaceRefusal is { } startSpaceRefusal)
+                {
+                    return await HandleInsufficientStorageAsync(
+                        db, claims, environment, snapshot, http, settings, hub, uploadOptions,
+                        startSpaceRefusal, cancellationToken, isDirectoryReserved);
                 }
                 return startRefusal;
             }
@@ -153,12 +169,18 @@ internal static partial class WorkerResultEndpoints
                     if (streamed.BudgetExceeded)
                     {
                         return await TerminateOverBudgetLeaseAsync(
-                            db, claims, snapshot, http, settings, hub,
-                            budget.MaxBytes, streamed.Bytes, streamed.AttemptedBytes, cancellationToken);
+                            db, claims, environment, snapshot, http, settings, hub,
+                            budget.MaxBytes, streamed.Bytes, streamed.AttemptedBytes, cancellationToken, isDirectoryReserved);
                     }
                     if (streamed.CleanupSingleShot)
                     {
                         await CleanupInterruptedUploadAsync(db, claims, snapshot, upload);
+                    }
+                    if (streamed.SpaceRefusal is { } streamSpaceRefusal)
+                    {
+                        return await HandleInsufficientStorageAsync(
+                            db, claims, environment, snapshot, http, settings, hub, uploadOptions,
+                            streamSpaceRefusal, cancellationToken, isDirectoryReserved);
                     }
                     return streamRefusal;
                 }
@@ -168,8 +190,8 @@ internal static partial class WorkerResultEndpoints
                     if (sealedUpload.BudgetExceeded)
                     {
                         return await TerminateOverBudgetLeaseAsync(
-                            db, claims, snapshot, http, settings, hub,
-                            budget.MaxBytes, sealedUpload.StagedBytes, sealedUpload.AttemptedBytes, cancellationToken);
+                            db, claims, environment, snapshot, http, settings, hub,
+                            budget.MaxBytes, sealedUpload.StagedBytes, sealedUpload.AttemptedBytes, cancellationToken, isDirectoryReserved);
                     }
                     return sealRefusal;
                 }
@@ -265,14 +287,21 @@ internal static partial class WorkerResultEndpoints
                 return BudgetUnavailable();
             }
 
+            Func<string, bool>? isDirectoryReserved = http.HttpContext.RequestServices.GetService<QueueDispatcher>() is { } dispatcher ? dispatcher.IsWorkDirectoryReserved : null;
             var start = await StartUploadAsync(db, claims, snapshot, http, settings, singleShot: false, offset.Value, cancellationToken, uploadOptions, logger);
             if (start.Refusal is { } startRefusal)
             {
                 if (start.BudgetExceeded)
                 {
                     return await TerminateOverBudgetLeaseAsync(
-                        db, claims, snapshot, http, settings, hub,
-                        budget.MaxBytes, start.StagedBytes, start.AttemptedBytes, cancellationToken);
+                        db, claims, environment, snapshot, http, settings, hub,
+                        budget.MaxBytes, start.StagedBytes, start.AttemptedBytes, cancellationToken, isDirectoryReserved);
+                }
+                if (start.SpaceRefusal is { } startSpaceRefusal)
+                {
+                    return await HandleInsufficientStorageAsync(
+                        db, claims, environment, snapshot, http, settings, hub, uploadOptions,
+                        startSpaceRefusal, cancellationToken, isDirectoryReserved);
                 }
                 return startRefusal;
             }
@@ -282,8 +311,14 @@ internal static partial class WorkerResultEndpoints
                 if (streamed.BudgetExceeded)
                 {
                     return await TerminateOverBudgetLeaseAsync(
-                        db, claims, snapshot, http, settings, hub,
-                        budget.MaxBytes, streamed.Bytes, streamed.AttemptedBytes, cancellationToken);
+                        db, claims, environment, snapshot, http, settings, hub,
+                        budget.MaxBytes, streamed.Bytes, streamed.AttemptedBytes, cancellationToken, isDirectoryReserved);
+                }
+                if (streamed.SpaceRefusal is { } streamSpaceRefusal)
+                {
+                    return await HandleInsufficientStorageAsync(
+                        db, claims, environment, snapshot, http, settings, hub, uploadOptions,
+                        streamSpaceRefusal, cancellationToken, isDirectoryReserved);
                 }
                 return streamRefusal;
             }
@@ -337,14 +372,15 @@ internal static partial class WorkerResultEndpoints
                 return BudgetUnavailable();
             }
 
+            Func<string, bool>? isDirectoryReserved = http.HttpContext.RequestServices.GetService<QueueDispatcher>() is { } dispatcher ? dispatcher.IsWorkDirectoryReserved : null;
             var seal = await SealUploadAsync(db, claims, snapshot, http, settings, null, null, cancellationToken);
             if (seal.Refusal is { } sealRefusal)
             {
                 if (seal.BudgetExceeded)
                 {
                     return await TerminateOverBudgetLeaseAsync(
-                        db, claims, snapshot, http, settings, hub,
-                        budget.MaxBytes, seal.StagedBytes, seal.AttemptedBytes, cancellationToken);
+                        db, claims, environment, snapshot, http, settings, hub,
+                        budget.MaxBytes, seal.StagedBytes, seal.AttemptedBytes, cancellationToken, isDirectoryReserved);
                 }
                 return sealRefusal;
             }
@@ -585,6 +621,7 @@ internal static partial class WorkerResultEndpoints
         currentLease.Apply(completion.Lease, completedAt);
         await db.SaveChangesAsync(cancellationToken);
         await transaction.CommitAsync(cancellationToken);
+        ClearStorageRefusals(lease.Id);
         return Results.Accepted(value: new ResultAcceptedDto(currentJob.Id, written, actualHash));
     }
 

@@ -222,6 +222,8 @@ internal static class WorkerLeaseEndpoints
             QueueDispatcher dispatcher,
             QueuePauseManager pauseManager,
             CandidateService eligibility,
+            IHostEnvironment environment,
+            WorkerUploadOptions uploadOptions,
             ILoggerFactory loggerFactory,
             CancellationToken cancellationToken) =>
         {
@@ -271,7 +273,8 @@ internal static class WorkerLeaseEndpoints
             }
 
             var capabilities = worker.ToCapabilities();
-            var encoderMode = (await settings.GetQueueSettingsAsync(cancellationToken)).EncoderMode;
+            var queueSettings = await settings.GetQueueSettingsAsync(cancellationToken);
+            var encoderMode = queueSettings.EncoderMode;
             // The encoder catalogue drops VideoToolbox below protocol 15, so such a Mac would move to
             // software without a word. Say it on the worker's card, once, until it updates.
             if (capabilities.ProtocolVersion < WorkerProtocol.KeyframeIntervalVersion
@@ -296,6 +299,42 @@ internal static class WorkerLeaseEndpoints
                 .Select(job => new { job.Id, job.LibraryId, job.Priority, job.EnqueuedAt })
                 .ToListAsync(cancellationToken);
             if (queued.Count == 0) return Results.NoContent();
+
+            // Do not lease remote work when server staging storage is already at or below the
+            // configured free-space reserve: otherwise workers would download, encode, fail upload
+            // with 507, hand back, and loop forever with no operator visibility.
+            var stagingRoot = WorkPaths.Resolve(environment);
+            var stagingFreeBytes = uploadOptions.AvailableFreeSpace(stagingRoot);
+            if (stagingFreeBytes is null)
+            {
+                logger.LogWarning(
+                    "Staging free space for '{StagingDirectory}' could not be read; skipping free-space reserve check before remote claim for worker {WorkerId}.",
+                    stagingRoot,
+                    worker.Id);
+            }
+            else if (queueSettings.MinFreeDiskBytes > 0)
+            {
+                var reserveCheck = CandidateUploadBudget.CheckFreeSpace(
+                    stagingFreeBytes,
+                    queueSettings.MinFreeDiskBytes,
+                    incomingBytes: 1);
+                if (!reserveCheck.Allowed)
+                {
+                    logger.LogWarning(
+                        "Server staging storage '{StagingDirectory}' is below the configured free-space reserve ({AvailableBytes} free, {ReserveBytes} required); pausing remote claims for worker {WorkerId}.",
+                        stagingRoot,
+                        stagingFreeBytes.Value,
+                        queueSettings.MinFreeDiskBytes,
+                        worker.Id);
+                    var problem = WorkerProblems.StagingStorageLow(reserveCheck.Reason);
+                    if (!string.Equals(worker.LastProblem, problem, StringComparison.Ordinal))
+                    {
+                        WorkerProblems.Record(worker, problem, now);
+                        await db.SaveChangesAsync(cancellationToken);
+                    }
+                    return Results.NoContent();
+                }
+            }
 
             var history = claimHistory.GetOrAdd(worker.Id, _ => new ClaimHistory());
             var ordered = JobScheduler.FairOrder(queued.Select(job => new QueuedJob(
@@ -1148,7 +1187,10 @@ internal static class WorkerLeaseEndpoints
                     && stored.Job?.Status == JobStatus.Failed
                         ? Results.NoContent() : null);
             if (result is IStatusCodeHttpResult { StatusCode: StatusCodes.Status204NoContent })
+            {
+                WorkerResultEndpoints.ClearStorageRefusals(leaseId);
                 await hub.Clients.All.SendAsync("jobsChanged", cancellationToken);
+            }
             return result;
         })
         .WithName("ReportSizeBudgetExceeded")
@@ -1197,7 +1239,10 @@ internal static class WorkerLeaseEndpoints
                     && stored.Job?.Status == JobStatus.Failed
                         ? Results.NoContent() : null);
             if (result is IStatusCodeHttpResult { StatusCode: StatusCodes.Status204NoContent })
+            {
+                WorkerResultEndpoints.ClearStorageRefusals(leaseId);
                 await hub.Clients.All.SendAsync("jobsChanged", cancellationToken);
+            }
             return result;
         })
         .WithName("ReportSizeBudgetUndershot")
@@ -1214,6 +1259,8 @@ internal static class WorkerLeaseEndpoints
             OptimisarrDbContext db,
             FileOperationClaims claims,
             IHostEnvironment environment,
+            QueueDispatcher dispatcher,
+            WorkerUploadOptions uploadOptions,
             CancellationToken cancellationToken) =>
         {
             var result = await MutateLeaseAsync(leaseId, http, settings, db, cancellationToken,
@@ -1229,7 +1276,11 @@ internal static class WorkerLeaseEndpoints
                         ? Results.NoContent() : null);
             if (result is IStatusCodeHttpResult { StatusCode: StatusCodes.Status204NoContent })
             {
-                await WorkerResultEndpoints.TryCleanupReleasedStagingAsync(db, claims, environment, leaseId, cancellationToken);
+                WorkerResultEndpoints.ClearStorageRefusals(leaseId);
+                await WorkerResultEndpoints.TryCleanupReleasedStagingAsync(
+                    db, claims, environment, leaseId, cancellationToken,
+                    dispatcher.IsWorkDirectoryReserved,
+                    uploadOptions.ReleaseCleanupLockTimeout);
             }
             return result;
         })
@@ -1246,7 +1297,8 @@ internal static class WorkerLeaseEndpoints
             SettingsStore settings,
             OptimisarrDbContext db,
             CancellationToken cancellationToken) =>
-            await MutateLeaseAsync(leaseId, http, settings, db, cancellationToken,
+        {
+            var result = await MutateLeaseAsync(leaseId, http, settings, db, cancellationToken,
                 (lease, workerId, now) => lease.Release(workerId, now),
                 (stored, job, _) =>
                 {
@@ -1256,7 +1308,13 @@ internal static class WorkerLeaseEndpoints
                 _ => Results.NoContent(),
                 alreadyHandled: (stored, workerId) => stored.WorkerId == workerId
                     && stored.State == LeaseState.Released && stored.EndReason == LeaseEndReason.WorkerInterrupted
-                        ? Results.NoContent() : null))
+                        ? Results.NoContent() : null);
+            if (result is IStatusCodeHttpResult { StatusCode: StatusCodes.Status204NoContent })
+            {
+                WorkerResultEndpoints.ClearStorageRefusals(leaseId);
+            }
+            return result;
+        })
         .WithName("ReportWorkerInterrupted")
         .Produces(StatusCodes.Status204NoContent)
         .Produces<ApiError>(StatusCodes.Status401Unauthorized)
@@ -1271,6 +1329,8 @@ internal static class WorkerLeaseEndpoints
             OptimisarrDbContext db,
             FileOperationClaims claims,
             IHostEnvironment environment,
+            QueueDispatcher dispatcher,
+            WorkerUploadOptions uploadOptions,
             CancellationToken cancellationToken) =>
         {
             var result = await MutateLeaseAsync(leaseId, http, settings, db, cancellationToken,
@@ -1305,7 +1365,11 @@ internal static class WorkerLeaseEndpoints
                 });
             if (result is IStatusCodeHttpResult { StatusCode: StatusCodes.Status204NoContent })
             {
-                await WorkerResultEndpoints.TryCleanupReleasedStagingAsync(db, claims, environment, leaseId, cancellationToken);
+                WorkerResultEndpoints.ClearStorageRefusals(leaseId);
+                await WorkerResultEndpoints.TryCleanupReleasedStagingAsync(
+                    db, claims, environment, leaseId, cancellationToken,
+                    dispatcher.IsWorkDirectoryReserved,
+                    uploadOptions.ReleaseCleanupLockTimeout);
             }
             return result;
         })

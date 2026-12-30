@@ -50,4 +50,10 @@ internal static class WorkerProblems
                 : errorMessage;
         return $"Its candidate for {FileOf(relativePath, jobId)} failed verification: {reason.TrimEnd('.')}.";
     }
+
+    public static string StagingStorageLow(string? reason) =>
+        $"Server staging storage is below its free-space reserve, so remote claims are paused: {(string.IsNullOrWhiteSpace(reason) ? "insufficient free space" : reason.TrimEnd('.'))}.";
+
+    public static string StagingStorageUploadRefused(string? relativePath, int jobId, string? reason) =>
+        $"Server staging storage lacked free space for {FileOf(relativePath, jobId)}: {(string.IsNullOrWhiteSpace(reason) ? "below the configured free-space reserve" : reason.TrimEnd('.'))}.";
 }
