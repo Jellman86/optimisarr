@@ -6,6 +6,19 @@ public sealed record PairRequest(string? Server, string? Code);
 
 public static class DashboardHost
 {
+    public const string PermissionsPolicy = "camera=(), microphone=(), geolocation=()";
+    public const string ContentSecurityPolicy = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self'; object-src 'none'; frame-src 'none'; frame-ancestors 'none'; base-uri 'self'; form-action 'none'";
+
+    private static void ApplySecurityHeaders(IHeaderDictionary headers)
+    {
+        headers.CacheControl = "no-store";
+        headers.XContentTypeOptions = "nosniff";
+        headers.XFrameOptions = "DENY";
+        headers["Referrer-Policy"] = "no-referrer";
+        headers["Permissions-Policy"] = PermissionsPolicy;
+        headers.ContentSecurityPolicy = ContentSecurityPolicy;
+    }
+
     public static WebApplication Create(WorkerDashboard dashboard, string? urls = null)
     {
         var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions { Args = [] });
@@ -15,9 +28,12 @@ public static class DashboardHost
         var app = builder.Build();
         app.Use(async (context, next) =>
         {
-            context.Response.Headers.CacheControl = "no-store";
-            context.Response.Headers.XContentTypeOptions = "nosniff";
-            context.Response.Headers.ContentSecurityPolicy = "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'self'; form-action 'none'";
+            ApplySecurityHeaders(context.Response.Headers);
+            context.Response.OnStarting(() =>
+            {
+                ApplySecurityHeaders(context.Response.Headers);
+                return Task.CompletedTask;
+            });
             await next(context);
         });
         app.UseDefaultFiles();

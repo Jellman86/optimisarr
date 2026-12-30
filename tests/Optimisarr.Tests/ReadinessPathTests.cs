@@ -1,3 +1,4 @@
+using System.Net;
 using System.Text.Json.Nodes;
 
 namespace Optimisarr.Tests;
@@ -6,7 +7,7 @@ namespace Optimisarr.Tests;
 public sealed class ReadinessPathTests(AdminTokenAuthEndpointTests.TokenedApi api)
 {
     [Fact]
-    public async Task Readiness_checks_configured_work_and_quarantine_paths_instead_of_container_defaults()
+    public async Task Readiness_checks_configured_work_and_quarantine_paths_without_leaking_paths()
     {
         var root = Directory.CreateTempSubdirectory("optimisarr-readiness-").FullName;
         var work = Path.Combine(root, "work");
@@ -20,13 +21,19 @@ public sealed class ReadinessPathTests(AdminTokenAuthEndpointTests.TokenedApi ap
             Environment.SetEnvironmentVariable("OPTIMISARR_WORK_DIR", work);
             Environment.SetEnvironmentVariable("OPTIMISARR_TRASH_DIR", trash);
             using var client = api.CreateClient();
-            var body = await (await client.GetAsync("/api/ready")).Content.ReadAsStringAsync();
-            Assert.DoesNotContain("required path is not writable", body);
+            using var readyResponse = await client.GetAsync("/api/ready");
+            var readyBody = await readyResponse.Content.ReadAsStringAsync();
+            Assert.Equal(HttpStatusCode.OK, readyResponse.StatusCode);
+            Assert.Equal("ready", JsonNode.Parse(readyBody)!["status"]!.GetValue<string>());
 
             Directory.Delete(trash);
-            body = await (await client.GetAsync("/api/ready")).Content.ReadAsStringAsync();
-            var problem = JsonNode.Parse(body)!.AsObject();
-            Assert.Contains(trash, problem["detail"]!.GetValue<string>());
+            using var unreadyResponse = await client.GetAsync("/api/ready");
+            var unreadyBody = await unreadyResponse.Content.ReadAsStringAsync();
+            Assert.Equal(HttpStatusCode.ServiceUnavailable, unreadyResponse.StatusCode);
+            var problem = JsonNode.Parse(unreadyBody)!.AsObject();
+            Assert.Equal("Service is not ready.", problem["detail"]!.GetValue<string>());
+            Assert.DoesNotContain(trash, unreadyBody, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain(work, unreadyBody, StringComparison.OrdinalIgnoreCase);
         }
         finally
         {
