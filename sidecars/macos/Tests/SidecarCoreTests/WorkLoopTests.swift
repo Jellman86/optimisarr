@@ -1625,7 +1625,7 @@ struct MeasurementFlowTests {
             ffmpeg: URL(fileURLWithPath: "/usr/bin/true"),
             runner: FakeTranscodeRunner(),
             scratchRoot: root,
-            sleep: { _ in })
+            sleep: { _ in try await Task.sleep(nanoseconds: 1_000_000) })
 
         let outcome = await runner.execute(
             assignment(),
@@ -1649,7 +1649,7 @@ struct MeasurementFlowTests {
             ffmpeg: URL(fileURLWithPath: "/usr/bin/true"),
             runner: FakeTranscodeRunner(),
             scratchRoot: root,
-            sleep: { _ in })
+            sleep: { _ in try await Task.sleep(nanoseconds: 1_000_000) })
 
         let outcome = await runner.execute(
             assignment(),
