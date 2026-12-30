@@ -36,7 +36,7 @@ internal sealed record DiagnosticsEnvironment(
     bool ConfigWritable);
 
 /// <summary>
-/// Admin-only readiness breakdown mirroring the public /api/ready checks: database connectivity,
+/// Admin-only readiness breakdown covering database availability and query health,
 /// required writable paths (config, work, quarantine), and required media tools.
 /// </summary>
 internal sealed record DiagnosticsReadiness(

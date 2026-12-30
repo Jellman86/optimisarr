@@ -1,3 +1,5 @@
+using Microsoft.AspNetCore.Connections;
+
 namespace Optimisarr.Api.Security;
 
 /// <summary>
@@ -41,6 +43,10 @@ public static class SecurityHeaders
                 await next();
             }
             catch (OperationCanceledException) when (context.RequestAborted.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (ConnectionResetException)
             {
                 throw;
             }

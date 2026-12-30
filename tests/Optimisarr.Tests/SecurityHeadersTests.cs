@@ -3,6 +3,7 @@ using System.Net;
 using System.Net.Http.Headers;
 using System.Text.Json.Nodes;
 using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Connections;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.TestHost;
@@ -74,7 +75,9 @@ public sealed class SecurityHeadersTests(AdminTokenAuthEndpointTests.TokenedApi 
     [Fact]
     public async Task Middleware_preserves_stricter_endpoint_headers_and_hardens_unhandled_500_responses()
     {
+        var logs = new CapturingLoggerProvider();
         var builder = WebApplication.CreateBuilder();
+        builder.Logging.AddProvider(logs);
         builder.WebHost.UseTestServer();
         await using var app = builder.Build();
 
@@ -88,6 +91,10 @@ public sealed class SecurityHeadersTests(AdminTokenAuthEndpointTests.TokenedApi 
         {
             throw new InvalidOperationException("Sensitive failure at /var/secret/internal.db");
         });
+        app.MapGet("/reset", () =>
+        {
+            throw new ConnectionResetException("Peer reset connection.");
+        });
 
         await app.StartAsync();
         using var client = app.GetTestClient();
@@ -100,6 +107,10 @@ public sealed class SecurityHeadersTests(AdminTokenAuthEndpointTests.TokenedApi 
         Assert.Equal("no-referrer", Assert.Single(strict.Headers.GetValues("Referrer-Policy")));
         Assert.Equal(SecurityHeaders.PermissionsPolicy, Assert.Single(strict.Headers.GetValues("Permissions-Policy")));
 
+        await Assert.ThrowsAsync<ConnectionResetException>(() => client.GetAsync("/reset"));
+        Assert.DoesNotContain(logs.Entries, entry =>
+            entry.Category == "Optimisarr.Api.SecurityHeaders" && entry.Level == LogLevel.Error);
+
         using var boom = await client.GetAsync("/boom");
         var boomBody = await boom.Content.ReadAsStringAsync();
         Assert.Equal(HttpStatusCode.InternalServerError, boom.StatusCode);
@@ -107,6 +118,8 @@ public sealed class SecurityHeadersTests(AdminTokenAuthEndpointTests.TokenedApi 
         Assert.DoesNotContain("InvalidOperationException", boomBody, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("/var/secret/internal.db", boomBody, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("StackTrace", boomBody, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains(logs.Entries, entry =>
+            entry.Category == "Optimisarr.Api.SecurityHeaders" && entry.Level == LogLevel.Error);
     }
 
     [Fact]

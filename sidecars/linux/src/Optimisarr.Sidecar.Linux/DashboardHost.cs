@@ -1,4 +1,5 @@
 using System.Text.Json.Serialization;
+using Microsoft.AspNetCore.Connections;
 
 namespace Optimisarr.Sidecar.Linux;
 
@@ -47,6 +48,10 @@ public static class DashboardHost
                 await next(context);
             }
             catch (OperationCanceledException) when (context.RequestAborted.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (ConnectionResetException)
             {
                 throw;
             }

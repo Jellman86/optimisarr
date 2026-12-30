@@ -32,7 +32,10 @@ for _ in {1..30}; do
     boot_body="$(curl --fail --silent -D "$root/boot-headers.txt" "http://127.0.0.1:$port/theme-boot.js")"
     grep -qiE '^content-type:[[:space:]]*(text|application)/javascript' "$root/boot-headers.txt"
     printf '%s' "$boot_body" | grep -q 'optimisarr\.colourScheme'
-    ! printf '%s' "$boot_body" | grep -qi '<!doctype html'
+    if printf '%s' "$boot_body" | grep -qi '<!doctype html'; then
+      echo '/theme-boot.js returned HTML instead of JavaScript' >&2
+      exit 1
+    fi
 
     # Trace the synthetic commands: all inputs are fixed test fixtures and contain no secrets,
     # while a bare `sh -e` otherwise reports only exit 1 and hides which safety assertion failed.
