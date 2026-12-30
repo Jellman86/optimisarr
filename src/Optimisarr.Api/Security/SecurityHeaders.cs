@@ -61,8 +61,9 @@ public static class SecurityHeaders
                 var logger = context.RequestServices
                     .GetService<ILoggerFactory>()
                     ?.CreateLogger("Optimisarr.Api.SecurityHeaders");
-                logger?.LogError(exception, "Unhandled exception processing {Method} {Path}.",
-                    context.Request.Method, context.Request.Path);
+                var endpoint = context.GetEndpoint()?.DisplayName ?? "(unmatched)";
+                logger?.LogError(exception, "Unhandled exception processing endpoint {Endpoint} (request {TraceId}).",
+                    endpoint, context.TraceIdentifier);
 
                 context.Response.Clear();
                 Apply(context.Response.Headers);

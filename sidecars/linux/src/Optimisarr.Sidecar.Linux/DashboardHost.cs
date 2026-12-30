@@ -66,8 +66,9 @@ public static class DashboardHost
                 var logger = context.RequestServices
                     .GetService<ILoggerFactory>()
                     ?.CreateLogger("Optimisarr.Sidecar.Linux.DashboardHost");
-                logger?.LogError(exception, "Unhandled exception processing {Method} {Path}.",
-                    context.Request.Method, context.Request.Path);
+                var endpoint = context.GetEndpoint()?.DisplayName ?? "(unmatched)";
+                logger?.LogError(exception, "Unhandled exception processing endpoint {Endpoint} (request {TraceId}).",
+                    endpoint, context.TraceIdentifier);
 
                 context.Response.Clear();
                 ApplySecurityHeaders(context.Response.Headers);
