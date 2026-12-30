@@ -47,8 +47,16 @@ private let listing = """
 
 @Suite("Capability probing")
 struct CapabilityProberTests {
-    private func prober(_ runner: ScriptedRunner) -> CapabilityProber {
-        CapabilityProber(ffmpeg: URL(fileURLWithPath: "/fake/ffmpeg"), runner: runner)
+    private func probe(_ runner: ScriptedRunner, name: String = "Mac", maxConcurrency: Int = 1) async -> SidecarCapabilities {
+        let scratch = FileManager.default.temporaryDirectory
+            .appendingPathComponent("optimisarr-captest-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: scratch) }
+        return await CapabilityProber(
+            ffmpeg: URL(fileURLWithPath: "/fake/ffmpeg"),
+            runner: runner,
+            scratchDirectory: scratch,
+            native: nil
+        ).probe(name: name, maxConcurrency: maxConcurrency)
     }
 
     @Test("claims nothing at all when there is no ffmpeg to ask")
@@ -70,7 +78,7 @@ struct CapabilityProberTests {
             "hevc_videotoolbox": (0, ""),
         ])
 
-        let capabilities = await prober(runner).probe(name: "Mac", maxConcurrency: 2)
+        let capabilities = await probe(runner, name: "Mac", maxConcurrency: 2)
 
         #expect(capabilities.videoEncoders.contains("hevc_videotoolbox"))
         #expect(runner.probedEncoders.contains("hevc_videotoolbox"))
@@ -91,7 +99,7 @@ struct CapabilityProberTests {
             "libopus": (1, "Unknown encoder 'libopus'"),
         ])
 
-        let capabilities = await prober(runner).probe(name: "Mac")
+        let capabilities = await probe(runner, name: "Mac")
 
         #expect(capabilities.audioEncoders.contains("aac"))
         #expect(!capabilities.audioEncoders.contains("libopus"))
@@ -109,7 +117,7 @@ struct CapabilityProberTests {
             "libx265": (139, ""),
         ])
 
-        let capabilities = await prober(runner).probe(name: "Mac")
+        let capabilities = await probe(runner, name: "Mac")
 
         #expect(!capabilities.videoEncoders.contains("libx265"))
         #expect(capabilities.videoEncoders.contains("hevc_videotoolbox"))
@@ -125,7 +133,7 @@ struct CapabilityProberTests {
             "hevc_videotoolbox": (1, "Error opening encoder"),
         ])
 
-        let capabilities = await prober(runner).probe(name: "Mac")
+        let capabilities = await probe(runner, name: "Mac")
 
         #expect(!capabilities.videoEncoders.contains("hevc_videotoolbox"))
         #expect(capabilities.videoEncoders.contains("libx265"))
@@ -137,19 +145,19 @@ struct CapabilityProberTests {
             "encoders": (0, listing), "filters": (0, "libvmaf"), "hevc_videotoolbox": (0, ""),
         ])
 
-        #expect(await prober(runner).probe(name: "Mac").vmaf == .cpu)
+        #expect(await probe(runner, name: "Mac").vmaf == .cpu)
     }
 
     @Test("the v3.2.1 archive can report 3.2.0 in its score log")
     func acceptsUpstreamArchiveVersion() async {
         let runner = ScriptedRunner(["encoders": (0, listing), "filters": (0, "libvmaf"), "vmaf_v1.0.16_3d0h": (0, "old library")])
-        #expect(await prober(runner).probe(name: "Mac").vmaf == .cpu)
+        #expect(await probe(runner, name: "Mac").vmaf == .cpu)
     }
 
     @Test("missing v1 model scores prevent VMAF advertisement", arguments: ["vmaf_v1.0.16_3d0h", "vmaf_v1.0.16_1d5h_2160"])
     func refusesUnprovedV1(model: String) async {
         let runner = ScriptedRunner(["encoders": (0, listing), "filters": (0, "libvmaf"), model: (0, "no scores")])
-        #expect(await prober(runner).probe(name: "Mac").vmaf == .none)
+        #expect(await probe(runner, name: "Mac").vmaf == .none)
     }
 
     @Test("advertises no concurrency when it has no encoder to offer")
@@ -157,7 +165,7 @@ struct CapabilityProberTests {
         // Otherwise the server sees a live worker with capacity that it can never actually use.
         let runner = ScriptedRunner(["encoders": (0, " A....D aac  AAC"), "filters": (0, ""), "aac": (1, "Unavailable")])
 
-        let capabilities = await prober(runner).probe(name: "Mac", maxConcurrency: 4)
+        let capabilities = await probe(runner, name: "Mac", maxConcurrency: 4)
 
         #expect(capabilities.videoEncoders.isEmpty)
         #expect(capabilities.maxConcurrency == 0)
@@ -167,7 +175,7 @@ struct CapabilityProberTests {
     func failedListing() async {
         let runner = ScriptedRunner(["encoders": (1, "not found")])
 
-        #expect(await prober(runner).probe(name: "Mac").videoEncoders.isEmpty)
+        #expect(await probe(runner, name: "Mac").videoEncoders.isEmpty)
     }
 
     @Test("hardware decode is proved by a real round trip, not by the accelerator listing")
@@ -179,7 +187,7 @@ struct CapabilityProberTests {
             "decode": (0, ""),
         ])
 
-        let capabilities = await prober(runner).probe(name: "Mac")
+        let capabilities = await probe(runner, name: "Mac")
 
         #expect(capabilities.hardwareDecoders.contains("videotoolbox"))
     }
@@ -195,7 +203,7 @@ struct CapabilityProberTests {
             "decode": (1, "Failed to open decoder"),
         ])
 
-        #expect(await prober(runner).probe(name: "Mac").hardwareDecoders.isEmpty)
+        #expect(await probe(runner, name: "Mac").hardwareDecoders.isEmpty)
     }
 
     @Test("no hardware encoder means no hardware decode is claimed")
@@ -208,6 +216,73 @@ struct CapabilityProberTests {
             "hwaccels": (0, "Hardware acceleration methods:\nvideotoolbox"),
         ])
 
-        #expect(await prober(runner).probe(name: "Mac").hardwareDecoders.isEmpty)
+        #expect(await probe(runner, name: "Mac").hardwareDecoders.isEmpty)
+    }
+
+    @Test("default capability probe scratch uses Application Support in production and isolates test runs from shared $TMPDIR")
+    func isolatesDefaultScratchFromSharedTemp() async throws {
+        let fakeSupport = URL(fileURLWithPath: "/Users/example/Library/Application Support", isDirectory: true)
+        let fakeTemp = URL(fileURLWithPath: "/var/folders/example/T", isDirectory: true)
+        let productionRoot = CapabilityProber.defaultScratchDirectory(
+            isTestProcess: false, processIdentifier: 42, applicationSupport: fakeSupport, temporary: fakeTemp)
+        #expect(productionRoot.standardizedFileURL.path == "/Users/example/Library/Application Support/OptimisarrSidecar/capability-probe")
+
+        let fallbackRoot = CapabilityProber.defaultScratchDirectory(
+            isTestProcess: false, processIdentifier: 42, applicationSupport: nil, temporary: fakeTemp)
+        #expect(fallbackRoot.standardizedFileURL.path == "/var/folders/example/T/OptimisarrSidecar/capability-probe")
+
+        let defaultScratch = CapabilityProber.defaultScratchDirectory()
+        defer { try? FileManager.default.removeItem(at: defaultScratch) }
+        let helper = RecordingCapabilityHelper()
+        let native = NativeQualityCapabilityProber(tools: NativeQualityCapabilityTests.tools, helper: helper)
+        let runner = ScriptedRunner(["encoders": (0, listing), "filters": (0, "libvmaf"), "hevc_videotoolbox": (0, "")])
+        let prober = CapabilityProber(ffmpeg: NativeQualityCapabilityTests.tools.ffmpeg, runner: runner, native: native)
+
+        _ = await prober.probe(name: "Mac")
+
+        let probedRoot = try #require(helper.scratchRoot)
+        let sharedTemp = FileManager.default.temporaryDirectory.standardizedFileURL.path
+        let normalizedRoot = URL(fileURLWithPath: probedRoot).standardizedFileURL.path
+        #expect(normalizedRoot == defaultScratch.standardizedFileURL.path)
+        #expect(normalizedRoot != sharedTemp)
+        #expect(normalizedRoot.hasPrefix(sharedTemp + "/"))
+    }
+
+    @Test("probing creates a missing dedicated scratch directory and still reports positive free space")
+    func createsMissingScratchDirectoryAndReportsFreeSpace() async {
+        let missing = FileManager.default.temporaryDirectory
+            .appendingPathComponent("optimisarr-probe-missing-\(UUID().uuidString)/nested", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: missing.deletingLastPathComponent()) }
+        let runner = ScriptedRunner([
+            "encoders": (0, listing), "filters": (0, "libvmaf"),
+            "hevc_videotoolbox": (0, ""),
+            "hwaccels": (0, "Hardware acceleration methods:\nvideotoolbox"),
+            "decode": (0, ""),
+        ])
+        let prober = CapabilityProber(
+            ffmpeg: URL(fileURLWithPath: "/fake/ffmpeg"),
+            runner: runner,
+            scratchDirectory: missing,
+            native: nil
+        )
+
+        let capabilities = await prober.probe(name: "Mac")
+
+        #expect(capabilities.vmaf == .cpu)
+        #expect(capabilities.hardwareDecoders == ["videotoolbox"])
+        #expect(capabilities.freeScratchBytes > 0)
+        #expect(FileManager.default.fileExists(atPath: missing.path))
+    }
+}
+
+private final class RecordingCapabilityHelper: NativeQualityExchanging, @unchecked Sendable {
+    private let lock = NSLock()
+    private var root: String?
+    var scratchRoot: String? { lock.withLock { root } }
+    func exchange(request: Data, expectedJobId: Int?, report: @escaping @Sendable (NativeQualityEvent) -> Void) async throws -> NativeQualityReply {
+        let json = try JSONSerialization.jsonObject(with: request) as? [String: Any]
+        lock.withLock { root = json?["scratchRoot"] as? String }
+        return NativeQualityReply(type: "capabilities", jobId: nil, delivered: false, capacityBlocked: false,
+            capabilities: NativeQualityCapabilityTests.proof)
     }
 }

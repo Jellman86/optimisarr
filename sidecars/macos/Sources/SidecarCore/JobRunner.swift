@@ -444,6 +444,8 @@ public struct JobRunner: WorkExecutor {
         runner: TranscodeRunner = ProcessTranscodeRunner(),
         leadProbe: CommandRunner = ProcessCommandRunner(),
         scratchRoot: URL = JobRunner.defaultScratchRoot(),
+        capabilityScratchRoot: URL = CapabilityProber.defaultScratchDirectory(),
+        legacyScratchRoots: [URL] = [FileManager.default.temporaryDirectory],
         chunkBytes: Int64 = JobRunner.defaultChunkBytes,
         previewSampler: FramePreviewSampler? = CapabilityProber.bundledFfmpeg().map { FramePreviewSampler(ffmpeg: $0) },
         wantsPreviews: @escaping @Sendable () -> Bool = { false },
@@ -469,6 +471,7 @@ public struct JobRunner: WorkExecutor {
         self.client = client
         self.nativeRunner = nativeTools.map {
             NativeQualityJobRunner(client: client, tools: $0, helper: nativeHelper, scratchRoot: scratchRoot,
+                capabilityScratchRoot: capabilityScratchRoot, legacyScratchRoots: legacyScratchRoots,
                 settings: settings, memoryBudget: memoryBudget, runtime: nativeRuntime, availableMemory: availableMemory,
                 workspace: nativeWorkspace, ramFactory: nativeRamFactory, mountParent: nativeMountParent, availableScratch: availableScratchBytes)
         }

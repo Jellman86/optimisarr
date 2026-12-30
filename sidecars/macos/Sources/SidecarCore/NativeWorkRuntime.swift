@@ -90,7 +90,7 @@ public actor NativeWorkRuntime {
         self.openingTimeout = openingTimeout
     }
 
-    public func refresh(roots: [URL]) async -> NativeWorkReadiness {
+    public func refresh(roots: [URL], legacyRoots: [URL] = []) async -> NativeWorkReadiness {
         if active != nil { return .active }
         guard !maintaining, let registry = await load(), toolsAvailable else { return .blocked }
         if active != nil { return .active }
@@ -108,14 +108,23 @@ public actor NativeWorkRuntime {
                 guard result.busy == 0, result.deferred == 0, result.invalid == 0,
                       !result.scanLimited, result.nextOwner == nil else { return .blocked }
             }
+            for root in legacyRoots where visited.insert(root.standardizedFileURL.path).inserted {
+                do {
+                    let result = try await recover(root)
+                    guard result.busy == 0 else { return .blocked }
+                } catch {
+                    // Best-effort sweep of legacy pre-0.2.33 shared temp root; crowded or
+                    // unreadable shared temp directories do not block claims unless an owner is busy.
+                }
+            }
             ready = !Task.isCancelled
             accountingTrusted = ready
             return ready ? .ready : .blocked
         } catch { accountingTrusted = false; return .blocked }
     }
 
-    func begin(roots: [URL]) async -> NativeWorkAttempt? {
-        guard !Task.isCancelled, await refresh(roots: roots) == .ready,
+    func begin(roots: [URL], legacyRoots: [URL] = []) async -> NativeWorkAttempt? {
+        guard !Task.isCancelled, await refresh(roots: roots, legacyRoots: legacyRoots) == .ready,
               !Task.isCancelled, active == nil, !maintaining, let registry else { return nil }
         let id = UUID(); active = id
         return NativeWorkAttempt(id: id, registry: registry)

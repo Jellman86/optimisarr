@@ -69,7 +69,7 @@ struct NativeWorkRuntimeTests {
         #expect(await runtime.refresh(roots: []) == .ready)
     }
 
-    @Test("busy or incomplete legacy scans block a grant and are retried", arguments: ["busy", "deferred", "invalid", "limited", "cursor"])
+    @Test("busy or incomplete primary scans block a grant and are retried", arguments: ["busy", "deferred", "invalid", "limited", "cursor"])
     func incompleteRecovery(reason: String) async throws {
         let fixture = try NativeRuntimeTestFixture(); defer { fixture.close() }
         let scan = RuntimeScanFixture(reason)
@@ -80,6 +80,35 @@ struct NativeWorkRuntimeTests {
         #expect(await runtime.begin(roots: [root]) == nil)
         scan.clear()
         #expect(await runtime.refresh(roots: [root]) == .ready)
+        #expect(await runtime.allowsClaims())
+    }
+
+    @Test("legacy root clutter or errors do not block readiness", arguments: ["deferred", "invalid", "limited", "cursor", "throw"])
+    func legacyRootClutterIgnored(reason: String) async throws {
+        let fixture = try NativeRuntimeTestFixture(); defer { fixture.close() }
+        let primary = URL(fileURLWithPath: "/fixture-primary")
+        let legacy = URL(fileURLWithPath: "/fixture-legacy")
+        let scan = RuntimeScanFixture(reason, onlyRoot: legacy)
+        let runtime = fixture.runtime(recover: scan.recover)
+        #expect(await runtime.refresh(roots: [primary], legacyRoots: [legacy]) == .ready)
+        #expect(await runtime.allowsClaims())
+        let attempt = await runtime.begin(roots: [primary], legacyRoots: [legacy])
+        #expect(attempt != nil)
+        if let attempt { _ = await runtime.end(attempt, owner: nil) }
+    }
+
+    @Test("a busy pre-upgrade owner in a legacy root still blocks readiness until it finishes")
+    func legacyRootBusyStillBlocks() async throws {
+        let fixture = try NativeRuntimeTestFixture(); defer { fixture.close() }
+        let primary = URL(fileURLWithPath: "/fixture-primary")
+        let legacy = URL(fileURLWithPath: "/fixture-legacy")
+        let scan = RuntimeScanFixture("busy", onlyRoot: legacy)
+        let runtime = fixture.runtime(recover: scan.recover)
+        #expect(await runtime.refresh(roots: [primary], legacyRoots: [legacy]) == .blocked)
+        #expect(await !runtime.allowsClaims())
+        #expect(await runtime.begin(roots: [primary], legacyRoots: [legacy]) == nil)
+        scan.clear()
+        #expect(await runtime.refresh(roots: [primary], legacyRoots: [legacy]) == .ready)
         #expect(await runtime.allowsClaims())
     }
 
@@ -165,18 +194,25 @@ final class NativeRuntimeTestFixture: @unchecked Sendable {
 private final class RuntimeScanFixture: @unchecked Sendable {
     let gate = NSLock()
     var reason: String
-    init(_ reason: String) { self.reason = reason }
+    let onlyRoot: String?
+    init(_ reason: String, onlyRoot: URL? = nil) {
+        self.reason = reason
+        self.onlyRoot = onlyRoot?.standardizedFileURL.path
+    }
     func clear() { gate.withLock { reason = "" } }
     func recover(_ root: URL) async throws -> NativeScratchRecovery {
-        gate.withLock {
-            switch reason {
-            case "busy": NativeScratchRecovery(busy: 1)
-            case "deferred": NativeScratchRecovery(deferred: 1)
-            case "invalid": NativeScratchRecovery(invalid: 1)
-            case "limited": NativeScratchRecovery(scanLimited: true)
-            case "cursor": NativeScratchRecovery(nextOwner: "owner-11111111111111111111111111111111.json")
-            default: NativeScratchRecovery()
-            }
+        let current = gate.withLock { reason }
+        if let onlyRoot, root.standardizedFileURL.path != onlyRoot {
+            return NativeScratchRecovery()
+        }
+        switch current {
+        case "busy": return NativeScratchRecovery(busy: 1)
+        case "deferred": return NativeScratchRecovery(deferred: 1)
+        case "invalid": return NativeScratchRecovery(invalid: 1)
+        case "limited": return NativeScratchRecovery(scanLimited: true)
+        case "cursor": return NativeScratchRecovery(nextOwner: "owner-11111111111111111111111111111111.json")
+        case "throw": throw NativeQualityHostError()
+        default: return NativeScratchRecovery()
         }
     }
 }
