@@ -134,6 +134,7 @@ builder.Services.AddSingleton<ILoggerProvider>(services => services.GetRequiredS
 builder.Logging.AddFilter<LogFileLoggerProvider>("Optimisarr", LogLevel.Debug);
 builder.Services.AddHostedService<LogHousekeepingWorker>();
 builder.Services.AddSingleton(RemoteWorkersFeature.FromEnvironment());
+builder.Services.AddSingleton<WorkerUploadOptions>();
 builder.Services.AddScoped<SettingsStore>();
 builder.Services.AddScoped<ConfigPortabilityService>();
 builder.Services.AddSingleton<LibraryInventoryLocks>();

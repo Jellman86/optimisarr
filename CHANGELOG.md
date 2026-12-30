@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Bound remote worker candidate uploads per lease and upload generation across both single-shot (`POST /api/workers/leases/{leaseId}/result`) and resumable (`PATCH /api/workers/leases/{leaseId}/result`) transfers. Each lease now enforces a server-owned cumulative byte budget derived from its job contract (`CandidateUploadBudget`), replacing unbounded `[DisableRequestSizeLimit]` with a finite absolute route ceiling while permitting valid large files and intentionally expanding outputs (size-gate disabled, remuxes, lossless outputs, and super-resolution upscales). Uploads also enforce the configured staging free-space reserve (`507 Insufficient Storage`) and a bounded per-chunk idle read timeout (`408 Request Timeout`), reject over-limit transfers with `413 Payload Too Large` without growing staged files past the budget, and preserve D3b5 staging, seal, and deduplication-reservation fences with clean retry semantics. No migration.
+
 ## 0.2.32 - 2026-12-29
 
 - Drop the three empty legacy diagnostic capture tables (`DiagnosticEvents`, `DiagnosticWorkerReceipts`, and `DiagnosticCaptureSessions`) and remove their unused EF Core entities now that 0.2.31 has shipped the replacement per-job and worker log files (#677). Rolling back one release to 0.2.31 continues to work; rolling back directly to 0.2.30 or earlier is no longer supported after this migration. Migration: `DropDiagnosticCaptureTables` (idempotent).

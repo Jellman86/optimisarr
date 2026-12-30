@@ -1,10 +1,15 @@
 using System.Data.Common;
 using System.Security.Cryptography;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using Microsoft.EntityFrameworkCore;
 using Optimisarr.Api.Deduplication;
 using Optimisarr.Api.Library;
 using Optimisarr.Api.Queue;
+using Optimisarr.Api.Workers;
+using Optimisarr.Core.Domain;
+using Optimisarr.Core.Queue;
+using Optimisarr.Core.Workers;
 using Optimisarr.Data;
 
 namespace Optimisarr.Api.Endpoints;
@@ -13,14 +18,21 @@ internal static partial class WorkerResultEndpoints
 {
     internal const int UploadBufferBytes = 1024 * 1024;
 
+    private static readonly JsonSerializerOptions WorkJsonOptions = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        Converters = { new JsonStringEnumConverter() }
+    };
+
     internal sealed record UploadSnapshot(Guid LeaseId, int JobId, int MediaFileId, int Attempt,
         int LeaseAttempt, int WorkerId, string? SourceHash, string SourcePath, string? WorkOutputPath,
-        string? Extension, string StagingPath, string FinalPath)
+        string? Extension, string StagingPath, string FinalPath, CandidateUploadBudget? Budget = null)
     {
         public static UploadSnapshot Capture(IHostEnvironment environment, Job job, JobLease lease) =>
             new(lease.Id, job.Id, job.MediaFileId, job.ExecutionAttempt, lease.ExecutionAttempt, lease.WorkerId,
                 job.SourceSha256, job.MediaFile!.Path, job.WorkOutputPath, lease.OutputExtension,
-                StagingPathFor(environment, job, lease), FinalPathFor(environment, job, lease));
+                StagingPathFor(environment, job, lease), FinalPathFor(environment, job, lease),
+                ResolveBudget(job, lease));
 
         public string Binding => Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(
             new { Contract = 1, LeaseId, JobId, MediaFileId, Attempt, LeaseAttempt, WorkerId, SourceHash, SourcePath, WorkOutputPath, Extension, StagingPath, FinalPath }))).ToLowerInvariant();
@@ -28,7 +40,8 @@ internal static partial class WorkerResultEndpoints
         public bool Matches(Job job, JobLease lease) => job.Id == JobId && job.MediaFileId == MediaFileId
             && job.ExecutionAttempt == Attempt && lease.ExecutionAttempt == LeaseAttempt && lease.WorkerId == WorkerId
             && job.SourceSha256 == SourceHash && job.MediaFile!.Path == SourcePath
-            && job.WorkOutputPath == WorkOutputPath && lease.OutputExtension == Extension;
+            && job.WorkOutputPath == WorkOutputPath && lease.OutputExtension == Extension
+            && (Budget is null || ResolveBudget(job, lease)?.MaxBytes == Budget.MaxBytes);
 
         public bool Owns(string path) => path == StagingPath || (path.StartsWith(FinalPath + ".", StringComparison.Ordinal)
             && path.EndsWith(".partial", StringComparison.Ordinal) && path.Length == FinalPath.Length + 41
@@ -37,7 +50,96 @@ internal static partial class WorkerResultEndpoints
 
     internal sealed record UploadState(Guid Generation, string Path, long Bytes);
     internal sealed record UploadStarted(IResult? Refusal, UploadState? Upload);
-    private sealed record UploadStreamed(IResult? Refusal, long Bytes, string? Hash);
+    private sealed record UploadStreamed(
+        IResult? Refusal,
+        long Bytes,
+        string? Hash,
+        bool CleanupSingleShot = false,
+        string? WorkerProblem = null);
+
+    internal static CandidateUploadBudget? ResolveBudget(Job job, JobLease lease) =>
+        CandidateUploadBudget.Compute(BuildUploadContract(job, lease));
+
+    private static CandidateUploadContract BuildUploadContract(Job job, JobLease lease)
+    {
+        var fallbackSourceBytes = ResolveFallbackSourceBytes(job);
+        if (!string.IsNullOrWhiteSpace(lease.VerificationWorkJson))
+        {
+            try
+            {
+                var work = JsonSerializer.Deserialize<QueueDispatcher.JobWork?>(
+                    lease.VerificationWorkJson, WorkJsonOptions);
+                if (work is { } frozen)
+                {
+                    var sourceBytes = frozen.Original.SizeBytes > 0
+                        ? frozen.Original.SizeBytes
+                        : fallbackSourceBytes;
+                    var isRemux = (frozen.Spec.Kind == MediaKind.Video && frozen.Spec.VideoCodec is null)
+                        || (frozen.Spec.Kind == MediaKind.Audio
+                            && frozen.Spec.AudioTrimOnly?.Method == AudioTrimOnlyMethod.StreamCopy);
+                    var isLosslessOutput = frozen.Spec.ImageLossless
+                        || frozen.Spec.AudioTrimOnly?.Method == AudioTrimOnlyMethod.LosslessReencode
+                        || (frozen.Spec.AudioEncoder is not null && AudioTarget.IsLossless(frozen.Spec.AudioEncoder));
+                    return new CandidateUploadContract(
+                        SourceBytes: sourceBytes,
+                        FrozenMaxCandidateBytes: lease.MaxCandidateBytes,
+                        RequireSizeReduction: frozen.VerificationPolicy.RequireSizeReduction,
+                        IsDisposable: frozen.IsDisposable,
+                        Kind: frozen.Spec.Kind,
+                        IsRemux: isRemux,
+                        IsLosslessOutput: isLosslessOutput,
+                        IsSuperResolution: frozen.SuperResolution is not null || job.SuperResolutionApplied,
+                        SuperResolutionScale: frozen.SuperResolution?.Options.Scale ?? job.MediaFile?.Library?.SuperResolutionScale,
+                        MinimumSizeSavingPercent: frozen.VerificationPolicy.MinimumSizeSavingPercent);
+                }
+            }
+            catch (JsonException)
+            {
+                // Fall back to persisted lease/job/library columns when a legacy snapshot cannot parse.
+            }
+        }
+
+        var library = job.MediaFile?.Library;
+        var kind = job.MediaFile?.MediaKind ?? MediaKind.Video;
+        var isDisposable = job.Type is JobType.Preview or JobType.Calibration;
+        var requireReduction = lease.MaxCandidateBytes is not null || (library?.RequireSizeReduction ?? true);
+        var isRemuxFallback = kind == MediaKind.Video && string.IsNullOrWhiteSpace(job.VideoEncoder);
+        var isLosslessFallback = kind == MediaKind.Audio
+            && library?.AudioTargetCodec is { } audioTarget
+            && AudioTarget.IsLossless(audioTarget);
+
+        return new CandidateUploadContract(
+            SourceBytes: fallbackSourceBytes,
+            FrozenMaxCandidateBytes: lease.MaxCandidateBytes,
+            RequireSizeReduction: requireReduction,
+            IsDisposable: isDisposable,
+            Kind: kind,
+            IsRemux: isRemuxFallback,
+            IsLosslessOutput: isLosslessFallback,
+            IsSuperResolution: job.SuperResolutionApplied || (library?.SuperResolutionEnabled ?? false),
+            SuperResolutionScale: library?.SuperResolutionScale,
+            MinimumSizeSavingPercent: library?.MinimumSizeSavingPercent);
+    }
+
+    private static long ResolveFallbackSourceBytes(Job job)
+    {
+        if (job.SourceSizeBytes is > 0) return job.SourceSizeBytes.Value;
+        if (job.MediaFile?.SizeBytes is > 0) return job.MediaFile.SizeBytes;
+        var path = job.MediaFile?.Path;
+        if (!string.IsNullOrWhiteSpace(path))
+        {
+            try
+            {
+                if (File.Exists(path)) return new FileInfo(path).Length;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // Leave zero so CandidateUploadBudget fails closed when source size is unreadable.
+            }
+        }
+
+        return 0;
+    }
 
     private static IResult UploadChanged() => ApiErrors.Conflict("worker.result.uploadChanged",
         "This upload changed or is sealed for completion. Query its offset or retry completion before sending more bytes.");
@@ -46,6 +148,65 @@ internal static partial class WorkerResultEndpoints
         new ApiError("worker.result.offsetMismatch",
             $"The staged upload holds {actual} bytes, not {expected}; resume from {actual}.", new { bytes = actual }),
         statusCode: StatusCodes.Status409Conflict);
+
+    private static IResult BudgetUnavailable() => ApiErrors.Conflict("worker.result.budgetUnavailable",
+        "This lease has no valid source size or upload budget, so its candidate cannot be ingested safely.");
+
+    private static IResult PayloadTooLarge(long maxBytes, long stagedBytes, long? attemptedBytes = null) => Results.Json(
+        new ApiError(
+            "worker.result.payloadTooLarge",
+            $"The candidate upload exceeds this lease's {maxBytes:n0}-byte budget.",
+            Details: attemptedBytes is { } attempted
+                ? new { maxBytes, bytes = stagedBytes, attemptedBytes = attempted }
+                : new { maxBytes, bytes = stagedBytes }),
+        statusCode: StatusCodes.Status413PayloadTooLarge);
+
+    private static IResult InsufficientStorage(StagingSpaceDecision space) => Results.Json(
+        new ApiError(
+            "worker.result.insufficientStorage",
+            space.Reason ?? "Staging storage lacks the required free-space reserve for this upload.",
+            Details: new
+            {
+                availableBytes = space.AvailableBytes,
+                reserveBytes = space.ReserveBytes,
+                incomingBytes = space.IncomingBytes
+            }),
+        statusCode: StatusCodes.Status507InsufficientStorage);
+
+    private static IResult UploadTimeout(TimeSpan timeout, long stagedBytes) => Results.Json(
+        new ApiError(
+            "worker.result.uploadTimeout",
+            $"No candidate upload data arrived within the {timeout.TotalSeconds:0.#}-second idle read timeout.",
+            Details: new { bytes = stagedBytes, idleTimeoutSeconds = timeout.TotalSeconds }),
+        statusCode: StatusCodes.Status408RequestTimeout);
+
+    private static string BudgetExceededProblem(UploadSnapshot snapshot, long maxBytes) =>
+        $"Its candidate for {WorkerProblems.FileOf(snapshot.SourcePath, snapshot.JobId)} exceeded this lease's {maxBytes:n0}-byte upload budget and was refused.";
+
+    private static StagingSpaceDecision CheckStagingFreeSpace(
+        WorkerUploadOptions options,
+        string stagingPath,
+        long minFreeDiskBytes,
+        long incomingBytes)
+    {
+        var probeTarget = Path.GetDirectoryName(stagingPath) ?? stagingPath;
+        return CandidateUploadBudget.CheckFreeSpace(
+            options.AvailableFreeSpace(probeTarget),
+            minFreeDiskBytes,
+            incomingBytes);
+    }
+
+    private static TimeSpan ResolveEffectiveIdleTimeout(WorkerUploadOptions options, CandidateUploadBudget budget)
+    {
+        if (options.IdleReadTimeout <= TimeSpan.Zero)
+        {
+            return budget.IdleReadTimeout;
+        }
+
+        return options.IdleReadTimeout > CandidateUploadBudget.MaxIdleReadTimeout
+            ? CandidateUploadBudget.MaxIdleReadTimeout
+            : options.IdleReadTimeout;
+    }
 
     private static void ClearUpload(JobLease lease)
     {
@@ -59,7 +220,7 @@ internal static partial class WorkerResultEndpoints
     // callback also keeps buffered writes from escaping the SQLite writer and shared claims.
     private static async Task<IResult?> WithUploadWriteAsync(OptimisarrDbContext db, FileOperationClaims claims,
         UploadSnapshot snapshot, HttpRequest? http, SettingsStore? settings, string? path,
-        Func<JobLease, Task<IResult?>> mutate, CancellationToken token)
+        Func<JobLease, long, Task<IResult?>> mutate, CancellationToken token)
     {
         await using var write = await db.Database.BeginTransactionAsync(token);
         db.ChangeTracker.Clear();
@@ -72,6 +233,7 @@ internal static partial class WorkerResultEndpoints
         if (held is null) return ApiErrors.Conflict("dedupe.reserved",
             "This file is reserved by another operation. Resolve or finish that operation before delivering it.");
         JobLease lease;
+        long minFreeDiskBytes = 0;
         if (http is not null)
         {
             var current = await ResolveHeldLeaseAsync(snapshot.LeaseId, http, settings!, db, token, recordSeen: false);
@@ -79,6 +241,7 @@ internal static partial class WorkerResultEndpoints
             if (!snapshot.Matches(current.Job!, current.Lease!))
                 return ApiErrors.Conflict("worker.result.attemptEnded", "This assignment changed during delivery; the candidate was not accepted.");
             lease = current.Lease!;
+            minFreeDiskBytes = current.MinFreeDiskBytes;
         }
         else
         {
@@ -86,7 +249,7 @@ internal static partial class WorkerResultEndpoints
             if (current is null) return UploadChanged();
             lease = current;
         }
-        var result = await mutate(lease);
+        var result = await mutate(lease, minFreeDiskBytes);
         if (result is not null) return result;
         await db.SaveChangesAsync(token);
         await write.CommitAsync(token);
@@ -94,29 +257,52 @@ internal static partial class WorkerResultEndpoints
     }
 
     internal static async Task<UploadStarted> StartUploadAsync(OptimisarrDbContext db, FileOperationClaims claims,
-        UploadSnapshot snapshot, HttpRequest http, SettingsStore settings, bool singleShot, long offset, CancellationToken token)
+        UploadSnapshot snapshot, HttpRequest http, SettingsStore settings, bool singleShot, long offset,
+        CancellationToken token, WorkerUploadOptions? uploadOptions = null)
     {
         if (string.IsNullOrWhiteSpace(snapshot.Extension)) return new(ApiErrors.Conflict("worker.result.contractMissing",
             "That lease records no output container, so its candidate cannot be named safely."), null);
         if (string.IsNullOrWhiteSpace(snapshot.SourceHash)) return new(ApiErrors.Conflict("worker.result.evidenceMissing",
             "Fetch this assignment's source before uploading its candidate."), null);
+        var options = uploadOptions ?? WorkerUploadOptions.Default;
         UploadState? upload = null;
         var path = singleShot ? snapshot.FinalPath + $".{Guid.NewGuid():N}.partial" : snapshot.StagingPath;
-        var refusal = await WithUploadWriteAsync(db, claims, snapshot, http, settings, path, async lease =>
+        var refusal = await WithUploadWriteAsync(db, claims, snapshot, http, settings, path, async (lease, minFreeDiskBytes) =>
         {
             if (lease.ResultUploadSealedBytes is not null) return UploadChanged();
             if (lease.ResultUploadPath is { } previous && !snapshot.Owns(previous)) return UploadChanged();
+            var budget = snapshot.Budget ?? ResolveBudget(lease.Job!, lease);
+            if (budget is null) return BudgetUnavailable();
+            var declaredLength = http.ContentLength is > 0 ? http.ContentLength.Value : 0;
+
             if (!singleShot && lease.ResultUploadGeneration is { } generation)
             {
                 if (lease.ResultUploadBinding != snapshot.Binding) return UploadChanged();
                 if (lease.ResultUploadPath is not { } existing || !File.Exists(existing)) return UploadChanged();
                 var bytes = StagedBytes(existing);
                 if (bytes != offset) return OffsetMismatch(offset, bytes);
+                if (bytes > budget.MaxBytes) return PayloadTooLarge(budget.MaxBytes, bytes);
+                if (declaredLength > 0 && !CandidateUploadBudget.CanAppend(bytes, declaredLength, budget.MaxBytes))
+                {
+                    var attempted = bytes <= long.MaxValue - declaredLength ? bytes + declaredLength : long.MaxValue;
+                    return PayloadTooLarge(budget.MaxBytes, bytes, attempted);
+                }
+                var existingSpace = CheckStagingFreeSpace(options, existing, minFreeDiskBytes, declaredLength);
+                if (!existingSpace.Allowed) return InsufficientStorage(existingSpace);
                 upload = new(generation, existing, bytes);
                 return null;
             }
             var staged = singleShot ? 0 : StagedBytes(path);
             if (staged != offset) return OffsetMismatch(offset, staged);
+            if (staged > budget.MaxBytes) return PayloadTooLarge(budget.MaxBytes, staged);
+            if (declaredLength > 0 && !CandidateUploadBudget.CanAppend(staged, declaredLength, budget.MaxBytes))
+            {
+                var attempted = staged <= long.MaxValue - declaredLength ? staged + declaredLength : long.MaxValue;
+                return PayloadTooLarge(budget.MaxBytes, staged, attempted);
+            }
+            var space = CheckStagingFreeSpace(options, path, minFreeDiskBytes, declaredLength);
+            if (!space.Allowed) return InsufficientStorage(space);
+
             if (singleShot && lease.ResultUploadPath is { } old && File.Exists(old)) File.Delete(old);
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);
             // Legacy resumable staging is adopted without truncation. New single-shot names must
@@ -135,47 +321,146 @@ internal static partial class WorkerResultEndpoints
 
     internal static Task<IResult?> AppendUploadBufferAsync(OptimisarrDbContext db, FileOperationClaims claims,
         UploadSnapshot snapshot, UploadState upload, HttpRequest http, SettingsStore settings,
-        ReadOnlyMemory<byte> buffer, long offset, CancellationToken token) =>
-        WithUploadWriteAsync(db, claims, snapshot, http, settings, upload.Path, async lease =>
+        ReadOnlyMemory<byte> buffer, long offset, CancellationToken token, WorkerUploadOptions? uploadOptions = null)
+    {
+        var options = uploadOptions ?? WorkerUploadOptions.Default;
+        return WithUploadWriteAsync(db, claims, snapshot, http, settings, upload.Path, async (lease, minFreeDiskBytes) =>
         {
             if (lease.ResultUploadGeneration != upload.Generation || lease.ResultUploadPath != upload.Path
                 || lease.ResultUploadBinding != snapshot.Binding || lease.ResultUploadSealedBytes is not null) return UploadChanged();
             if (buffer.Length > UploadBufferBytes) throw new ArgumentOutOfRangeException(nameof(buffer));
             if (!File.Exists(upload.Path)) return UploadChanged();
+            var budget = snapshot.Budget ?? ResolveBudget(lease.Job!, lease);
+            if (budget is null) return BudgetUnavailable();
             await using var file = new FileStream(upload.Path, FileMode.Open, FileAccess.Write, FileShare.None, 1, useAsync: true);
             if (file.Length != offset) return OffsetMismatch(offset, file.Length);
+            if (!CandidateUploadBudget.CanAppend(file.Length, buffer.Length, budget.MaxBytes))
+            {
+                var attempted = file.Length <= long.MaxValue - buffer.Length ? file.Length + buffer.Length : long.MaxValue;
+                return PayloadTooLarge(budget.MaxBytes, file.Length, attempted);
+            }
+            var space = CheckStagingFreeSpace(options, upload.Path, minFreeDiskBytes, buffer.Length);
+            if (!space.Allowed) return InsufficientStorage(space);
             file.Position = offset;
             await file.WriteAsync(buffer, token);
             await file.FlushAsync(token);
             return null;
         }, token);
+    }
 
     private static async Task<UploadStreamed> StreamUploadAsync(OptimisarrDbContext db, FileOperationClaims claims,
-        UploadSnapshot snapshot, UploadState upload, HttpRequest http, SettingsStore settings, CancellationToken token)
+        UploadSnapshot snapshot, UploadState upload, HttpRequest http, SettingsStore settings,
+        WorkerUploadOptions uploadOptions, CancellationToken token)
     {
+        if (snapshot.Budget is not { } budget)
+        {
+            return new(BudgetUnavailable(), upload.Bytes, null);
+        }
+
+        var idleTimeout = ResolveEffectiveIdleTimeout(uploadOptions, budget);
         var buffer = new byte[UploadBufferBytes];
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         var offset = upload.Bytes;
-        int read;
-        while ((read = await http.Body.ReadAtLeastAsync(buffer, buffer.Length, throwOnEndOfStream: false, token)) > 0)
+        while (true)
         {
+            if (offset > budget.MaxBytes)
+            {
+                return new(
+                    PayloadTooLarge(budget.MaxBytes, offset),
+                    offset,
+                    null,
+                    CleanupSingleShot: true,
+                    WorkerProblem: BudgetExceededProblem(snapshot, budget.MaxBytes));
+            }
+
+            var remaining = budget.MaxBytes - offset;
+            // Read at most min(buffer.Length, remaining + 1) so an over-budget stream is rejected
+            // on the very first byte past the ceiling without buffering up to 1 MiB first.
+            var readLimit = remaining >= buffer.Length
+                ? buffer.Length
+                : (int)Math.Min(buffer.Length, remaining + 1);
+            var (read, timedOut) = await ReadBoundedChunkAsync(
+                http.Body, buffer.AsMemory(0, readLimit), idleTimeout, token);
+            if (timedOut)
+            {
+                return new(UploadTimeout(idleTimeout, offset), offset, null, CleanupSingleShot: true);
+            }
+
+            if (read == 0)
+            {
+                break;
+            }
+
+            if (!CandidateUploadBudget.CanAppend(offset, read, budget.MaxBytes))
+            {
+                var attempted = offset <= long.MaxValue - read ? offset + read : long.MaxValue;
+                return new(
+                    PayloadTooLarge(budget.MaxBytes, offset, attempted),
+                    offset,
+                    null,
+                    CleanupSingleShot: true,
+                    WorkerProblem: BudgetExceededProblem(snapshot, budget.MaxBytes));
+            }
+
             var refusal = await AppendUploadBufferAsync(db, claims, snapshot, upload, http, settings,
-                buffer.AsMemory(0, read), offset, token);
-            if (refusal is not null) return new(refusal, offset, null);
+                buffer.AsMemory(0, read), offset, token, uploadOptions);
+            if (refusal is not null)
+            {
+                var status = (refusal as IStatusCodeHttpResult)?.StatusCode;
+                var cleanupSingleShot = status is StatusCodes.Status413PayloadTooLarge
+                    or StatusCodes.Status507InsufficientStorage
+                    or StatusCodes.Status408RequestTimeout;
+                var problem = status == StatusCodes.Status413PayloadTooLarge
+                    ? BudgetExceededProblem(snapshot, budget.MaxBytes)
+                    : null;
+                return new(refusal, offset, null, CleanupSingleShot: cleanupSingleShot, WorkerProblem: problem);
+            }
+
             hash.AppendData(buffer.AsSpan(0, read));
             offset += read;
             // SQLite busy retries can otherwise let a fast local sender repeatedly reacquire the
             // writer. The measured 1 ms gap gives control-plane writers a turn outside all claims.
             await Task.Delay(1, token);
         }
+
         return new(null, offset, Convert.ToHexString(hash.GetHashAndReset()).ToLowerInvariant());
+    }
+
+    private static async Task<(int BytesRead, bool TimedOut)> ReadBoundedChunkAsync(
+        Stream body,
+        Memory<byte> destination,
+        TimeSpan idleTimeout,
+        CancellationToken requestToken)
+    {
+        using var idle = CancellationTokenSource.CreateLinkedTokenSource(requestToken);
+        idle.CancelAfter(idleTimeout);
+        var total = 0;
+        try
+        {
+            while (total < destination.Length)
+            {
+                var read = await body.ReadAsync(destination[total..], idle.Token);
+                if (read == 0)
+                {
+                    break;
+                }
+
+                total += read;
+            }
+
+            return (total, false);
+        }
+        catch (OperationCanceledException) when (!requestToken.IsCancellationRequested && idle.IsCancellationRequested)
+        {
+            return (0, true);
+        }
     }
 
     internal static async Task<UploadStarted> SealUploadAsync(OptimisarrDbContext db, FileOperationClaims claims,
         UploadSnapshot snapshot, HttpRequest http, SettingsStore settings, UploadState? expected, long? bytes, CancellationToken token)
     {
         UploadState? upload = null;
-        var refusal = await WithUploadWriteAsync(db, claims, snapshot, http, settings, expected?.Path, lease =>
+        var refusal = await WithUploadWriteAsync(db, claims, snapshot, http, settings, expected?.Path, (lease, _) =>
         {
             var path = lease.ResultUploadPath ?? snapshot.StagingPath;
             if (!snapshot.Owns(path)) return Task.FromResult<IResult?>(UploadChanged());
@@ -183,10 +468,13 @@ internal static partial class WorkerResultEndpoints
                 return Task.FromResult<IResult?>(UploadChanged());
             if (expected is not null && (lease.ResultUploadGeneration != expected.Generation || path != expected.Path))
                 return Task.FromResult<IResult?>(UploadChanged());
+            var budget = snapshot.Budget ?? ResolveBudget(lease.Job!, lease);
+            if (budget is null) return Task.FromResult<IResult?>(BudgetUnavailable());
             var staged = File.Exists(path) ? StagedBytes(path)
                 : lease.ResultUploadSealedBytes is not null && File.Exists(snapshot.FinalPath) ? StagedBytes(snapshot.FinalPath) : -1;
             if (staged < 0) return Task.FromResult<IResult?>(ApiErrors.Conflict("worker.result.nothingStaged",
                 "No chunks have been uploaded for this lease, so there is nothing to complete."));
+            if (staged > budget.MaxBytes) return Task.FromResult<IResult?>(PayloadTooLarge(budget.MaxBytes, staged));
             if (bytes is not null && staged != bytes || lease.ResultUploadSealedBytes is { } sealedBytes && sealedBytes != staged)
                 return Task.FromResult<IResult?>(UploadChanged());
             lease.ResultUploadGeneration ??= Guid.NewGuid();
@@ -207,7 +495,7 @@ internal static partial class WorkerResultEndpoints
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
         try
         {
-            await WithUploadWriteAsync(db, claims, snapshot, null, null, upload.Path, lease =>
+            await WithUploadWriteAsync(db, claims, snapshot, null, null, upload.Path, (lease, _) =>
             {
                 if (lease.ResultUploadGeneration != upload.Generation || lease.ResultUploadPath != upload.Path
                     || lease.ResultUploadSealedBytes is not null) return Task.FromResult<IResult?>(UploadChanged());
@@ -219,6 +507,31 @@ internal static partial class WorkerResultEndpoints
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or DbException or OperationCanceledException)
         {
             // The original transfer failure remains authoritative; retained staging is resumable.
+        }
+    }
+
+    private static async Task RecordWorkerProblemAsync(
+        OptimisarrDbContext db,
+        int workerId,
+        string message,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            var now = DateTimeOffset.UtcNow;
+            var truncated = message.Length > WorkerProblems.MaxLength
+                ? message[..WorkerProblems.MaxLength]
+                : message;
+            await db.Workers
+                .Where(row => row.Id == workerId)
+                .ExecuteUpdateAsync(setters => setters
+                    .SetProperty(row => row.LastProblem, truncated)
+                    .SetProperty(row => row.LastProblemAt, now),
+                    cancellationToken);
+        }
+        catch (Exception ex) when (ex is DbException or OperationCanceledException)
+        {
+            // Refusal status remains authoritative even if recording the worker card note fails.
         }
     }
 }

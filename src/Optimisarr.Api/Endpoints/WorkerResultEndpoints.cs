@@ -79,6 +79,7 @@ internal static partial class WorkerResultEndpoints
             OptimisarrDbContext db,
             FileOperationClaims claims,
             IHostEnvironment environment,
+            WorkerUploadOptions uploadOptions,
             CancellationToken cancellationToken) =>
         {
             using var uploadLock = await LeaseUploadLock.AcquireAsync(leaseId, cancellationToken);
@@ -102,17 +103,57 @@ internal static partial class WorkerResultEndpoints
             }
 
             var snapshot = UploadSnapshot.Capture(environment, job, lease);
-            var start = await StartUploadAsync(db, claims, snapshot, http, settings, singleShot: true, 0, cancellationToken);
-            if (start.Refusal is { } startRefusal) return startRefusal;
+            if (snapshot.Budget is not { } budget)
+            {
+                return BudgetUnavailable();
+            }
+
+            if (http.ContentLength is { } declaredLength && declaredLength > budget.MaxBytes)
+            {
+                WorkerProblems.Record(worker, BudgetExceededProblem(snapshot, budget.MaxBytes), DateTimeOffset.UtcNow);
+                await db.SaveChangesAsync(cancellationToken);
+                return PayloadTooLarge(budget.MaxBytes, 0, declaredLength);
+            }
+
+            var upfrontSpace = CheckStagingFreeSpace(
+                uploadOptions,
+                snapshot.FinalPath,
+                resolved.MinFreeDiskBytes,
+                http.ContentLength is > 0 ? http.ContentLength.Value : 0);
+            if (!upfrontSpace.Allowed)
+            {
+                return InsufficientStorage(upfrontSpace);
+            }
+
+            var start = await StartUploadAsync(db, claims, snapshot, http, settings, singleShot: true, 0, cancellationToken, uploadOptions);
+            if (start.Refusal is { } startRefusal)
+            {
+                if ((startRefusal as IStatusCodeHttpResult)?.StatusCode == StatusCodes.Status413PayloadTooLarge)
+                {
+                    await RecordWorkerProblemAsync(db, worker.Id, BudgetExceededProblem(snapshot, budget.MaxBytes), cancellationToken);
+                }
+                return startRefusal;
+            }
             var upload = start.Upload!;
             try
             {
-                var streamed = await StreamUploadAsync(db, claims, snapshot, upload, http, settings, cancellationToken);
-                if (streamed.Refusal is { } streamRefusal) return streamRefusal;
+                var streamed = await StreamUploadAsync(db, claims, snapshot, upload, http, settings, uploadOptions, cancellationToken);
+                if (streamed.Refusal is { } streamRefusal)
+                {
+                    if (streamed.CleanupSingleShot)
+                    {
+                        await CleanupInterruptedUploadAsync(db, claims, snapshot, upload);
+                    }
+                    if (streamed.WorkerProblem is { } problem)
+                    {
+                        await RecordWorkerProblemAsync(db, worker.Id, problem, cancellationToken);
+                    }
+                    return streamRefusal;
+                }
                 var sealedUpload = await SealUploadAsync(db, claims, snapshot, http, settings, upload, streamed.Bytes, cancellationToken);
                 if (sealedUpload.Refusal is { } sealRefusal) return sealRefusal;
                 return await AcceptAsync(db, claims, worker, lease, job, upload.Path, snapshot.FinalPath,
-                    streamed.Bytes, streamed.Hash!, claimedCandidate, http, settings, cancellationToken, upload.Generation, snapshot.Binding);
+                    streamed.Bytes, streamed.Hash!, claimedCandidate, http, settings, cancellationToken, upload.Generation, snapshot.Binding, budget);
             }
             catch
             {
@@ -122,12 +163,18 @@ internal static partial class WorkerResultEndpoints
 
         })
         .WithName("DeliverResult")
-        // A candidate is a whole film. Kestrel's default 30 MB body cap exists for form posts, and
-        // the first real delivery from a Mac hit it; the body streams to disk in bounded chunks
-        // above, so lifting the cap here keeps memory bounded. Found by the live work-loop test.
-        .WithMetadata(new DisableRequestSizeLimitAttribute())
+        // A candidate is a whole film, so Kestrel's default 30 MB body cap is lifted to a
+        // documented, finite absolute ceiling rather than remaining unbounded; the per-lease
+        // cumulative byte budget enforces the tighter contract ceiling during streaming.
+        .WithMetadata(new RequestSizeLimitAttribute(CandidateUploadBudget.AbsoluteCeilingBytes))
         .Produces<ResultAcceptedDto>(StatusCodes.Status202Accepted)
-        .Produces<ApiError>(StatusCodes.Status401Unauthorized);
+        .Produces<ApiError>(StatusCodes.Status400BadRequest)
+        .Produces<ApiError>(StatusCodes.Status401Unauthorized)
+        .Produces<ApiError>(StatusCodes.Status403Forbidden)
+        .Produces<ApiError>(StatusCodes.Status408RequestTimeout)
+        .Produces<ApiError>(StatusCodes.Status409Conflict)
+        .Produces<ApiError>(StatusCodes.Status413PayloadTooLarge)
+        .Produces<ApiError>(StatusCodes.Status507InsufficientStorage);
 
         // The resumable form of the same delivery, for a multi-gigabyte candidate over a link
         // that drops. The worker appends in bounded chunks at the offset the server confirms,
@@ -172,6 +219,7 @@ internal static partial class WorkerResultEndpoints
             OptimisarrDbContext db,
             FileOperationClaims claims,
             IHostEnvironment environment,
+            WorkerUploadOptions uploadOptions,
             CancellationToken cancellationToken) =>
         {
             using var uploadLock = await LeaseUploadLock.AcquireAsync(leaseId, cancellationToken);
@@ -188,18 +236,42 @@ internal static partial class WorkerResultEndpoints
             }
 
             var snapshot = UploadSnapshot.Capture(environment, resolved.Job!, resolved.Lease!);
-            var start = await StartUploadAsync(db, claims, snapshot, http, settings, singleShot: false, offset.Value, cancellationToken);
-            if (start.Refusal is { } startRefusal) return startRefusal;
-            var streamed = await StreamUploadAsync(db, claims, snapshot, start.Upload!, http, settings, cancellationToken);
-            return streamed.Refusal ?? Results.Ok(new UploadOffsetDto(streamed.Bytes));
+            if (snapshot.Budget is not { } budget)
+            {
+                return BudgetUnavailable();
+            }
+
+            var start = await StartUploadAsync(db, claims, snapshot, http, settings, singleShot: false, offset.Value, cancellationToken, uploadOptions);
+            if (start.Refusal is { } startRefusal)
+            {
+                if ((startRefusal as IStatusCodeHttpResult)?.StatusCode == StatusCodes.Status413PayloadTooLarge)
+                {
+                    await RecordWorkerProblemAsync(db, resolved.Worker!.Id, BudgetExceededProblem(snapshot, budget.MaxBytes), cancellationToken);
+                }
+                return startRefusal;
+            }
+            var streamed = await StreamUploadAsync(db, claims, snapshot, start.Upload!, http, settings, uploadOptions, cancellationToken);
+            if (streamed.Refusal is { } streamRefusal)
+            {
+                if (streamed.WorkerProblem is { } problem)
+                {
+                    await RecordWorkerProblemAsync(db, resolved.Worker!.Id, problem, cancellationToken);
+                }
+                return streamRefusal;
+            }
+            return Results.Ok(new UploadOffsetDto(streamed.Bytes));
 
         })
         .WithName("AppendResultChunk")
-        .WithMetadata(new DisableRequestSizeLimitAttribute())
+        .WithMetadata(new RequestSizeLimitAttribute(CandidateUploadBudget.AbsoluteCeilingBytes))
         .Produces<UploadOffsetDto>()
         .Produces<ApiError>(StatusCodes.Status400BadRequest)
         .Produces<ApiError>(StatusCodes.Status401Unauthorized)
-        .Produces<ApiError>(StatusCodes.Status409Conflict);
+        .Produces<ApiError>(StatusCodes.Status403Forbidden)
+        .Produces<ApiError>(StatusCodes.Status408RequestTimeout)
+        .Produces<ApiError>(StatusCodes.Status409Conflict)
+        .Produces<ApiError>(StatusCodes.Status413PayloadTooLarge)
+        .Produces<ApiError>(StatusCodes.Status507InsufficientStorage);
 
         app.MapPost("/api/workers/leases/{leaseId:guid}/result/complete", async (
             Guid leaseId,
@@ -231,22 +303,28 @@ internal static partial class WorkerResultEndpoints
             }
 
             var snapshot = UploadSnapshot.Capture(environment, job, lease);
+            if (snapshot.Budget is not { } budget)
+            {
+                return BudgetUnavailable();
+            }
+
             var seal = await SealUploadAsync(db, claims, snapshot, http, settings, null, null, cancellationToken);
             if (seal.Refusal is { } sealRefusal) return sealRefusal;
             var upload = seal.Upload!;
             var hashPath = File.Exists(upload.Path) ? upload.Path : snapshot.FinalPath;
             var (written, actualHash) = await HashFileAsync(hashPath, cancellationToken);
             return await AcceptAsync(db, claims, worker, lease, job, upload.Path, snapshot.FinalPath,
-                written, actualHash, claimedCandidate, http, settings, cancellationToken, upload.Generation, snapshot.Binding);
+                written, actualHash, claimedCandidate, http, settings, cancellationToken, upload.Generation, snapshot.Binding, budget);
 
         })
         .WithName("CompleteResultUpload")
         .Produces<ResultAcceptedDto>(StatusCodes.Status202Accepted)
         .Produces<ApiError>(StatusCodes.Status401Unauthorized)
-        .Produces<ApiError>(StatusCodes.Status409Conflict);
+        .Produces<ApiError>(StatusCodes.Status409Conflict)
+        .Produces<ApiError>(StatusCodes.Status413PayloadTooLarge);
     }
 
-    private sealed record ResolvedLease(IResult? Refusal, Worker? Worker, JobLease? Lease, Job? Job);
+    private sealed record ResolvedLease(IResult? Refusal, Worker? Worker, JobLease? Lease, Job? Job, long MinFreeDiskBytes = 0);
 
     /// <summary>
     /// The checks every delivery route shares, in the order chosen for what each protects:
@@ -261,7 +339,8 @@ internal static partial class WorkerResultEndpoints
         OptimisarrDbContext db,
         CancellationToken cancellationToken, bool recordSeen = true)
     {
-        if (await WorkerGate.RefusedAsync(settings, cancellationToken) is { } refused)
+        var (refused, queue) = await WorkerGate.CheckAsync(settings, cancellationToken);
+        if (refused is not null)
         {
             return new ResolvedLease(refused, null, null, null);
         }
@@ -275,6 +354,7 @@ internal static partial class WorkerResultEndpoints
         var lease = await db.JobLeases
             .Include(l => l.Job)
             .ThenInclude(job => job!.MediaFile)
+            .ThenInclude(file => file!.Library)
             .FirstOrDefaultAsync(l => l.Id == leaseId, cancellationToken);
         if (lease is null)
         {
@@ -332,7 +412,7 @@ internal static partial class WorkerResultEndpoints
             }
         }
 
-        return new ResolvedLease(null, worker, lease, job);
+        return new ResolvedLease(null, worker, lease, job, queue!.MinFreeDiskBytes);
     }
 
     /// <summary>
@@ -381,7 +461,7 @@ internal static partial class WorkerResultEndpoints
         string claimedCandidate,
         HttpRequest http,
         SettingsStore settings,
-        CancellationToken cancellationToken, Guid generation, string binding)
+        CancellationToken cancellationToken, Guid generation, string binding, CandidateUploadBudget? budget = null)
     {
         // A crash can leave a promoted file with an uncommitted lease. Hash that file before
         // reserving the writer as well. The persisted generation/seal excludes appends across coordinators.
@@ -413,6 +493,9 @@ internal static partial class WorkerResultEndpoints
         }
         var currentLease = current.Lease!;
         var currentJob = current.Job!;
+        var activeBudget = budget ?? ResolveBudget(currentJob, currentLease);
+        if (activeBudget is null) return BudgetUnavailable();
+        if (written > activeBudget.MaxBytes) return PayloadTooLarge(activeBudget.MaxBytes, written);
         if (currentLease.ResultUploadGeneration != generation || currentLease.ResultUploadPath != stagingPath
             || currentLease.ResultUploadBinding != binding
             || currentLease.ResultUploadSealedBytes != written
