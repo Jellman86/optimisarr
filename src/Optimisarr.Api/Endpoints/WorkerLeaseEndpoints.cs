@@ -279,11 +279,13 @@ internal static class WorkerLeaseEndpoints
             // The encoder catalogue drops VideoToolbox below protocol 15, so such a Mac would move to
             // software without a word. Say it on the worker's card, once, until it updates.
             if (capabilities.ProtocolVersion < WorkerProtocol.KeyframeIntervalVersion
-                && capabilities.VideoEncoders.Any(encoder => encoder.EndsWith("_videotoolbox", StringComparison.Ordinal))
-                && worker.LastProblem != WorkerProblems.OlderVideoToolbox)
+                && capabilities.VideoEncoders.Any(encoder => encoder.EndsWith("_videotoolbox", StringComparison.Ordinal)))
             {
-                WorkerProblems.Record(worker, WorkerProblems.OlderVideoToolbox, now);
-                await db.SaveChangesAsync(cancellationToken);
+                if (worker.LastProblem != WorkerProblems.OlderVideoToolbox)
+                {
+                    WorkerProblems.Record(worker, WorkerProblems.OlderVideoToolbox, now);
+                    await db.SaveChangesAsync(cancellationToken);
+                }
                 recordedOtherProblemThisPoll = true;
             }
             // Super-resolution work never leaves this server; one read per claim poll is enough
@@ -456,32 +458,10 @@ internal static class WorkerLeaseEndpoints
                         continue;
                     }
 
-                    // A source whose own picture stops well short of its audio fails verification
-                    // whatever encodes it. Checked here, where a worker would otherwise download it and
-                    // spend the whole encode first; cached per source, so each poll costs nothing more.
-                    if (job.Type == JobType.Normal
-                        && job.MediaFile.MediaKind == MediaKind.Video
-                        && await dispatcher.HeldBySourceTimelineAsync(job.Id, job.MediaFile.Path, cancellationToken))
-                    {
-                        skipped++;
-                        lastReason = "The source timeline requires review before encoding.";
-                        continue;
-                    }
-
-                    // The same save-folder refusal the local dispatcher makes, before a worker
-                    // downloads the source and spends the whole encode only to be refused at finish.
-                    if (job.Type == JobType.Normal && await dispatcher.RefusedForSaveFolderAsync(job.Id, cancellationToken))
-                    {
-                        skipped++;
-                        lastReason = "The library's folder for optimised files can't be used.";
-                        db.Entry(job).State = EntityState.Detached;
-                        continue;
-                    }
-
                     // Cheap pre-preparation staging headroom check from already-loaded file and
-                    // library fields so a long queue under low staging space does not ffprobe
-                    // every candidate and time out the worker's claim request. The post-preparation
-                    // and claimCommitGate checks remain authoritative.
+                    // library fields so a long queue under low staging space does not run
+                    // source-timeline or preparation ffprobes on every candidate and time out
+                    // the worker's claim request. Post-preparation and claimCommitGate remain authoritative.
                     if (effectiveAvailableStagingBytes is { } preAvailableStaging)
                     {
                         long preRequiredStagingBytes;
@@ -515,6 +495,28 @@ internal static class WorkerLeaseEndpoints
                                 queueSettings.MinFreeDiskBytes);
                             continue;
                         }
+                    }
+
+                    // A source whose own picture stops well short of its audio fails verification
+                    // whatever encodes it. Checked here, where a worker would otherwise download it and
+                    // spend the whole encode first; cached per source, so each poll costs nothing more.
+                    if (job.Type == JobType.Normal
+                        && job.MediaFile.MediaKind == MediaKind.Video
+                        && await dispatcher.HeldBySourceTimelineAsync(job.Id, job.MediaFile.Path, cancellationToken))
+                    {
+                        skipped++;
+                        lastReason = "The source timeline requires review before encoding.";
+                        continue;
+                    }
+
+                    // The same save-folder refusal the local dispatcher makes, before a worker
+                    // downloads the source and spends the whole encode only to be refused at finish.
+                    if (job.Type == JobType.Normal && await dispatcher.RefusedForSaveFolderAsync(job.Id, cancellationToken))
+                    {
+                        skipped++;
+                        lastReason = "The library's folder for optimised files can't be used.";
+                        db.Entry(job).State = EntityState.Detached;
+                        continue;
                     }
 
                     // Preparation remains authoritative, including fresh source facts and policy.
@@ -650,13 +652,13 @@ internal static class WorkerLeaseEndpoints
                                 db.Entry(job).State = EntityState.Detached;
                                 return new ClaimAttempt(null);
                             }
+                            // Read held-lease commitments before re-probing free space inside the
+                            // serialized claim commit gate so a chunk landing between the two reads
+                            // errs conservatively rather than overstating available staging headroom.
+                            var committedNow = await ComputeCommittedStagingBytesAsync(db, cancellationToken);
                             if (uploadOptions.AvailableFreeSpace(stagingRoot) is { } freeNow)
                             {
-                                // Re-probe staging free space and held-lease commitments inside the
-                                // serialized claim commit gate so concurrent uploads and competing
-                                // claims cannot double-book the last available staging headroom.
                                 stagingFreeBytes = freeNow;
-                                var committedNow = await ComputeCommittedStagingBytesAsync(db, cancellationToken);
                                 var effectiveNow = Math.Max(0L, freeNow - committedNow);
                                 if (!CandidateUploadBudget.CheckFreeSpace(effectiveNow, queueSettings.MinFreeDiskBytes, requiredStagingBytes).Allowed)
                                 {

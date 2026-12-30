@@ -11,13 +11,17 @@ using Microsoft.AspNetCore.Hosting.Server.Features;
 using Microsoft.AspNetCore.Server.Kestrel.Core;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Logging;
 using Optimisarr.Api.Deduplication;
 using Optimisarr.Api.Endpoints;
 using Optimisarr.Api.Library;
 using Optimisarr.Api.Queue;
 using Optimisarr.Api.Workers;
+using Optimisarr.Core.Domain;
+using Optimisarr.Core.Library;
 using Optimisarr.Core.Queue;
+using Optimisarr.Core.Verification;
 using Optimisarr.Core.Workers;
 using Optimisarr.Data;
 using Optimisarr.Sidecar.Core.Session;
@@ -1249,69 +1253,109 @@ public sealed partial class WorkerResultUploadTests
     {
         await EnableRemoteWorkers();
         const string workerName = "Precheck low staging";
-        using var worker = await PairWorker(workerName);
-        var uploadOptions = _api.Services.GetRequiredService<WorkerUploadOptions>();
-        var originalProbe = uploadOptions.AvailableFreeSpace;
+        using var pairedWorker = await PairWorker(workerName);
+        var workerCredential = pairedWorker.DefaultRequestHeaders.Authorization!;
 
-        try
+        // Queue 20 Normal video jobs backed by 20 MiB files. Under 0 B free staging space,
+        // the pre-check must skip every job before source-timeline preflight or preparation
+        // ffprobe ever runs.
+        for (var i = 0; i < 20; i++)
         {
-            // Queue 20 Normal jobs backed by unprobable zero-filled files whose metadata records
-            // 20 MiB. If claim called PrepareRemoteWorkAsync before the pre-check, ffprobe would
-            // run on all 20 files and fail with a probe error instead of recording StagingStorageLow.
-            for (var i = 0; i < 20; i++)
-            {
-                await QueueSizedJobAsync(20L * 1024 * 1024, $"precheck-{i:D2}.mkv");
-            }
+            await QueueSizedJobAsync(20L * 1024 * 1024, $"precheck-{i:D2}.mkv", kind: MediaKind.Video);
+        }
 
-            uploadOptions.AvailableFreeSpace = _ => 0;
-            using (var blocked = await worker.PostAsJsonAsync("/api/workers/claim", new { }))
-            {
-                Assert.Equal(HttpStatusCode.NoContent, blocked.StatusCode);
-            }
+        var countingProbe = new CountingMediaProbe(_api.Services.GetRequiredService<IMediaProbeService>());
+        var countingPreflight = new CountingTimelinePreflight(_api.Services.GetRequiredService<ISourceTimelinePreflight>());
 
-            using (var workers = await Admin().GetAsync("/api/workers"))
-            {
-                var card = (await workers.Content.ReadFromJsonAsync<JsonElement>())
-                    .EnumerateArray()
-                    .Single(w => w.GetProperty("name").GetString() == workerName
-                        && w.GetProperty("revokedAt").ValueKind == JsonValueKind.Null);
-                var problem = card.GetProperty("lastProblem").GetString()!;
-                Assert.Contains("staging storage", problem, StringComparison.OrdinalIgnoreCase);
-                Assert.Contains("20 MiB", problem, StringComparison.OrdinalIgnoreCase);
-            }
+        await using var countedHost = _api.WithWebHostBuilder(builder => builder.ConfigureServices(services =>
+        {
+            services.RemoveAll<IMediaProbeService>();
+            services.AddSingleton<IMediaProbeService>(countingProbe);
+            services.RemoveAll<ISourceTimelinePreflight>();
+            services.AddSingleton<ISourceTimelinePreflight>(countingPreflight);
+            services.RemoveAll<WorkerUploadOptions>();
+            services.AddSingleton(new WorkerUploadOptions { AvailableFreeSpace = static _ => 0 });
+        }));
 
-            // A pre-protocol-15 VideoToolbox worker records OlderVideoToolbox on the same poll and
-            // must not have it overwritten by the staging storage message during that poll.
-            const string oldMacName = "Older macOS precheck";
-            using var oldMac = await PairWorker(oldMacName);
-            using (var scope = _api.Services.CreateScope())
+        using var worker = countedHost.CreateClient();
+        worker.DefaultRequestHeaders.Authorization = workerCredential;
+        using var admin = countedHost.CreateClient();
+        admin.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", AdminTokenAuthEndpointTests.TokenedApi.Token);
+
+        using (var blocked = await worker.PostAsJsonAsync("/api/workers/claim", new { }))
+        {
+            Assert.Equal(HttpStatusCode.NoContent, blocked.StatusCode);
+        }
+
+        Assert.Equal(0, countingPreflight.Calls);
+        Assert.Equal(0, countingProbe.Calls);
+
+        using (var workers = await admin.GetAsync("/api/workers"))
+        {
+            var card = (await workers.Content.ReadFromJsonAsync<JsonElement>())
+                .EnumerateArray()
+                .Single(w => w.GetProperty("name").GetString() == workerName
+                    && w.GetProperty("revokedAt").ValueKind == JsonValueKind.Null);
+            var problem = card.GetProperty("lastProblem").GetString()!;
+            Assert.Contains("staging storage", problem, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("20 MiB", problem, StringComparison.OrdinalIgnoreCase);
+        }
+
+        // A pre-protocol-15 VideoToolbox worker records OlderVideoToolbox on its first poll and
+        // preserves it on later polls even when ClaimHistory.ShouldExplain is true again.
+        for (var preExisting = 0; preExisting < 2; preExisting++)
+        {
+            var oldMacName = preExisting == 0 ? "Older macOS precheck new" : "Older macOS precheck existing";
+            using var pairedOldMac = await PairWorker(oldMacName);
+            var oldMacCredential = pairedOldMac.DefaultRequestHeaders.Authorization!;
+            using (var scope = countedHost.Services.CreateScope())
             {
                 var db = scope.ServiceProvider.GetRequiredService<OptimisarrDbContext>();
                 var row = await db.Workers.SingleAsync(w => w.Name == oldMacName && w.RevokedAt == null);
                 row.ProtocolVersion = Optimisarr.Core.Workers.WorkerProtocol.KeyframeIntervalVersion - 1;
                 row.VideoEncoders = "hevc_videotoolbox,libx265";
-                row.LastProblem = null;
-                row.LastProblemAt = null;
+                row.LastProblem = preExisting == 0 ? null : WorkerProblems.OlderVideoToolbox;
+                row.LastProblemAt = preExisting == 0 ? null : DateTimeOffset.UtcNow.AddHours(-2);
                 await db.SaveChangesAsync();
             }
 
-            using (var blockedOldMac = await oldMac.PostAsJsonAsync("/api/workers/claim", new { }))
-            {
-                Assert.Equal(HttpStatusCode.NoContent, blockedOldMac.StatusCode);
-            }
+            using var oldMac = countedHost.CreateClient();
+            oldMac.DefaultRequestHeaders.Authorization = oldMacCredential;
 
-            using (var workers = await Admin().GetAsync("/api/workers"))
-            {
-                var card = (await workers.Content.ReadFromJsonAsync<JsonElement>())
-                    .EnumerateArray()
-                    .Single(w => w.GetProperty("name").GetString() == oldMacName
-                        && w.GetProperty("revokedAt").ValueKind == JsonValueKind.Null);
-                Assert.Equal(WorkerProblems.OlderVideoToolbox, card.GetProperty("lastProblem").GetString());
-            }
+            using var blockedOldMac = await oldMac.PostAsJsonAsync("/api/workers/claim", new { });
+            Assert.Equal(HttpStatusCode.NoContent, blockedOldMac.StatusCode);
+
+            using var workers = await admin.GetAsync("/api/workers");
+            var card = (await workers.Content.ReadFromJsonAsync<JsonElement>())
+                .EnumerateArray()
+                .Single(w => w.GetProperty("name").GetString() == oldMacName
+                    && w.GetProperty("revokedAt").ValueKind == JsonValueKind.Null);
+            Assert.Equal(WorkerProblems.OlderVideoToolbox, card.GetProperty("lastProblem").GetString());
         }
-        finally
+
+        Assert.Equal(0, countingPreflight.Calls);
+        Assert.Equal(0, countingProbe.Calls);
+    }
+
+    private sealed class CountingMediaProbe(IMediaProbeService inner) : IMediaProbeService
+    {
+        private int _calls;
+        public int Calls => Volatile.Read(ref _calls);
+        public Task<MediaProbeResult> ProbeAsync(string path, CancellationToken cancellationToken)
         {
-            uploadOptions.AvailableFreeSpace = originalProbe;
+            Interlocked.Increment(ref _calls);
+            return inner.ProbeAsync(path, cancellationToken);
+        }
+    }
+
+    private sealed class CountingTimelinePreflight(ISourceTimelinePreflight inner) : ISourceTimelinePreflight
+    {
+        private int _calls;
+        public int Calls => Volatile.Read(ref _calls);
+        public Task<SourceTimelineVerdict> CheckAsync(string path, CancellationToken cancellationToken)
+        {
+            Interlocked.Increment(ref _calls);
+            return inner.CheckAsync(path, cancellationToken);
         }
     }
 
@@ -1379,7 +1423,7 @@ public sealed partial class WorkerResultUploadTests
         }
     }
 
-    private async Task<int> QueueSizedJobAsync(long sizeBytes, string fileName, bool requireSizeReduction = true)
+    private async Task<int> QueueSizedJobAsync(long sizeBytes, string fileName, bool requireSizeReduction = true, MediaKind kind = MediaKind.Video)
     {
         using var scope = _api.Services.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<OptimisarrDbContext>();
@@ -1405,6 +1449,7 @@ public sealed partial class WorkerResultUploadTests
             LibraryId = library.Id,
             Path = sourcePath,
             RelativePath = fileName,
+            MediaKind = kind,
             SizeBytes = sizeBytes,
             DurationSeconds = 60,
             Width = 1920,
