@@ -64,9 +64,10 @@ struct NativeScratchRecoveryTests {
         let service = NativeScratchRecoveryService(tools: tools, helper: helper)
         await service.recoverWorkingRoots(settings: SettingsSnapshot(), defaultRoot: root)
         let sharedTemp = FileManager.default.temporaryDirectory.standardizedFileURL.path
+        let expected = CapabilityProber.defaultScratchDirectory().standardizedFileURL.path
         let normalized = helper.roots.map { URL(fileURLWithPath: $0).standardizedFileURL.path }
         #expect(!normalized.contains(sharedTemp))
-        #expect(normalized.contains(where: { $0.hasPrefix(sharedTemp + "/") }))
+        #expect(normalized.contains(expected))
     }
 
     @Test("timeout waits for cancellation and does not attempt an unsafe filesystem fallback")

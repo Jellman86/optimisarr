@@ -9,6 +9,7 @@ public struct NativeQualityJobRunner: WorkExecutor {
     private let helper: any NativeQualityExchanging
     private let scratchRoot: URL
     private let capabilityScratchRoot: URL
+    private let legacyScratchRoots: [URL]
     private let settings: SettingsSnapshot
     private let memoryBudget: MemoryWorkBudget
     private let availableMemory: @Sendable () -> Int64?
@@ -21,6 +22,7 @@ public struct NativeQualityJobRunner: WorkExecutor {
     public init(client: SidecarClient = SidecarClient(), tools: NativeQualityTools,
                 helper: (any NativeQualityExchanging)? = nil, scratchRoot: URL = JobRunner.defaultScratchRoot(),
                 capabilityScratchRoot: URL = CapabilityProber.defaultScratchDirectory(),
+                legacyScratchRoots: [URL] = [FileManager.default.temporaryDirectory],
                 settings: SettingsSnapshot = SettingsSnapshot(), memoryBudget: MemoryWorkBudget = .shared,
                 runtime: NativeWorkRuntime = .shared,
                 availableMemory: @escaping @Sendable () -> Int64? = MacMemoryAvailability.read,
@@ -29,6 +31,7 @@ public struct NativeQualityJobRunner: WorkExecutor {
                 availableScratch: @escaping @Sendable (URL) -> Int64? = JobRunner.availableScratchBytes) {
         self.client = client; self.tools = tools; self.helper = helper ?? NativeQualityHost(executable: tools.host)
         self.scratchRoot = scratchRoot; self.capabilityScratchRoot = capabilityScratchRoot
+        self.legacyScratchRoots = legacyScratchRoots
         self.settings = settings; self.memoryBudget = memoryBudget
         self.availableMemory = availableMemory; self.workspace = workspace ?? MacNativeWorkspace.read
         self.runtime = runtime; self.ramFactory = ramFactory
@@ -46,7 +49,7 @@ public struct NativeQualityJobRunner: WorkExecutor {
         let snapshot = settings.current
         let root: URL
         if case let .folder(folder) = snapshot.workLocation { root = folder } else { root = scratchRoot }
-        guard let attempt = await runtime.begin(roots: [scratchRoot, root, capabilityScratchRoot]) else {
+        guard let attempt = await runtime.begin(roots: [scratchRoot, root, capabilityScratchRoot], legacyRoots: legacyScratchRoots) else {
             return await release(assignment, pairing, "Native accounting or working-file recovery is not ready; existing work was retained.", capacity: true)
         }
         var owner: NativeAccountedOwner?

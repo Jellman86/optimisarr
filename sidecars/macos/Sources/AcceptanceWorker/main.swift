@@ -172,7 +172,7 @@ struct AcceptanceWorker {
                 return
             }
             guard assignment.nativeQuality != nil else { throw NativeQualityHostError() }
-            let runner = JobRunner(client: client, scratchRoot: scratch, capabilityScratchRoot: scratch, settings: settings, nativeTools: tools, nativeRuntime: runtime,
+            let runner = JobRunner(client: client, scratchRoot: scratch, capabilityScratchRoot: scratch, legacyScratchRoots: [], settings: settings, nativeTools: tools, nativeRuntime: runtime,
                 nativeMountParent: mountParent)
             let outcome = await runner.execute(assignment, pairing: pairing) { value in
                 if let event = try? JSONSerialization.data(withJSONObject: ["type": "progress", "jobId": assignment.jobId, "stage": value.summary]) {
@@ -249,7 +249,10 @@ struct AcceptanceWorker {
                 metadataTool: env["OPTIMISARR_EXIFTOOL"].map { URL(fileURLWithPath: $0) })
         }
         if CommandLine.arguments.contains("--discover") {
-            let capabilities = await CapabilityProber(ffmpeg: ffmpeg,
+            let discoverScratch = env["OPTIMISARR_ACCEPTANCE_SCRATCH"]
+                .flatMap { $0.isEmpty ? nil : URL(fileURLWithPath: $0, isDirectory: true) }
+                ?? CapabilityProber.defaultScratchDirectory()
+            let capabilities = await CapabilityProber(ffmpeg: ffmpeg, scratchDirectory: discoverScratch,
                 native: nativeTools.map { NativeQualityCapabilityProber(tools: $0) }).probe(name: name, maxConcurrency: 1)
             let data = try JSONSerialization.data(withJSONObject: ["videoEncoders": capabilities.videoEncoders,
                                                                    "operatingSystem": "macos"])
@@ -267,6 +270,7 @@ struct AcceptanceWorker {
         var capabilities = await CapabilityProber(ffmpeg: ffmpeg, scratchDirectory: scratch,
             native: nativeTools.map { NativeQualityCapabilityProber(tools: $0) }).probe(name: name, maxConcurrency: 1)
         guard capabilities.videoEncoders.contains(encoder) else {
+            try? FileManager.default.removeItem(at: scratch)
             throw NSError(domain: "AcceptanceWorker", code: 2,
                           userInfo: [NSLocalizedDescriptionKey: "Encoder did not pass the production capability probe: \(encoder)"])
         }
@@ -284,7 +288,7 @@ struct AcceptanceWorker {
                     service: required("OPTIMISARR_NATIVE_ACCOUNTING_SERVICE")), tools: nativeTools)
         } else { runtime = nil }
         let runner = JobRunner(client: client, ffmpeg: ffmpeg, ffprobe: ffprobe, scratchRoot: scratch,
-            capabilityScratchRoot: scratch,
+            capabilityScratchRoot: scratch, legacyScratchRoots: [],
             settings: settings, nativeTools: nativeTools, nativeRuntime: runtime ?? .shared)
         // Exercise the same recovery and concurrent heartbeat loop as the installed app.
         let session = SidecarSession(client: client, store: InMemoryCredentialStore(),

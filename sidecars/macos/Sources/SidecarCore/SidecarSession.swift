@@ -411,7 +411,7 @@ public final class SidecarSession: ObservableObject {
         let task = Task {
             await recoverNativeWorkingFiles(force: true)
             guard !Task.isCancelled, let prober else { return current }
-            let attempt = await nativeRuntime?.begin(roots: nativeRoots())
+            let attempt = await nativeRuntime?.begin(roots: nativeRoots(), legacyRoots: legacyNativeRoots())
             nativeQualificationPending = nativeRuntime != nil && attempt == nil
             let proved = await prober.probe(name: name, maxConcurrency: concurrency, nativeAllowed: attempt != nil)
             if let attempt, let nativeRuntime {
@@ -434,7 +434,7 @@ public final class SidecarSession: ObservableObject {
 
     private func recoverNativeWorkingFiles(force: Bool = false) async {
         if let nativeRuntime {
-            nativeReadiness = await nativeRuntime.refresh(roots: nativeRoots())
+            nativeReadiness = await nativeRuntime.refresh(roots: nativeRoots(), legacyRoots: legacyNativeRoots())
             return
         }
         let location = nativeRecoveryLocation()
@@ -482,6 +482,13 @@ public final class SidecarSession: ObservableObject {
         var roots = [JobRunner.defaultScratchRoot(), CapabilityProber.defaultScratchDirectory()]
         if case let .folder(folder) = nativeRecoveryLocation() { roots.append(folder) }
         return roots
+    }
+
+    /// Pre-0.2.33 capability probes ran directly in the shared temp root. Sweeping it best-effort
+    /// lets upgraded installs detect a still-running old probe (`busy > 0`) and reclaim recorded
+    /// orphans without letting unrelated `$TMPDIR` clutter (`scanLimited`) pause new jobs.
+    private func legacyNativeRoots() -> [URL] {
+        nativeScratchRoots == nil ? [FileManager.default.temporaryDirectory] : []
     }
 
     /// Redeems a PIN. On success the credential is persisted immediately — the server returns it

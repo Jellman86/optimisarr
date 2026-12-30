@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Isolate macOS sidecar capability probes into a dedicated `$TMPDIR/OptimisarrSidecar/capability-probe` subdirectory instead of scanning the shared user `$TMPDIR` root directly, preventing unrelated temporary files (>4,096 entries) from tripping native scratch recovery's `ScanLimited` guard and pausing new job claims (#713). The fail-closed 4,096-entry guard remains active on Optimisarr's own scratch and capability-probe directories. No migration.
+- Move macOS sidecar capability probes out of the shared user `$TMPDIR` root into a dedicated `OptimisarrSidecar/capability-probe` directory beside `work` under Application Support, preventing unrelated `$TMPDIR` clutter (>4,096 entries) from tripping native scratch recovery's `ScanLimited` guard and avoiding macOS's periodic temp cleaner removing `.optimisarr-native/root.lock` (#713). Upgraded installs still perform a best-effort legacy sweep of `$TMPDIR` that pauses claims only if an old-version helper is actively busy, while the full fail-closed 4,096-entry guard remains active on Optimisarr's own scratch and capability-probe directories. No migration.
 
 ## 0.2.32 - 2026-12-29
 

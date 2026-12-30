@@ -397,10 +397,10 @@ struct SidecarSessionTests {
         session.unpair()
     }
 
-    @Test("shared $TMPDIR scan-limit clutter does not pause a default session, while its own capability root still fails closed")
+    @Test("shared $TMPDIR clutter does not pause a default session, while busy legacy owners and its own capability root still fail closed")
     func crowdedSharedTempDoesNotPauseDefaultSession() async throws {
         let sharedTemp = FileManager.default.temporaryDirectory.standardizedFileURL.path
-        let defaultWork = JobRunner.defaultScratchRoot().standardizedFileURL.path
+        let capabilityRoot = CapabilityProber.defaultScratchDirectory().standardizedFileURL.path
 
         let accounting = try NativeRuntimeTestFixture(); defer { accounting.close() }
         let transport = ScriptedTransport([
@@ -423,6 +423,27 @@ struct SidecarSessionTests {
         #expect(session.workReadinessNotice == nil)
         session.unpair()
 
+        // A live pre-upgrade helper still holding a lock in shared $TMPDIR must still pause claims.
+        let legacyBusyAccounting = try NativeRuntimeTestFixture(); defer { legacyBusyAccounting.close() }
+        let legacyBusyTransport = ScriptedTransport([
+            .init(status: 200, json: ["workerId": 13, "credential": "fixture", "protocolVersion": 11, "heartbeatIntervalSeconds": 30]),
+            .init(status: 200, json: ["workerId": 13, "protocolVersion": 11, "heartbeatIntervalSeconds": 30]),
+        ])
+        let legacyBusyRuntime = legacyBusyAccounting.runtime { root in
+            if root.standardizedFileURL.path == sharedTemp { return NativeScratchRecovery(busy: 1) }
+            return NativeScratchRecovery()
+        }
+        let legacyBusySession = SidecarSession(client: SidecarClient(transport: legacyBusyTransport), store: InMemoryCredentialStore(),
+            capabilities: SidecarCapabilities(name: "Fixture", videoEncoders: ["libx265"], maxConcurrency: 1), prober: nil,
+            nativeRuntime: legacyBusyRuntime, recoverNativeScratch: {}, persistConcurrency: { _ in },
+            sleep: { _ in try await Task.sleep(for: .seconds(60)) })
+        await legacyBusySession.pair(serverAddress: "localhost:8787", pin: "fixture")
+        try await waitFor("first heartbeat after pairing (legacy busy)") { !legacyBusyTransport.heartbeatCapacities.isEmpty }
+        #expect(legacyBusySession.isPaired)
+        #expect(legacyBusyTransport.heartbeatCapacities.first == 0)
+        #expect(legacyBusySession.workReadinessNotice != nil)
+        legacyBusySession.unpair()
+
         // Fail-closed guard remains active if Optimisarr's own capability-probe directory hits ScanLimited.
         let blockedAccounting = try NativeRuntimeTestFixture(); defer { blockedAccounting.close() }
         let blockedTransport = ScriptedTransport([
@@ -430,8 +451,7 @@ struct SidecarSessionTests {
             .init(status: 200, json: ["workerId": 12, "protocolVersion": 11, "heartbeatIntervalSeconds": 30]),
         ])
         let blockedRuntime = blockedAccounting.runtime { root in
-            let normalized = root.standardizedFileURL.path
-            if normalized != defaultWork && normalized.hasPrefix(sharedTemp + "/") {
+            if root.standardizedFileURL.path == capabilityRoot {
                 return NativeScratchRecovery(scanLimited: true)
             }
             return NativeScratchRecovery()

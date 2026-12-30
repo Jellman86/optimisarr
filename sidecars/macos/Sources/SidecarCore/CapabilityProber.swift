@@ -49,13 +49,35 @@ public struct CapabilityProber: Sendable {
     private let scratchDirectory: URL
     private let native: NativeQualityCapabilityProber?
 
-    /// Dedicated Optimisarr-owned directory for throwaway capability probes. Isolating probes from
-    /// the shared user temporary directory prevents unrelated apps' `$TMPDIR` clutter from tripping
-    /// native scratch recovery's 4,096-entry scan limit and pausing new job claims.
-    public static func defaultScratchDirectory(
-        under temporaryDirectory: URL = FileManager.default.temporaryDirectory
+    /// Dedicated Optimisarr-owned directory for throwaway capability probes beside `work` under
+    /// Application Support. Keeping probes out of shared `$TMPDIR` prevents unrelated apps'
+    /// 4,096-entry clutter from tripping `ScanLimited` and avoids macOS's periodic temp cleaner
+    /// removing `root.lock` from `.optimisarr-native`. Test runners stay in a per-process temp
+    /// directory so tests never touch an installed worker's support folder.
+    public static func defaultScratchDirectory() -> URL {
+        let process = ProcessInfo.processInfo
+        let isTestProcess = process.environment["XCTestConfigurationFilePath"] != nil
+            || ["xctest", "swiftpm-testing-helper"].contains(process.processName)
+        return defaultScratchDirectory(
+            isTestProcess: isTestProcess,
+            processIdentifier: process.processIdentifier,
+            applicationSupport: FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first,
+            temporary: FileManager.default.temporaryDirectory
+        )
+    }
+
+    static func defaultScratchDirectory(
+        isTestProcess: Bool,
+        processIdentifier: Int32,
+        applicationSupport: URL?,
+        temporary: URL
     ) -> URL {
-        temporaryDirectory.appendingPathComponent("OptimisarrSidecar/capability-probe", isDirectory: true)
+        if isTestProcess {
+            return temporary
+                .appendingPathComponent("optimisarr-test-capability-probe-\(processIdentifier)", isDirectory: true)
+        }
+        let base = applicationSupport ?? temporary
+        return base.appendingPathComponent("OptimisarrSidecar/capability-probe", isDirectory: true)
     }
 
     public init(
@@ -194,11 +216,16 @@ public struct CapabilityProber: Sendable {
     }
 
     private func ensureScratchDirectory() {
-        try? FileManager.default.createDirectory(
-            at: scratchDirectory,
-            withIntermediateDirectories: true,
-            attributes: [.posixPermissions: 0o700]
-        )
+        do {
+            try FileManager.default.createDirectory(
+                at: scratchDirectory,
+                withIntermediateDirectories: true,
+                attributes: [.posixPermissions: 0o700]
+            )
+        } catch {
+            SidecarLog.storage.notice(
+                "Could not prepare capability probe directory \(scratchDirectory.lastPathComponent, privacy: .public): \(error.localizedDescription, privacy: .public)")
+        }
     }
 
     /// Real free space where the candidate would be written, not a guess. A worker that cannot hold
