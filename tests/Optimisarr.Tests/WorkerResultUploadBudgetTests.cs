@@ -1245,6 +1245,110 @@ public sealed partial class WorkerResultUploadTests
     }
 
     [Fact]
+    public async Task Claim_prechecks_staging_headroom_before_probing_queued_files_and_preserves_older_videotoolbox_problem()
+    {
+        await EnableRemoteWorkers();
+        const string workerName = "Precheck low staging";
+        using var worker = await PairWorker(workerName);
+        var uploadOptions = _api.Services.GetRequiredService<WorkerUploadOptions>();
+        var originalProbe = uploadOptions.AvailableFreeSpace;
+
+        try
+        {
+            // Queue 20 Normal jobs backed by unprobable zero-filled files whose metadata records
+            // 20 MiB. If claim called PrepareRemoteWorkAsync before the pre-check, ffprobe would
+            // run on all 20 files and fail with a probe error instead of recording StagingStorageLow.
+            for (var i = 0; i < 20; i++)
+            {
+                await QueueSizedJobAsync(20L * 1024 * 1024, $"precheck-{i:D2}.mkv");
+            }
+
+            uploadOptions.AvailableFreeSpace = _ => 0;
+            using (var blocked = await worker.PostAsJsonAsync("/api/workers/claim", new { }))
+            {
+                Assert.Equal(HttpStatusCode.NoContent, blocked.StatusCode);
+            }
+
+            using (var workers = await Admin().GetAsync("/api/workers"))
+            {
+                var card = (await workers.Content.ReadFromJsonAsync<JsonElement>())
+                    .EnumerateArray()
+                    .Single(w => w.GetProperty("name").GetString() == workerName
+                        && w.GetProperty("revokedAt").ValueKind == JsonValueKind.Null);
+                var problem = card.GetProperty("lastProblem").GetString()!;
+                Assert.Contains("staging storage", problem, StringComparison.OrdinalIgnoreCase);
+                Assert.Contains("20 MiB", problem, StringComparison.OrdinalIgnoreCase);
+            }
+
+            // A pre-protocol-15 VideoToolbox worker records OlderVideoToolbox on the same poll and
+            // must not have it overwritten by the staging storage message during that poll.
+            const string oldMacName = "Older macOS precheck";
+            using var oldMac = await PairWorker(oldMacName);
+            using (var scope = _api.Services.CreateScope())
+            {
+                var db = scope.ServiceProvider.GetRequiredService<OptimisarrDbContext>();
+                var row = await db.Workers.SingleAsync(w => w.Name == oldMacName && w.RevokedAt == null);
+                row.ProtocolVersion = Optimisarr.Core.Workers.WorkerProtocol.KeyframeIntervalVersion - 1;
+                row.VideoEncoders = "hevc_videotoolbox,libx265";
+                row.LastProblem = null;
+                row.LastProblemAt = null;
+                await db.SaveChangesAsync();
+            }
+
+            using (var blockedOldMac = await oldMac.PostAsJsonAsync("/api/workers/claim", new { }))
+            {
+                Assert.Equal(HttpStatusCode.NoContent, blockedOldMac.StatusCode);
+            }
+
+            using (var workers = await Admin().GetAsync("/api/workers"))
+            {
+                var card = (await workers.Content.ReadFromJsonAsync<JsonElement>())
+                    .EnumerateArray()
+                    .Single(w => w.GetProperty("name").GetString() == oldMacName
+                        && w.GetProperty("revokedAt").ValueKind == JsonValueKind.Null);
+                Assert.Equal(WorkerProblems.OlderVideoToolbox, card.GetProperty("lastProblem").GetString());
+            }
+        }
+        finally
+        {
+            uploadOptions.AvailableFreeSpace = originalProbe;
+        }
+    }
+
+    [Fact]
+    public async Task Claim_commit_gate_reprobes_staging_free_space_to_prevent_double_booking()
+    {
+        await EnableRemoteWorkers();
+        using var worker = await PairWorker("Reprobe commit gate");
+        var uploadOptions = _api.Services.GetRequiredService<WorkerUploadOptions>();
+        var originalProbe = uploadOptions.AvailableFreeSpace;
+
+        try
+        {
+            await QueueSizedJobAsync(10L * 1024 * 1024, "reprobe-10m.mkv");
+            var probeCalls = 0;
+            // First probe (poll start) sees ample headroom; second probe (inside claimCommitGate,
+            // after an in-flight upload consumed disk space while this claim prepared) sees only
+            // 5 MiB above the reserve and must refuse instead of double-booking.
+            uploadOptions.AvailableFreeSpace = _ =>
+            {
+                var call = Interlocked.Increment(ref probeCalls);
+                return call == 1
+                    ? SettingsStore.DefaultMinFreeDiskBytes + 15L * 1024 * 1024
+                    : SettingsStore.DefaultMinFreeDiskBytes + 5L * 1024 * 1024;
+            };
+
+            using var response = await worker.PostAsJsonAsync("/api/workers/claim", new { });
+            Assert.Equal(HttpStatusCode.NoContent, response.StatusCode);
+            Assert.True(probeCalls >= 2, $"Expected commit gate to re-probe staging free space, got {probeCalls} probe(s).");
+        }
+        finally
+        {
+            uploadOptions.AvailableFreeSpace = originalProbe;
+        }
+    }
+
+    [Fact]
     public async Task Claim_skips_queued_job_exceeding_staging_headroom_and_leases_smaller_fitting_job()
     {
         await EnableRemoteWorkers();

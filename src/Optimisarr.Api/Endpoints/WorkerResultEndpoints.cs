@@ -92,122 +92,122 @@ internal static partial class WorkerResultEndpoints
             var acceptedUpload = false;
             try
             {
-            var resolved = await ResolveHeldLeaseAsync(leaseId, http, settings, db, cancellationToken);
-            if (resolved.Refusal is { } refusal)
-            {
-                return refusal;
-            }
+                var resolved = await ResolveHeldLeaseAsync(leaseId, http, settings, db, cancellationToken);
+                if (resolved.Refusal is { } refusal)
+                {
+                    return refusal;
+                }
 
-            var (worker, lease, job) = (resolved.Worker!, resolved.Lease!, resolved.Job!);
-            if (DeclaredHashes(http, job, worker, out var claimedSource, out var claimedCandidate) is { } refused)
-            {
-                await db.SaveChangesAsync(cancellationToken);
-                return refused;
-            }
+                var (worker, lease, job) = (resolved.Worker!, resolved.Lease!, resolved.Job!);
+                if (DeclaredHashes(http, job, worker, out var claimedSource, out var claimedCandidate) is { } refused)
+                {
+                    await db.SaveChangesAsync(cancellationToken);
+                    return refused;
+                }
 
-            if (string.IsNullOrWhiteSpace(lease.OutputExtension))
-            {
-                return ApiErrors.Conflict("worker.result.contractMissing",
-                    "That lease records no output container, so its candidate cannot be named safely.");
-            }
+                if (string.IsNullOrWhiteSpace(lease.OutputExtension))
+                {
+                    return ApiErrors.Conflict("worker.result.contractMissing",
+                        "That lease records no output container, so its candidate cannot be named safely.");
+                }
 
-            var snapshot = UploadSnapshot.Capture(environment, job, lease);
-            if (snapshot.Budget is not { } budget)
-            {
-                return BudgetUnavailable();
-            }
+                var snapshot = UploadSnapshot.Capture(environment, job, lease);
+                if (snapshot.Budget is not { } budget)
+                {
+                    return BudgetUnavailable();
+                }
 
-            // Never let an oversized or low-space single-shot POST disturb an already-sealed
-            // D3b5 completion; sealed uploads are immutable for completion retries.
-            if (lease.ResultUploadSealedBytes is not null)
-            {
-                return UploadChanged();
-            }
+                // Never let an oversized or low-space single-shot POST disturb an already-sealed
+                // D3b5 completion; sealed uploads are immutable for completion retries.
+                if (lease.ResultUploadSealedBytes is not null)
+                {
+                    return UploadChanged();
+                }
 
-            if (http.ContentLength is { } declaredLength && declaredLength > budget.MaxBytes)
-            {
-                return await TerminateOverBudgetLeaseAsync(
-                    db, claims, environment, snapshot, http, settings, hub,
-                    budget.MaxBytes, stagedBytes: 0, attemptedBytes: declaredLength, cancellationToken, isDirectoryReserved);
-            }
-
-            var loggedUnknownSpace = false;
-            var upfrontAvailable = ProbeStagingFreeSpace(uploadOptions, snapshot.FinalPath, leaseId, logger, ref loggedUnknownSpace);
-            var reclaimable = ReclaimableSingleShotBytes(snapshot, lease);
-            var upfrontSpace = CandidateUploadBudget.CheckFreeSpace(
-                upfrontAvailable,
-                resolved.MinFreeDiskBytes,
-                http.ContentLength is > 0 ? http.ContentLength.Value : 0,
-                reclaimable);
-            if (!upfrontSpace.Allowed)
-            {
-                return await HandleInsufficientStorageAsync(
-                    db, claims, environment, snapshot, http, settings, hub, uploadOptions,
-                    upfrontSpace, cancellationToken, isDirectoryReserved);
-            }
-
-            var start = await StartUploadAsync(db, claims, snapshot, http, settings, singleShot: true, 0, cancellationToken, uploadOptions, logger);
-            if (start.Refusal is { } startRefusal)
-            {
-                if (start.BudgetExceeded)
+                if (http.ContentLength is { } declaredLength && declaredLength > budget.MaxBytes)
                 {
                     return await TerminateOverBudgetLeaseAsync(
                         db, claims, environment, snapshot, http, settings, hub,
-                        budget.MaxBytes, start.StagedBytes, start.AttemptedBytes, cancellationToken, isDirectoryReserved);
+                        budget.MaxBytes, stagedBytes: 0, attemptedBytes: declaredLength, cancellationToken, isDirectoryReserved);
                 }
-                if (start.SpaceRefusal is { } startSpaceRefusal)
+
+                var loggedUnknownSpace = false;
+                var upfrontAvailable = ProbeStagingFreeSpace(uploadOptions, snapshot.FinalPath, leaseId, logger, ref loggedUnknownSpace);
+                var reclaimable = ReclaimableSingleShotBytes(snapshot, lease);
+                var upfrontSpace = CandidateUploadBudget.CheckFreeSpace(
+                    upfrontAvailable,
+                    resolved.MinFreeDiskBytes,
+                    http.ContentLength is > 0 ? http.ContentLength.Value : 0,
+                    reclaimable);
+                if (!upfrontSpace.Allowed)
                 {
                     return await HandleInsufficientStorageAsync(
                         db, claims, environment, snapshot, http, settings, hub, uploadOptions,
-                        startSpaceRefusal, cancellationToken, isDirectoryReserved);
+                        upfrontSpace, cancellationToken, isDirectoryReserved);
                 }
-                return startRefusal;
-            }
-            var upload = start.Upload!;
-            try
-            {
-                var streamed = await StreamUploadAsync(db, claims, snapshot, upload, http, settings, singleShot: true, uploadOptions, logger, cancellationToken);
-                if (streamed.Refusal is { } streamRefusal)
+
+                var start = await StartUploadAsync(db, claims, snapshot, http, settings, singleShot: true, 0, cancellationToken, uploadOptions, logger);
+                if (start.Refusal is { } startRefusal)
                 {
-                    if (streamed.BudgetExceeded)
+                    if (start.BudgetExceeded)
                     {
                         return await TerminateOverBudgetLeaseAsync(
                             db, claims, environment, snapshot, http, settings, hub,
-                            budget.MaxBytes, streamed.Bytes, streamed.AttemptedBytes, cancellationToken, isDirectoryReserved);
+                            budget.MaxBytes, start.StagedBytes, start.AttemptedBytes, cancellationToken, isDirectoryReserved);
                     }
-                    if (streamed.CleanupSingleShot)
-                    {
-                        await CleanupInterruptedUploadAsync(db, claims, snapshot, upload);
-                    }
-                    if (streamed.SpaceRefusal is { } streamSpaceRefusal)
+                    if (start.SpaceRefusal is { } startSpaceRefusal)
                     {
                         return await HandleInsufficientStorageAsync(
                             db, claims, environment, snapshot, http, settings, hub, uploadOptions,
-                            streamSpaceRefusal, cancellationToken, isDirectoryReserved);
+                            startSpaceRefusal, cancellationToken, isDirectoryReserved);
                     }
-                    return streamRefusal;
+                    return startRefusal;
                 }
-                var sealedUpload = await SealUploadAsync(db, claims, snapshot, http, settings, upload, streamed.Bytes, cancellationToken);
-                if (sealedUpload.Refusal is { } sealRefusal)
+                var upload = start.Upload!;
+                try
                 {
-                    if (sealedUpload.BudgetExceeded)
+                    var streamed = await StreamUploadAsync(db, claims, snapshot, upload, http, settings, singleShot: true, uploadOptions, logger, cancellationToken);
+                    if (streamed.Refusal is { } streamRefusal)
                     {
-                        return await TerminateOverBudgetLeaseAsync(
-                            db, claims, environment, snapshot, http, settings, hub,
-                            budget.MaxBytes, sealedUpload.StagedBytes, sealedUpload.AttemptedBytes, cancellationToken, isDirectoryReserved);
+                        if (streamed.BudgetExceeded)
+                        {
+                            return await TerminateOverBudgetLeaseAsync(
+                                db, claims, environment, snapshot, http, settings, hub,
+                                budget.MaxBytes, streamed.Bytes, streamed.AttemptedBytes, cancellationToken, isDirectoryReserved);
+                        }
+                        if (streamed.CleanupSingleShot)
+                        {
+                            await CleanupInterruptedUploadAsync(db, claims, snapshot, upload);
+                        }
+                        if (streamed.SpaceRefusal is { } streamSpaceRefusal)
+                        {
+                            return await HandleInsufficientStorageAsync(
+                                db, claims, environment, snapshot, http, settings, hub, uploadOptions,
+                                streamSpaceRefusal, cancellationToken, isDirectoryReserved);
+                        }
+                        return streamRefusal;
                     }
-                    return sealRefusal;
+                    var sealedUpload = await SealUploadAsync(db, claims, snapshot, http, settings, upload, streamed.Bytes, cancellationToken);
+                    if (sealedUpload.Refusal is { } sealRefusal)
+                    {
+                        if (sealedUpload.BudgetExceeded)
+                        {
+                            return await TerminateOverBudgetLeaseAsync(
+                                db, claims, environment, snapshot, http, settings, hub,
+                                budget.MaxBytes, sealedUpload.StagedBytes, sealedUpload.AttemptedBytes, cancellationToken, isDirectoryReserved);
+                        }
+                        return sealRefusal;
+                    }
+                    var result = await AcceptAsync(db, claims, worker, lease, job, upload.Path, snapshot.FinalPath,
+                        streamed.Bytes, streamed.Hash!, claimedCandidate, http, settings, cancellationToken, upload.Generation, snapshot.Binding, budget);
+                    acceptedUpload = result is IStatusCodeHttpResult { StatusCode: StatusCodes.Status202Accepted };
+                    return result;
                 }
-                var result = await AcceptAsync(db, claims, worker, lease, job, upload.Path, snapshot.FinalPath,
-                    streamed.Bytes, streamed.Hash!, claimedCandidate, http, settings, cancellationToken, upload.Generation, snapshot.Binding, budget);
-                acceptedUpload = result is IStatusCodeHttpResult { StatusCode: StatusCodes.Status202Accepted };
-                return result;
-            }
-            catch
-            {
-                await CleanupInterruptedUploadAsync(db, claims, snapshot, upload);
-                throw;
-            }
+                catch
+                {
+                    await CleanupInterruptedUploadAsync(db, claims, snapshot, upload);
+                    throw;
+                }
             }
             finally
             {

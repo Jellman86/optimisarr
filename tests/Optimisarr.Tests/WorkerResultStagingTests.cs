@@ -9,6 +9,7 @@ using Optimisarr.Api.Endpoints;
 using Optimisarr.Api.Deduplication;
 using Optimisarr.Api.Library;
 using Optimisarr.Api.Queue;
+using Optimisarr.Api.Workers;
 using Optimisarr.Core.Queue;
 using Optimisarr.Core.Workers;
 using Optimisarr.Data;
@@ -93,7 +94,8 @@ public sealed partial class WorkerResultUploadTests
         {
             var http = UploadContext(second.ServiceProvider, worker, leaseId, sourceHash, true, Stream.Null).Request;
             var refused = await WorkerResultEndpoints.AppendUploadBufferAsync(second.ServiceProvider.GetRequiredService<OptimisarrDbContext>(),
-                new(), snapshot, upload, http, second.ServiceProvider.GetRequiredService<SettingsStore>(), new byte[] { 99 }, CandidateBytes.Length, default);
+                new(), snapshot, upload, http, second.ServiceProvider.GetRequiredService<SettingsStore>(), new byte[] { 99 }, CandidateBytes.Length, default,
+                second.ServiceProvider.GetRequiredService<WorkerUploadOptions>());
             Assert.NotNull(refused);
             Assert.Equal(CandidateBytes, await File.ReadAllBytesAsync(staging));
         }
@@ -150,7 +152,8 @@ public sealed partial class WorkerResultUploadTests
             var upload = new WorkerResultEndpoints.UploadState(row.ResultUploadGeneration!.Value, staging, 0);
             var request = UploadContext(services, worker, leaseId, sourceHash, true, Stream.Null).Request;
             return await WorkerResultEndpoints.AppendUploadBufferAsync(db, new(), snapshot, upload, request,
-                services.GetRequiredService<SettingsStore>(), CandidateBytes, 0, default);
+                services.GetRequiredService<SettingsStore>(), CandidateBytes, 0, default,
+                services.GetRequiredService<WorkerUploadOptions>());
         }
         var results = await Task.WhenAll(Task.Run(() => Append(first.ServiceProvider)), Task.Run(() => Append(second.ServiceProvider)));
         Assert.Single(results, r => r is null); Assert.Single(results, r => r is not null);
@@ -229,7 +232,8 @@ public sealed partial class WorkerResultUploadTests
         var request = UploadContext(scope.ServiceProvider, worker, leaseId, sourceHash, true, Stream.Null).Request;
         var actionId = Guid.NewGuid();
         Task<IResult?> Append() => Task.Run(() => WorkerResultEndpoints.AppendUploadBufferAsync(uploadDb, new(), snapshot, upload,
-            request, scope.ServiceProvider.GetRequiredService<SettingsStore>(), CandidateBytes, 0, default));
+            request, scope.ServiceProvider.GetRequiredService<SettingsStore>(), CandidateBytes, 0, default,
+            scope.ServiceProvider.GetRequiredService<WorkerUploadOptions>()));
         try
         {
             if (reservationFirst)
