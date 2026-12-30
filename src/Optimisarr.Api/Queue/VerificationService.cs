@@ -168,10 +168,19 @@ public sealed class VerificationService(
             // it replaceable. Keep already-supplied sidecar evidence for diagnosis, but do not
             // read both large files repeatedly after an AV1 parser error on the server.
             var inspectFullFile = decodeResult.Healthy || remoteEvidence is not null;
+            // Collect sorted video packet PTS during the existing timestamp pass only when local
+            // sampled clip-VMAF will actually run, so exact-timestamp window seeking adds no extra
+            // ffprobe pass and allocates nothing for full-file, audio, image, or worker-measured jobs.
+            var collectVideoTimestamps = remoteEvidence is null
+                && remoteQuality is null
+                && clip is null
+                && reference.Kind == MediaKind.Video
+                && policy.RequiresVmaf(reference.Kind, reference.VideoReencoded)
+                && policy.ClipVmafEnabled;
             // Strict audio evidence has its own packet scan; legacy local audio keeps its existing path.
             var timestampResult = (reference.Kind == MediaKind.Audio ? remoteEvidence?.CandidateAudio : remoteEvidence?.CandidateVideo) ?? (!inspectFullFile || reference.Kind != MediaKind.Video
                 ? TimestampCheckResult.NotMeasured
-                : await timestamps.CheckAsync(outputPath, cancellationToken));
+                : await timestamps.CheckAsync(outputPath, collectVideoTimestamps, cancellationToken));
             // A worker probed the file it delivered; this server has since changed its tags and cover art.
             var outputProbe = remoteEvidence is null || original.SourceMp4TagsCopied
                 ? await probe.ProbeAsync(outputPath, cancellationToken)
@@ -188,7 +197,7 @@ public sealed class VerificationService(
             // video and can report source corruption separately. Disposable clips have their own
             // deliberately bounded/reference-offset timeline, so keep their established checks.
             var originalTimestampResult = remoteEvidence?.SourceVideo ?? (inspectFullFile && reference.Kind == MediaKind.Video && clip is null
-                ? await timestamps.CheckSourceAsync(reference.Path, cancellationToken)
+                ? await timestamps.CheckSourceAsync(reference.Path, collectVideoTimestamps, cancellationToken)
                 : TimestampCheckResult.NotMeasured);
             var originalAudioTimestampResult = remoteEvidence?.SourceAudio ?? (inspectFullFile && reference.Kind == MediaKind.Video
                 && originalProbe.AudioTrackCount > 0
@@ -214,7 +223,7 @@ public sealed class VerificationService(
                     originalAudioTimestampResult.LastPresentationSeconds is { } audioEnd
                         ? Math.Max(0, audioEnd - (originalProbe.AudioStartSeconds ?? 0)) : null))
             {
-                var rechecked = await timestamps.CheckSourceAsync(reference.Path, cancellationToken);
+                var rechecked = await timestamps.CheckSourceAsync(reference.Path, collectVideoTimestamps, cancellationToken);
                 if (rechecked.Measured && rechecked.LastPresentationSeconds is not null)
                 {
                     originalTimestampResult = rechecked;
@@ -273,6 +282,41 @@ public sealed class VerificationService(
                 var pairDecodedFrames = clip is null && reference.FrameRate is null
                     && FramePairing.Applies(
                         sourceDecodedFrames, candidateDecodedFrames);
+                var exactSeekPlan = pairDecodedFrames
+                    && !sourceTimelineIndeterminate
+                    && windows.Any(window => window.DurationSeconds is > 0)
+                    ? VmafExactSeekPlan.TryCreate(new VmafExactSeekEligibilityInput(
+                        SourcePath: reference.Path,
+                        CandidatePath: outputPath,
+                        SourceContainer: originalProbe.Container,
+                        CandidateContainer: outputProbe.Container,
+                        SourceVideoCodec: originalProbe.VideoCodec,
+                        CandidateVideoCodec: outputProbe.VideoCodec,
+                        SourceIsHdr: reference.IsHdr || originalProbe.IsHdr,
+                        CandidateIsHdr: outputProbe.IsHdr,
+                        HdrConvertedToSdr: reference.HdrConvertedToSdr,
+                        SourceIsDolbyVision: reference.IsDolbyVision || originalProbe.IsDolbyVision,
+                        CandidateIsDolbyVision: outputProbe.IsDolbyVision,
+                        SourceIsVariableFrameRate: originalProbe.IsVariableFrameRate,
+                        CandidateIsVariableFrameRate: outputProbe.IsVariableFrameRate,
+                        SourceContainerStartSeconds: originalProbe.ContainerStartSeconds,
+                        CandidateContainerStartSeconds: outputProbe.ContainerStartSeconds,
+                        ReferenceFrameRate: originalProbe.VideoFrameRate,
+                        CandidateFrameRate: outputProbe.VideoFrameRate,
+                        SourceDecodedFrameCount: sourceDecodedFrames,
+                        CandidateDecodedFrameCount: candidateDecodedFrames,
+                        SourceTimestampsMeasured: originalTimestampResult.Measured,
+                        CandidateTimestampsMeasured: timestampResult.Measured,
+                        SourceNonMonotonicTimestampCount: originalTimestampResult.NonMonotonicCount,
+                        CandidateNonMonotonicTimestampCount: timestampResult.NonMonotonicCount,
+                        SourceSortedPresentationTimestamps: originalTimestampResult.SortedPresentationTimestamps,
+                        CandidateSortedPresentationTimestamps: timestampResult.SortedPresentationTimestamps,
+                        ReferenceDeinterlace: reference.Deinterlaced,
+                        ReferenceDenoise: reference.Denoised,
+                        ReferenceDecimation: reference.FrameRate,
+                        SourceProbeSucceeded: originalProbe.Success,
+                        CandidateProbeSucceeded: outputProbe.Success))
+                    : null;
                 var measurements = new List<QualityResult>(windows.Count);
                 for (var index = 0; index < windows.Count; index++)
                 {
@@ -280,6 +324,9 @@ public sealed class VerificationService(
                     var progress = qualityProgress is null
                         ? null
                         : new WindowProgress(qualityProgress, index, windows.Count);
+                    var exactWindowSeek = window.StartSeconds is { } startSeconds && window.DurationSeconds is { } durationSeconds
+                        ? exactSeekPlan?.ForWindow(startSeconds, durationSeconds, referenceVideoDuration)
+                        : null;
                     measurements.Add(await MeasureQualityAsync(
                         reference,
                         outputPath,
@@ -306,6 +353,7 @@ public sealed class VerificationService(
                         // reference by its own index rule and keeps the timestamp path.
                         pairDecodedFrames,
                         pairDecodedFrames ? sourceDecodedFrames : null,
+                        exactWindowSeek,
                         progress,
                         cancellationToken));
                 }
@@ -696,6 +744,7 @@ public sealed class VerificationService(
         VerificationPolicy policy,
         bool pairFramesByNumber,
         int? referenceFrameCount,
+        VmafExactWindowSeek? exactWindowSeek,
         IProgress<double>? qualityProgress,
         CancellationToken cancellationToken)
     {
@@ -731,7 +780,8 @@ public sealed class VerificationService(
             ModelVersion: reference.VmafModel ?? QualityScoreCommandBuilder.LegacyModelVersionFor(
                 reference.Crop?.Width ?? originalProbe.Width.Value, reference.Crop?.Height ?? originalProbe.Height.Value),
             EncodedVideo: PixelFormatInfo.Parse(outputProbe.PixelFormat, outputProbe.BitsPerRawSample)?.BitDepth is { } depth
-                && outputProbe.Width is { } width && outputProbe.Height is { } height ? new(width, height, depth) : null);
+                && outputProbe.Width is { } width && outputProbe.Height is { } height ? new(width, height, depth) : null,
+            ExactWindowSeek: exactWindowSeek);
         var result = await quality.MeasureAsync(
             qualityReferencePath,
             outputPath,
@@ -744,7 +794,7 @@ public sealed class VerificationService(
             () => quality.MeasureAsync(
                 qualityReferencePath,
                 outputPath,
-                context with { Acceleration = VmafAcceleration.None },
+                VmafSoftwareConfirmation.SoftwareContext(context),
                 cancellationToken));
     }
 

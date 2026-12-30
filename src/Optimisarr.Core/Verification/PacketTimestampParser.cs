@@ -14,7 +14,15 @@ public sealed record TimestampIntegrity(
     int NonMonotonicCount,
     string? FirstRegressionDetail,
     double? LastPresentationSeconds,
-    double? FirstPresentationSeconds = null);
+    double? FirstPresentationSeconds = null)
+{
+    /// <summary>
+    /// All video packet presentation timestamps sorted in ascending presentation order, when
+    /// requested and every non-empty packet line carried a finite presentation timestamp.
+    /// Null when not collected, empty, or any packet lacked a finite PTS.
+    /// </summary>
+    public IReadOnlyList<double>? SortedPresentationTimestamps { get; init; }
+}
 
 /// <summary>
 /// Pure parser for one packet per line as <c>pts_time,dts_time,duration_time</c>, as emitted by
@@ -34,9 +42,9 @@ public sealed record TimestampIntegrity(
 /// </summary>
 public static class PacketTimestampParser
 {
-    public static TimestampIntegrity Parse(string? csv)
+    public static TimestampIntegrity Parse(string? csv, bool collectPresentationTimestamps = false)
     {
-        var scan = new PacketTimestampAccumulator();
+        var scan = new PacketTimestampAccumulator(collectPresentationTimestamps);
         if (string.IsNullOrWhiteSpace(csv)) return scan.Result;
 
         foreach (var line in csv.Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
@@ -47,9 +55,12 @@ public static class PacketTimestampParser
         return scan.Result;
     }
 
-    internal static async Task<TimestampIntegrity> ParseAsync(TextReader reader, CancellationToken cancellationToken)
+    internal static async Task<TimestampIntegrity> ParseAsync(
+        TextReader reader,
+        CancellationToken cancellationToken,
+        bool collectPresentationTimestamps = false)
     {
-        var scan = new PacketTimestampAccumulator();
+        var scan = new PacketTimestampAccumulator(collectPresentationTimestamps);
         while (await reader.ReadLineAsync(cancellationToken) is { } line)
         {
             scan.AddLine(line);
@@ -59,7 +70,7 @@ public static class PacketTimestampParser
 }
 
 /// <summary>Keeps packet-timeline measurements while ffprobe output is read one line at a time.</summary>
-internal sealed class PacketTimestampAccumulator
+internal sealed class PacketTimestampAccumulator(bool collectPresentationTimestamps = false)
 {
     private int _timestampCount;
     private int _regressions;
@@ -69,13 +80,31 @@ internal sealed class PacketTimestampAccumulator
     private double? _earliestDts;
     private double? _latestPts;
     private double? _lastPresentationEndpoint;
+    private List<double>? _presentationTimestamps = collectPresentationTimestamps ? [] : null;
+    private bool _missingPresentationTimestamp;
 
-    public TimestampIntegrity Result => new(
-        _timestampCount,
-        _regressions,
-        _firstRegression,
-        _lastPresentationEndpoint,
-        _earliestPts ?? _earliestDts);
+    public TimestampIntegrity Result
+    {
+        get
+        {
+            double[]? sorted = null;
+            if (!_missingPresentationTimestamp && _presentationTimestamps is { Count: > 0 })
+            {
+                sorted = _presentationTimestamps.ToArray();
+                Array.Sort(sorted);
+            }
+
+            return new TimestampIntegrity(
+                _timestampCount,
+                _regressions,
+                _firstRegression,
+                _lastPresentationEndpoint,
+                _earliestPts ?? _earliestDts)
+            {
+                SortedPresentationTimestamps = sorted
+            };
+        }
+    }
 
     public void AddLine(string line)
     {
@@ -88,6 +117,19 @@ internal sealed class PacketTimestampAccumulator
         var hasDts = fields.Length > 1 && TryParseSeconds(fields[1], out dts);
 
         if (hasPts || hasDts) _timestampCount++;
+
+        if (_presentationTimestamps is not null)
+        {
+            if (hasPts)
+            {
+                _presentationTimestamps.Add(pts);
+            }
+            else
+            {
+                _missingPresentationTimestamp = true;
+                _presentationTimestamps = null;
+            }
+        }
 
         if (hasPts)
         {

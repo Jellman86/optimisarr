@@ -45,6 +45,26 @@ public sealed class VmafDecodeProgressTests
     }
 
     [Fact]
+    public void Exact_seek_windows_skip_sequential_lead_in_decode_progress_filters()
+    {
+        var context = Window with
+        {
+            ReferenceVideoCodec = "h264",
+            ReferenceDurationSeconds = 30,
+            ReferenceFrameCount = 1_500,
+            ExactWindowSeek = new VmafExactWindowSeek(9.99, 9.99, 100)
+        };
+        var command = QualityScoreCommandBuilder.Build("candidate.mkv", "reference.mkv", "score", context, 2);
+
+        var plan = VmafDecodeProgress.Prepare(command, context);
+
+        Assert.Same(command, plan.Command);
+        Assert.Equal(0, plan.ReferenceEndFrame);
+        Assert.Equal(0, plan.CandidateEndFrame);
+        Assert.DoesNotContain("metadata=", plan.Command.FilterGraph);
+    }
+
+    [Fact]
     public void Only_new_paired_decoded_frame_counters_keep_the_watchdog_alive()
     {
         var progress = new VmafDecodedFrameProgress("candidate", 500);

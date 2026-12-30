@@ -255,6 +255,39 @@ public sealed class PacketTimestampParserTests
     }
 
     [Fact]
+    public void Presentation_timestamps_are_sorted_when_collected_and_omitted_by_default()
+    {
+        const string csv = """
+        0.042000,0.000000,0.042000
+        0.167000,0.042000,0.042000
+        0.083000,0.083000,0.042000
+        0.125000,0.125000,0.042000
+        """;
+
+        Assert.Null(PacketTimestampParser.Parse(csv).SortedPresentationTimestamps);
+
+        var collected = PacketTimestampParser.Parse(csv, collectPresentationTimestamps: true);
+        Assert.Equal([0.042, 0.083, 0.125, 0.167], collected.SortedPresentationTimestamps);
+    }
+
+    [Fact]
+    public void Any_missing_or_nonfinite_presentation_timestamp_discards_the_collected_list()
+    {
+        const string missingPts = """
+        0.000000,0.000000,0.040000
+        N/A,0.040000,0.040000
+        0.080000,0.080000,0.040000
+        """;
+        const string nonFinitePts = """
+        0.000000,0.000000,0.040000
+        NaN,0.040000,0.040000
+        """;
+
+        Assert.Null(PacketTimestampParser.Parse(missingPts, collectPresentationTimestamps: true).SortedPresentationTimestamps);
+        Assert.Null(PacketTimestampParser.Parse(nonFinitePts, collectPresentationTimestamps: true).SortedPresentationTimestamps);
+    }
+
+    [Fact]
     public async Task Packet_stream_stops_reading_when_cancelled()
     {
         using var stream = new GeneratedPacketReader(100_000);

@@ -81,6 +81,34 @@ public sealed class VmafSoftwareConfirmationTests
         Assert.Equal(0, confirmations);
     }
 
+    [Fact]
+    public void Software_confirmation_context_clears_acceleration_and_preserves_exact_window_seek()
+    {
+        var seek = new VmafExactWindowSeek(520.041146, 519.999146, 959);
+        var context = new QualityMeasurementContext(
+            ReferenceWidth: 1920,
+            ReferenceHeight: 1080,
+            ReferenceIsHdr: false,
+            HdrConvertedToSdr: false,
+            ReferenceStartSeconds: 520,
+            ReferenceDurationSeconds: 600,
+            DistortedStartSeconds: 520,
+            MeasureDurationSeconds: 40,
+            Acceleration: VmafAcceleration.Qsv,
+            ReferenceFrameRate: 24000d / 1001d,
+            PairFramesByNumber: true,
+            ModelVersion: QualityScoreCommandBuilder.LegacyHdModelVersion,
+            ReferenceVideoCodec: "h264",
+            ReferenceFrameCount: 14_386,
+            ExactWindowSeek: seek);
+
+        var software = VmafSoftwareConfirmation.SoftwareContext(context);
+
+        Assert.Equal(VmafAcceleration.None, software.Acceleration);
+        Assert.Equal(seek, software.ExactWindowSeek);
+        Assert.True(QualityScoreCommandBuilder.UsesExactWindowSeek(software));
+    }
+
     private static QualityScores Scores(double harmonic, double fifthPercentile, double minimum) =>
         new(
             VmafMean: harmonic,

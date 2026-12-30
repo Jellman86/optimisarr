@@ -7,6 +7,9 @@ namespace Optimisarr.Core.Verification;
 /// </summary>
 public static class VmafSoftwareConfirmation
 {
+    public static QualityMeasurementContext SoftwareContext(QualityMeasurementContext context) =>
+        context with { Acceleration = VmafAcceleration.None };
+
     public static async Task<QualityResult> ConfirmAsync(
         QualityResult result,
         VerificationPolicy policy,

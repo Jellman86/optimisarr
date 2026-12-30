@@ -102,7 +102,11 @@ public sealed record QualityMeasurementContext(
     // How many pictures the reference really holds, when they were counted. A variable-frame-rate
     // file can report 29.97 fps while holding 25.5 a second, so a window placed at the reported
     // rate can start after its last frame and score nothing. Frame windows are placed by this count.
-    int? ReferenceFrameCount = null);
+    int? ReferenceFrameCount = null,
+    // Proven per-input seek targets for a sampled equal-frame window on a CFR MKV pair with exact
+    // identical sorted video packet presentation timestamps and known container origins (#671).
+    // Null keeps the sequential decode-from-start path.
+    VmafExactWindowSeek? ExactWindowSeek = null);
 
 public sealed record VmafEncodedVideo(int Width, int Height, int BitDepth);
 
@@ -185,6 +189,54 @@ public static class QualityScoreCommandBuilder
             || context.ReferenceStartSeconds is not null && context.DistortedStartSeconds is not null
                 && context.MeasureDurationSeconds is > 0);
 
+    public static bool UsesExactWindowSeek(QualityMeasurementContext context) =>
+        ResolveExactWindowSeek(context) is not null;
+
+    private static VmafExactWindowSeek? ResolveExactWindowSeek(QualityMeasurementContext context)
+    {
+        if (!UsesAbsoluteFramePairing(context)
+            || context.MeasureDurationSeconds is not > 0
+            || context.ReferenceStartSeconds is not { } referenceStart
+            || context.DistortedStartSeconds is not { } distortedStart
+            || referenceStart != distortedStart
+            || context.ReferenceIsHdr
+            || context.HdrConvertedToSdr
+            || context.ReferenceDeinterlace
+            || context.ReferenceDenoise != Queue.NoiseReduction.Off
+            || VmafExactSeekPlan.IsExcludedVideoCodec(context.ReferenceVideoCodec)
+            || context.ExactWindowSeek is not { FrameCount: > 0 } candidate
+            || !double.IsFinite(candidate.DistortedSeekSeconds)
+            || !double.IsFinite(candidate.ReferenceSeekSeconds))
+        {
+            return null;
+        }
+
+        var expectedRange = VmafWindowPlanner.FrameRangeForWindow(
+            referenceStart,
+            context.MeasureDurationSeconds.Value,
+            context.ReferenceFrameRate!.Value,
+            context.ReferenceFrameCount,
+            context.ReferenceDurationSeconds);
+        if (expectedRange.FrameCount <= 0 || candidate.FrameCount != expectedRange.FrameCount)
+        {
+            return null;
+        }
+
+        if (expectedRange.FirstFrame == 0)
+        {
+            if (candidate.DistortedSeekSeconds != 0 || candidate.ReferenceSeekSeconds != 0)
+            {
+                return null;
+            }
+        }
+        else if (candidate.DistortedSeekSeconds <= 0 || candidate.ReferenceSeekSeconds <= 0)
+        {
+            return null;
+        }
+
+        return candidate;
+    }
+
     private const int SampleSeekPrerollSeconds = 5;
     internal const string DefaultRenderDevice = "/dev/dri/renderD128";
 
@@ -261,39 +313,53 @@ public static class QualityScoreCommandBuilder
             && context.DistortedStartSeconds is null or 0
             && context.MeasureDurationSeconds is null;
         var pairFrames = UsesAbsoluteFramePairing(context);
+        var resolvedExactSeek = completeFramePairing ? null : ResolveExactWindowSeek(context);
+        var exactWindowSeek = resolvedExactSeek is not null;
         // Independent seeks can retain different first pictures even with equal counts and
         // matching initial PTS. Absolute indices preserve correspondence without optimising
-        // away a genuinely duplicated or missing picture (#406).
-        var sequential = pairFrames && !completeFramePairing;
+        // away a genuinely duplicated or missing picture (#406). Only proven CFR MKV pairs with
+        // exact identical sorted video PTS and known container origins may seek directly (#671).
+        var sequential = pairFrames && !completeFramePairing && !exactWindowSeek;
         // A cleaned reference is named in the report, because the score then says nothing about the cleaning itself.
         if (context.ReferenceDenoise != Queue.NoiseReduction.Off)
         {
             colourPreprocessing += $" · reference noise-reduced ({context.ReferenceDenoise.ToString().ToLowerInvariant()}) like the encode";
         }
+        var windowModeSuffix = exactWindowSeek
+            ? ", exact-timestamp seek"
+            : sequential
+                ? ", sequential decode"
+                : "";
         var preprocessing = DescribePreprocessing(
             colourPreprocessing,
             acceleration,
             context.FrameSubsample,
             context.ReferenceFrameRate,
-            pairFrames) + (sequential ? ", sequential decode" : "");
+            pairFrames) + windowModeSuffix;
         var scale =
             $"scale={referenceWidth}:{referenceHeight}:" +
             "flags=bicubic:in_range=auto:out_range=tv";
         var pixelFormat = v1 || context.ReferenceIsHdr && !context.HdrConvertedToSdr
             ? "yuv420p10le"
             : "yuv420p";
-        var distortedInputStart = sequential ? null : InputSeek(
-            context.DistortedStartSeconds, context.MeasureDurationSeconds,
-            context.ReferenceFrameRate, context.ReferenceContainerLeadSeconds);
+        var distortedInputStart = resolvedExactSeek is not null
+            ? resolvedExactSeek.DistortedSeekSeconds > 0 ? resolvedExactSeek.DistortedSeekSeconds : (double?)null
+            : sequential ? null : InputSeek(
+                context.DistortedStartSeconds, context.MeasureDurationSeconds,
+                context.ReferenceFrameRate, context.ReferenceContainerLeadSeconds);
         // A cut clip's reference must hold exactly the pictures the sample encoder cut: the first at
         // or after the window start. Snapping the seek to the frame grid moves that instant by up
         // to half a frame, and a picture inside the gap then shifts every pair by one.
-        var referenceInputStart = sequential ? null : InputSeek(
-            context.ReferenceStartSeconds, context.MeasureDurationSeconds,
-            context.ReferenceFrameRate,
-            context.DistortedIsCutClip ? null : context.ReferenceContainerLeadSeconds);
+        var referenceInputStart = resolvedExactSeek is not null
+            ? resolvedExactSeek.ReferenceSeekSeconds > 0 ? resolvedExactSeek.ReferenceSeekSeconds : (double?)null
+            : sequential ? null : InputSeek(
+                context.ReferenceStartSeconds, context.MeasureDurationSeconds,
+                context.ReferenceFrameRate,
+                context.DistortedIsCutClip ? null : context.ReferenceContainerLeadSeconds);
         var distortedTimeline = completeFramePairing
             ? CompleteFrameTimeline(context.ReferenceFrameRate!.Value)
+            : resolvedExactSeek is not null
+            ? SeekedFrameTimeline(resolvedExactSeek.FrameCount, context.ReferenceFrameRate!.Value)
             : sequential
             ? SequentialFrameTimeline(context.DistortedStartSeconds!.Value, context.MeasureDurationSeconds!.Value, context.ReferenceFrameRate!.Value,
                 context.ReferenceFrameCount, context.ReferenceDurationSeconds)
@@ -306,6 +372,8 @@ public static class QualityScoreCommandBuilder
                 context.DistortedIsCutClip);
         var referenceTimeline = completeFramePairing
             ? CompleteFrameTimeline(context.ReferenceFrameRate!.Value)
+            : resolvedExactSeek is not null
+            ? SeekedFrameTimeline(resolvedExactSeek.FrameCount, context.ReferenceFrameRate!.Value)
             : sequential
             ? SequentialFrameTimeline(context.ReferenceStartSeconds!.Value, context.MeasureDurationSeconds!.Value, context.ReferenceFrameRate!.Value,
                 context.ReferenceFrameCount, context.ReferenceDurationSeconds)
@@ -555,19 +623,16 @@ public static class QualityScoreCommandBuilder
     private static string SequentialFrameTimeline(
         int startSeconds, int durationSeconds, double frameRate, int? frameCount, double? referenceDurationSeconds)
     {
-        // Seconds become frame numbers at the rate the file really holds pictures when it was
-        // counted, and the window is kept inside the file, ending at its last frame if need be.
-        var counted = frameCount is > 0 && referenceDurationSeconds is > 0 && double.IsFinite(referenceDurationSeconds.Value);
-        var indexRate = counted ? frameCount!.Value / referenceDurationSeconds!.Value : frameRate;
-        var first = (long)Math.Round(startSeconds * indexRate);
-        var length = (long)Math.Round(durationSeconds * indexRate);
-        if (counted && first + length > frameCount!.Value)
-        {
-            first = Math.Max(0, frameCount.Value - length);
-        }
-        var end = counted ? Math.Min(first + length, frameCount!.Value) : first + length;
+        var range = VmafWindowPlanner.FrameRangeForWindow(
+            startSeconds, durationSeconds, frameRate, frameCount, referenceDurationSeconds);
         var step = (long)Math.Round(1_000_000 / frameRate);
-        return $"trim=start_frame={first}:end_frame={end},settb=AVTB,setpts=N*{step}";
+        return $"trim=start_frame={range.FirstFrame}:end_frame={range.EndFrame},settb=AVTB,setpts=N*{step}";
+    }
+
+    private static string SeekedFrameTimeline(long frameCount, double frameRate)
+    {
+        var step = (long)Math.Round(1_000_000 / frameRate);
+        return $"trim=start_frame=0:end_frame={frameCount},settb=AVTB,setpts=N*{step}";
     }
 
     private static string CompleteFrameTimeline(double frameRate) =>

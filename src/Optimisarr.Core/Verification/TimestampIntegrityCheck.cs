@@ -21,6 +21,14 @@ public sealed record TimestampCheckResult(
     double? FirstPresentationSeconds = null)
 {
     public static TimestampCheckResult NotMeasured { get; } = new(false, 0, null, null);
+
+    /// <summary>
+    /// All video packet presentation timestamps sorted in ascending presentation order, when
+    /// collected locally and every video packet carried a finite PTS. Never serialised over
+    /// remote worker verification payloads.
+    /// </summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public IReadOnlyList<double>? SortedPresentationTimestamps { get; init; }
 }
 /// <summary>
 /// Reads the output's video packet timestamps with ffprobe and, via the pure
@@ -61,11 +69,24 @@ public sealed class TimestampIntegrityCheck
     }
 
     public async Task<TimestampCheckResult> CheckAsync(string path, CancellationToken cancellationToken)
-        => await CheckAsync(path, MovingPictureStreamSpecifier, false, cancellationToken);
+        => await CheckAsync(path, MovingPictureStreamSpecifier, false, false, cancellationToken);
+
+    public async Task<TimestampCheckResult> CheckAsync(
+        string path,
+        bool collectPresentationTimestamps,
+        CancellationToken cancellationToken)
+        => await CheckAsync(path, MovingPictureStreamSpecifier, false, collectPresentationTimestamps, cancellationToken);
 
     /// <summary>Matches the encoder's source demuxing for inputs, such as VC-1, carrying only DTS.</summary>
     public async Task<TimestampCheckResult> CheckSourceAsync(string path, CancellationToken cancellationToken)
-        => await CheckAsync(path, MovingPictureStreamSpecifier, true, cancellationToken);
+        => await CheckAsync(path, MovingPictureStreamSpecifier, true, false, cancellationToken);
+
+    /// <summary>Matches the encoder's source demuxing for inputs, such as VC-1, carrying only DTS.</summary>
+    public async Task<TimestampCheckResult> CheckSourceAsync(
+        string path,
+        bool collectPresentationTimestamps,
+        CancellationToken cancellationToken)
+        => await CheckAsync(path, MovingPictureStreamSpecifier, true, collectPresentationTimestamps, cancellationToken);
 
     /// <summary>
     /// Reads the primary audio packet endpoint. This deliberately excludes subtitles and secondary
@@ -75,7 +96,7 @@ public sealed class TimestampIntegrityCheck
     public async Task<TimestampCheckResult> CheckPrimaryAudioAsync(
         string path,
         CancellationToken cancellationToken)
-        => await CheckAsync(path, "a:0", false, cancellationToken);
+        => await CheckAsync(path, "a:0", false, false, cancellationToken);
 
     /// <summary>
     /// Counts the source's and the candidate's decoded pictures. The source is always counted on the
@@ -338,6 +359,7 @@ public sealed class TimestampIntegrityCheck
         string path,
         string streamSpecifier,
         bool generateMissingPts,
+        bool collectPresentationTimestamps,
         CancellationToken cancellationToken)
     {
         if (!File.Exists(path))
@@ -369,7 +391,10 @@ public sealed class TimestampIntegrityCheck
 
             try
             {
-                integrity = await PacketTimestampParser.ParseAsync(process.StandardOutput, cancellationToken);
+                integrity = await PacketTimestampParser.ParseAsync(
+                    process.StandardOutput,
+                    cancellationToken,
+                    collectPresentationTimestamps);
                 await process.WaitForExitAsync(cancellationToken);
             }
             catch (OperationCanceledException)
@@ -399,7 +424,10 @@ public sealed class TimestampIntegrityCheck
             integrity.FirstRegressionDetail,
             integrity.LastPresentationSeconds,
             integrity.TimestampCount,
-            integrity.FirstPresentationSeconds);
+            integrity.FirstPresentationSeconds)
+        {
+            SortedPresentationTimestamps = integrity.SortedPresentationTimestamps
+        };
     }
 
     private static void KillQuietly(Process process)

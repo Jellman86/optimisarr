@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Seek directly to sampled VMAF windows during local verification when the source and output are constant-frame-rate Matroska (`.mkv`) files with equal decoded frame counts, exact identical sorted video packet presentation timestamps, and known container start origins (#671). Each input seeks to half a frame before the window's first picture after subtracting its own container start time (`format.start_time`), keeping frames paired accurately even when audio precedes video on one side, and trims the exact same frame count as sequential decode. Software confirmation passes on hardware-decoded windows reuse the same seek positions. Non-MKV files, VFR, VC-1, HDR, temporal reference filters, and any mismatched, rounded, or missing timestamps stay on the existing decode-from-start sequential path. Proposed and benchmarked by [@ModestoHagney](https://github.com/ModestoHagney). No migration.
+
 ## 0.2.32 - 2026-12-29
 
 - Drop the three empty legacy diagnostic capture tables (`DiagnosticEvents`, `DiagnosticWorkerReceipts`, and `DiagnosticCaptureSessions`) and remove their unused EF Core entities now that 0.2.31 has shipped the replacement per-job and worker log files (#677). Rolling back one release to 0.2.31 continues to work; rolling back directly to 0.2.30 or earlier is no longer supported after this migration. Migration: `DropDiagnosticCaptureTables` (idempotent).
