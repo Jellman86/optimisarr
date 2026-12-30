@@ -38,6 +38,7 @@ public sealed class JobRunnerTests : IDisposable
     [InlineData(HttpStatusCode.Forbidden)]
     [InlineData(HttpStatusCode.Unauthorized)]
     [InlineData(HttpStatusCode.BadRequest)]
+    [InlineData(HttpStatusCode.RequestEntityTooLarge)]
     public async Task A_terminal_delivery_offset_refusal_releases_the_lease_and_removes_scratch(HttpStatusCode status)
     {
         var source = Encoding.UTF8.GetBytes("source-bytes");
@@ -52,6 +53,46 @@ public sealed class JobRunnerTests : IDisposable
         Assert.False(outcome.Delivered);
         Assert.Single(server.Calls, c => c.EndsWith("/result/offset"));
         Assert.Contains(server.Calls, c => c.EndsWith("/release"));
+        Assert.Empty(Directory.GetDirectories(_scratch));
+    }
+
+    [Fact]
+    public async Task A_413_chunk_refusal_is_never_retried_and_removes_scratch()
+    {
+        var source = Encoding.UTF8.GetBytes("source-bytes");
+        var server = new FakeWorkerServer(source, Hash(source)) { PatchStatus = HttpStatusCode.RequestEntityTooLarge };
+        using var http = new HttpClient(server);
+        var runner = new JobRunner(new SidecarClient(http), new JobTransfer(http, retryPause: TimeSpan.FromMilliseconds(10)),
+            new FakeMeasuringTranscoder(), "ffmpeg.exe", _scratch, () => null);
+
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var outcome = await runner.RunAsync(Pairing(), Assignment(), deadline.Token);
+
+        Assert.False(outcome.Delivered);
+        Assert.Single(server.Calls, c => c.StartsWith("PATCH ", StringComparison.Ordinal) && c.EndsWith("/result", StringComparison.Ordinal));
+        Assert.Contains(server.Calls, c => c.EndsWith("/release", StringComparison.Ordinal));
+        Assert.Empty(Directory.GetDirectories(_scratch));
+    }
+
+    [Fact]
+    public async Task Persistent_507_insufficient_storage_hands_back_via_capacity_unavailable_after_bounded_retries()
+    {
+        var source = Encoding.UTF8.GetBytes("source-bytes");
+        var server = new FakeWorkerServer(source, Hash(source)) { PatchStatus = HttpStatusCode.InsufficientStorage };
+        using var http = new HttpClient(server);
+        var runner = new JobRunner(
+            new SidecarClient(http),
+            new JobTransfer(http, retryPause: TimeSpan.FromMilliseconds(10), maxInsufficientStorageAttempts: 3),
+            new FakeMeasuringTranscoder(), "ffmpeg.exe", _scratch, () => null);
+
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var outcome = await runner.RunAsync(Pairing(), Assignment(), deadline.Token);
+
+        Assert.False(outcome.Delivered);
+        Assert.True(outcome.CapacityBlocked);
+        Assert.Equal(3, server.Calls.Count(c => c.StartsWith("PATCH ", StringComparison.Ordinal) && c.EndsWith("/result", StringComparison.Ordinal)));
+        Assert.Contains(server.Calls, c => c.EndsWith("/capacity-unavailable", StringComparison.Ordinal));
+        Assert.DoesNotContain(server.Calls, c => c.EndsWith("/release", StringComparison.Ordinal));
         Assert.Empty(Directory.GetDirectories(_scratch));
     }
 

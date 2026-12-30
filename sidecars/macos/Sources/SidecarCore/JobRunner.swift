@@ -638,6 +638,8 @@ public struct JobRunner: WorkExecutor {
                 return .leaseLost(jobId: assignment.jobId, reason: reason)
             case .credentialRejected:
                 return .leaseLost(jobId: assignment.jobId, reason: "This worker's credential was rejected.")
+            case let .storageFull(reason):
+                return await release(assignment, pairing: pairing, reason: reason, capacityUnavailable: true)
             default:
                 return await release(assignment, pairing: pairing, reason: Self.describe(error))
             }
@@ -654,6 +656,10 @@ public struct JobRunner: WorkExecutor {
 
     /// How many times a chunk may fail before the delivery is given up.
     static let maxChunkFailures = 20
+
+    /// Bounded retry count for HTTP 507 storage-full responses before handing the lease back via
+    /// `/capacity-unavailable` so partial staging is released and concurrent uploads cannot deadlock.
+    static let maxStorageFullFailures = 5
 
     /// Source ranges use the same bounded retry budget as candidate chunks. A transient network
     /// failure keeps the complete ranges already on disk; an exhausted budget hands the lease
@@ -766,6 +772,7 @@ public struct JobRunner: WorkExecutor {
         defer { try? handle.close() }
 
         var failures = 0
+        var storageFailures = 0
         while offset < size {
             try Task.checkCancellation()
             try handle.seek(toOffset: UInt64(offset))
@@ -777,11 +784,23 @@ public struct JobRunner: WorkExecutor {
                 offset = try await client.uploadChunk(
                     serverAddress: pairing.serverAddress, credential: pairing.credential,
                     leaseId: assignment.leaseId, offset: offset, chunk: chunk)
+                storageFailures = 0
                 progress(offset, size)
             } catch let SidecarError.uploadOffsetMismatch(serverHolds) {
                 // The server is the authority on what arrived; carry on from its number.
                 offset = serverHolds
-            } catch let problem as SidecarError where problem.endsTheLease {
+            } catch let SidecarError.storageFull(reason) {
+                storageFailures += 1
+                guard storageFailures < Self.maxStorageFullFailures else {
+                    throw SidecarError.storageFull(reason: reason)
+                }
+                try await sleep(min(30, Double(storageFailures) * 2))
+                if let held = try? await client.uploadOffset(
+                    serverAddress: pairing.serverAddress, credential: pairing.credential,
+                    leaseId: assignment.leaseId) {
+                    offset = held
+                }
+            } catch let problem as SidecarError where problem.endsTheLease || problem.isRefusal {
                 throw problem
             } catch {
                 // Anything that is not the server saying this lease is finished with. It used to
@@ -806,12 +825,19 @@ public struct JobRunner: WorkExecutor {
 
         // The last call of the whole job, and the one worth repeating most: every byte is already
         // on the server and only the word that says so is missing.
+        storageFailures = 0
         while true {
             try Task.checkCancellation()
             do {
                 return try await client.completeUpload(
                     serverAddress: pairing.serverAddress, credential: pairing.credential,
                     leaseId: assignment.leaseId, sourceSha256: sourceSha256, candidateSha256: candidateSha256)
+            } catch let SidecarError.storageFull(reason) {
+                storageFailures += 1
+                guard storageFailures < Self.maxStorageFullFailures else {
+                    throw SidecarError.storageFull(reason: reason)
+                }
+                try await sleep(min(30, Double(storageFailures) * 2))
             } catch let problem as SidecarError where problem.endsTheLease || problem.isRefusal {
                 throw problem
             } catch {
@@ -1470,13 +1496,16 @@ public struct JobRunner: WorkExecutor {
     /// Hands the job back. Best effort: if the release itself fails the lease lapses on its own
     /// and the server reclaims the job then, so nothing is stranded either way.
     private func release(
-        _ assignment: Assignment, pairing: StoredPairing, reason: String, failure: String? = nil
+        _ assignment: Assignment, pairing: StoredPairing, reason: String, failure: String? = nil,
+        capacityUnavailable: Bool = false
     ) async -> JobOutcome {
         do {
             try await client.release(
                 serverAddress: pairing.serverAddress, credential: pairing.credential,
-                leaseId: assignment.leaseId, failure: failure)
-            return .released(jobId: assignment.jobId, reason: reason)
+                leaseId: assignment.leaseId, capacityUnavailable: capacityUnavailable, failure: failure)
+            return capacityUnavailable
+                ? .capacityBlocked(jobId: assignment.jobId, reason: reason)
+                : .released(jobId: assignment.jobId, reason: reason)
         } catch {
             return .unconfirmed(jobId: assignment.jobId, reason: "\(reason) Hand-back was not acknowledged: \(error.localizedDescription)")
         }
@@ -1501,6 +1530,7 @@ public struct JobRunner: WorkExecutor {
         case let .remoteWorkersDisabled(reason): return reason
         case let .transferFailed(reason): return reason
         case let .deliveryRefused(reason): return reason
+        case let .storageFull(reason): return reason
         case let .uploadOffsetMismatch(serverHolds): return "The upload lost its place; the server holds \(serverHolds) bytes."
         default: return "\(error)"
         }

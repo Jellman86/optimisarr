@@ -17,7 +17,10 @@ namespace Optimisarr.Sidecar.Core.Session;
 /// corrupted transfer into a clear local failure rather than a delivery the server discards after
 /// the machine has already spent an hour on the encode.</para>
 /// </summary>
-public sealed class JobTransfer(HttpClient http)
+public sealed class JobTransfer(
+    HttpClient http,
+    TimeSpan? retryPause = null,
+    int maxInsufficientStorageAttempts = 5)
 {
     private const string SourceHashHeader = "X-Optimisarr-Source-Sha256";
     private const string CandidateHashHeader = "X-Optimisarr-Candidate-Sha256";
@@ -25,6 +28,9 @@ public sealed class JobTransfer(HttpClient http)
 
     /// <summary>How much is sent per request. Small enough that a dropped connection costs little.</summary>
     private const int ChunkBytes = 8 * 1024 * 1024;
+
+    private readonly TimeSpan _retryPause = retryPause ?? DefaultRetryPause;
+    private readonly int _maxInsufficientStorageAttempts = Math.Max(1, maxInsufficientStorageAttempts);
 
     /// <summary>
     /// Fetches the source for a held lease, resuming from whatever is already on disk, and returns
@@ -136,8 +142,10 @@ public sealed class JobTransfer(HttpClient http)
     {
         candidateSha256 ??= await HashAsync(candidatePath, cancellationToken);
         var total = new FileInfo(candidatePath).Length;
+        var offsetStorageFailures = 0;
         var offset = await RetryingAsync(
-            () => HeldBytesAsync(pairing, leaseId, cancellationToken), cancellationToken);
+            () => HeldBytesAsync(pairing, leaseId, () => ++offsetStorageFailures, () => offsetStorageFailures = 0, cancellationToken),
+            cancellationToken);
 
         await using (var file = File.OpenRead(candidatePath))
         {
@@ -153,6 +161,7 @@ public sealed class JobTransfer(HttpClient http)
                     break;
                 }
 
+                var storageFailures = 0;
                 var status = await RetryingAsync(
                     async () =>
                     {
@@ -166,6 +175,23 @@ public sealed class JobTransfer(HttpClient http)
                         chunk.Headers.Add(OffsetHeader, offset.ToString());
 
                         using var response = await http.SendAsync(chunk, cancellationToken);
+                        if (response.StatusCode == HttpStatusCode.InsufficientStorage)
+                        {
+                            storageFailures++;
+                            if (storageFailures >= _maxInsufficientStorageAttempts)
+                            {
+                                throw new SidecarException(
+                                    "The server's staging storage lacks free space for this candidate (HTTP 507).",
+                                    recoverable: false,
+                                    capacityBlocked: true);
+                            }
+
+                            throw new SidecarException(
+                                "The server's staging storage is temporarily full (HTTP 507).",
+                                recoverable: true);
+                        }
+
+                        storageFailures = 0;
                         if (!response.IsSuccessStatusCode && WorthAnotherAttempt(response.StatusCode))
                         {
                             throw new SidecarException(
@@ -182,8 +208,10 @@ public sealed class JobTransfer(HttpClient http)
                     // The server and this machine disagree about how much arrived, and the server
                     // wins. It says what it actually holds, so seek there and carry on rather than
                     // failing the whole delivery over a resumable disagreement.
+                    var resumeStorageFailures = 0;
                     offset = await RetryingAsync(
-                        () => HeldBytesAsync(pairing, leaseId, cancellationToken), cancellationToken);
+                        () => HeldBytesAsync(pairing, leaseId, () => ++resumeStorageFailures, () => resumeStorageFailures = 0, cancellationToken),
+                        cancellationToken);
                     file.Seek(offset, SeekOrigin.Begin);
                     continue;
                 }
@@ -199,6 +227,7 @@ public sealed class JobTransfer(HttpClient http)
             }
         }
 
+        var completeStorageFailures = 0;
         await RetryingAsync(
             async () =>
             {
@@ -215,6 +244,22 @@ public sealed class JobTransfer(HttpClient http)
                     return true;
                 }
 
+                if (finished.StatusCode == HttpStatusCode.InsufficientStorage)
+                {
+                    completeStorageFailures++;
+                    if (completeStorageFailures >= _maxInsufficientStorageAttempts)
+                    {
+                        throw new SidecarException(
+                            "The server's staging storage lacks free space to complete this candidate (HTTP 507).",
+                            recoverable: false,
+                            capacityBlocked: true);
+                    }
+
+                    throw new SidecarException(
+                        "The server's staging storage is temporarily full (HTTP 507).",
+                        recoverable: true);
+                }
+
                 // The last call of the whole job, and the one worth retrying most: every byte is
                 // already on the server and only the word that says so is missing.
                 throw new SidecarException(
@@ -228,7 +273,7 @@ public sealed class JobTransfer(HttpClient http)
         (int)status is >= 200 and <= 299;
 
     /// <summary>How long to wait before offering a restarting server the same bytes again.</summary>
-    private static readonly TimeSpan RetryPause = TimeSpan.FromSeconds(3);
+    private static readonly TimeSpan DefaultRetryPause = TimeSpan.FromSeconds(3);
 
     /// <summary>
     /// Repeats one step of the delivery until it succeeds, is refused for a reason worth
@@ -239,7 +284,7 @@ public sealed class JobTransfer(HttpClient http)
     /// and this stops with it. There is one rule about how long work may go unwitnessed and it
     /// lives there, not here.</para>
     /// </summary>
-    private static async Task<T> RetryingAsync<T>(
+    private async Task<T> RetryingAsync<T>(
         Func<Task<T>> step, CancellationToken cancellationToken)
     {
         for (var waited = false; ; waited = true)
@@ -252,19 +297,19 @@ public sealed class JobTransfer(HttpClient http)
             catch (SidecarException problem) when (problem.Recoverable)
             {
                 SayWaiting(waited, problem.Message);
-                await Task.Delay(RetryPause, cancellationToken);
+                await Task.Delay(_retryPause, cancellationToken);
             }
             catch (HttpRequestException problem)
             {
                 SayWaiting(waited, problem.Message);
                 // The server is not answering at all, which is what a restart looks like from here
                 // before the proxy starts returning 502s.
-                await Task.Delay(RetryPause, cancellationToken);
+                await Task.Delay(_retryPause, cancellationToken);
             }
             catch (TaskCanceledException) when (!cancellationToken.IsCancellationRequested)
             {
                 // A per-request timeout, not the job being cancelled.
-                await Task.Delay(RetryPause, cancellationToken);
+                await Task.Delay(_retryPause, cancellationToken);
             }
         }
     }
@@ -276,7 +321,11 @@ public sealed class JobTransfer(HttpClient http)
     }
 
     private async Task<long> HeldBytesAsync(
-        StoredPairing pairing, Guid leaseId, CancellationToken cancellationToken)
+        StoredPairing pairing,
+        Guid leaseId,
+        Func<int> recordStorageFailure,
+        Action resetStorageFailures,
+        CancellationToken cancellationToken)
     {
         using var request = new HttpRequestMessage(
             HttpMethod.Get,
@@ -286,11 +335,28 @@ public sealed class JobTransfer(HttpClient http)
         using var response = await http.SendAsync(request, cancellationToken);
         if (response.StatusCode == HttpStatusCode.NotFound)
         {
+            resetStorageFailures();
             // An older server offers no resumable delivery at all, so it holds nothing and the
             // whole file goes up. That is the one honest zero.
             return 0;
         }
 
+        if (response.StatusCode == HttpStatusCode.InsufficientStorage)
+        {
+            if (recordStorageFailure() >= _maxInsufficientStorageAttempts)
+            {
+                throw new SidecarException(
+                    "The server's staging storage lacks free space (HTTP 507).",
+                    recoverable: false,
+                    capacityBlocked: true);
+            }
+
+            throw new SidecarException(
+                "The server's staging storage is temporarily full (HTTP 507).",
+                recoverable: true);
+        }
+
+        resetStorageFailures();
         if (!response.IsSuccessStatusCode)
         {
             // Every other refusal means this machine could not ask, which is not the same as being
@@ -312,20 +378,15 @@ public sealed class JobTransfer(HttpClient http)
     ///
     /// <para>A restarting container answers 502 through its proxy for a few seconds. Delivery is
     /// resumable — the server says how much it holds — so a blink costs a pause and nothing else.
-    /// It used to cost the whole encode: PICARD finished a candidate, measured it, had the evidence
-    /// accepted, and then lost the lot to "Delivering the candidate failed (HTTP 502)".</para>
-    ///
-    /// <para>Nothing bounds the retrying here on purpose. The delivery runs inside the lease's
-    /// renewal loop, which gives the lease up once no renewal has landed for as long as the server
-    /// granted it for, and cancels this with it. One rule about how long work may go unwitnessed,
-    /// in one place.</para>
+    /// Terminal client/protocol refusals (including 413 Payload Too Large) must never retry.</para>
     /// </summary>
     private static bool WorthAnotherAttempt(HttpStatusCode status) =>
         status is not (HttpStatusCode.Conflict
             or HttpStatusCode.Forbidden
             or HttpStatusCode.Unauthorized
             or HttpStatusCode.NotFound
-            or HttpStatusCode.BadRequest);
+            or HttpStatusCode.BadRequest
+            or HttpStatusCode.RequestEntityTooLarge);
 
     private static string? DeclaredHash(HttpResponseMessage response) =>
         response.Headers.TryGetValues(SourceHashHeader, out var values)
