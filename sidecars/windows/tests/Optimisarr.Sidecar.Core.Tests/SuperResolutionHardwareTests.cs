@@ -1,4 +1,7 @@
+using System.Runtime.Versioning;
+using System.Security.AccessControl;
 using System.Security.Cryptography;
+using System.Security.Principal;
 using System.Text.Json;
 using Optimisarr.Core.Queue;
 using Optimisarr.Core.SuperResolution;
@@ -6,8 +9,8 @@ using Optimisarr.Core.Tools;
 using Optimisarr.Core.Workers;
 using Optimisarr.Sidecar.Core.Capabilities;
 using Optimisarr.Sidecar.Core.Session;
-using Xunit.Abstractions;
 using ServerProtocol = Optimisarr.Core.Workers.WorkerProtocol;
+using Xunit.Abstractions;
 
 namespace Optimisarr.Sidecar.Core.Tests;
 
@@ -38,6 +41,7 @@ public sealed class SuperResolutionHardwareTests(ITestOutputHelper output) : IDi
         var ffmpeg = Environment.GetEnvironmentVariable("OPTIMISARR_UPSCALE_FFMPEG")!;
         var encoder = Environment.GetEnvironmentVariable("OPTIMISARR_UPSCALE_ENCODER") ?? "libx265";
         var scratch = Directory.CreateDirectory(Path.Combine(_root, "work")).FullName;
+        if (OperatingSystem.IsWindows()) KeepToThisAccount(scratch);
         var engines = SuperResolutionEngineLocation.FindAll(AppContext.BaseDirectory, Environment.GetEnvironmentVariable,
             OperatingSystem.IsLinux() ? SuperResolutionEngineLocation.LinuxContainerRoot : null);
         Assert.NotEmpty(engines);
@@ -77,6 +81,17 @@ public sealed class SuperResolutionHardwareTests(ITestOutputHelper output) : IDi
             Assert.Contains("attachment", streams.Keys);
             Assert.DoesNotContain(Directory.GetDirectories(scratch), folder => Path.GetFileName(folder).StartsWith("job-", StringComparison.Ordinal));
         }
+    }
+
+    /// <summary>As the installed service does, because a worker refuses a folder other accounts may change.</summary>
+    [SupportedOSPlatform("windows")]
+    private static void KeepToThisAccount(string folder)
+    {
+        var security = new DirectorySecurity();
+        security.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+        security.AddAccessRule(new FileSystemAccessRule(WindowsIdentity.GetCurrent().User!, FileSystemRights.FullControl,
+            InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow));
+        new DirectoryInfo(folder).SetAccessControl(security);
     }
 
     private static async Task<string> Run(string tool, params string[] arguments)

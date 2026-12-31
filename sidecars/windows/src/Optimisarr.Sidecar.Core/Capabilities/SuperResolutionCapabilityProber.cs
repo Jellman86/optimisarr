@@ -34,7 +34,10 @@ public sealed class SuperResolutionCapabilityProber
     internal SuperResolutionCapabilityProber(IReadOnlyList<SuperResolutionEngineLocation> engines, RunEngine run, TimeSpan? limit = null) =>
         (_engines, _run, _limit) = (engines, run, limit ?? ProofLimit);
 
-    /// <summary>What was proved, or null when nothing was. Only the caller's own cancellation is thrown.</summary>
+    /// <summary>
+    /// What was proved, or null when no engine managed it. Throws the caller's own cancellation, and the
+    /// reason when nothing could be tried, such as a work folder that other accounts can change.
+    /// </summary>
     public async Task<WorkerSuperResolutionCapabilities?> ProbeAsync(string scratchRoot, CancellationToken token)
     {
         if (_engines.Count == 0) return null;
@@ -51,8 +54,9 @@ public sealed class SuperResolutionCapabilityProber
                     proved.Add(capability);
         }
         catch (OperationCanceledException) when (!token.IsCancellationRequested) { }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException
-            or PlatformNotSupportedException or System.ComponentModel.Win32Exception) { }
+        // Whatever was proved before the folder failed was still really done.
+        catch (Exception error) when (proved.Count > 0 && error is IOException or UnauthorizedAccessException
+            or InvalidOperationException or PlatformNotSupportedException or System.ComponentModel.Win32Exception) { }
         finally
         {
             if (workspace is not null) { workspace.Cleanup(); workspace.Dispose(); }

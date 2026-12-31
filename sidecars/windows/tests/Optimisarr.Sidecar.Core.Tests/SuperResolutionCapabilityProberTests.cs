@@ -183,6 +183,35 @@ public sealed class SuperResolutionCapabilityProberTests : IDisposable
     }
 
     [Fact]
+    public async Task An_engine_that_cannot_be_started_does_not_cost_the_other_its_proof()
+    {
+        var missing = FixtureEngine.Install(Path.Combine(_root, "missing"), RealCuganEngine.Instance, binary: Path.Combine(_root, "missing-engine"));
+        var working = FixtureEngine.Install(Path.Combine(_root, "installed"), RealEsrganEngine.Instance);
+
+        var proof = await new SuperResolutionCapabilityProber([missing, working]).ProbeAsync(_scratch, CancellationToken.None);
+
+        Assert.Equal("realesrgan", proof?.Engines.Single().Engine);
+    }
+
+    [Fact]
+    public async Task A_work_folder_that_cannot_be_used_is_the_reason_given_and_not_the_gpu()
+    {
+        var engine = FixtureEngine.Install(Path.Combine(_root, "installed"), RealEsrganEngine.Instance);
+        var file = Path.Combine(_root, "not-a-folder");
+        await File.WriteAllTextAsync(file, "");
+
+        var reports = new List<string>();
+        var worker = new WorkerSuperResolution([engine], () => file, reports.Add);
+
+        await worker.ProveAsync(CancellationToken.None);
+
+        Assert.Null(worker.Proved);
+        var report = Assert.Single(reports);
+        Assert.StartsWith("Super-resolution is not available: ", report);
+        Assert.DoesNotContain("GPU", report);
+    }
+
+    [Fact]
     public void Engines_are_found_beside_the_worker_then_in_the_container_then_where_they_are_configured()
     {
         var package = Path.Combine(_root, "package");
