@@ -1,4 +1,5 @@
 using Optimisarr.Core.Domain;
+using Optimisarr.Core.Settings;
 using Optimisarr.Data;
 
 namespace Optimisarr.Api.Queue;
@@ -62,31 +63,23 @@ public static class ActivityWatcherRequestParser
         parsed = null!;
         error = null;
 
-        var name = request.Name?.Trim();
-        if (string.IsNullOrWhiteSpace(name))
+        var validation = ActivityWatcherValidator.Validate(
+            request.Name, request.Type, request.BaseUrl, request.ApiToken);
+        if (!validation.IsValid)
         {
-            error = "Name is required.";
+            error = validation.Errors[0];
             return false;
         }
 
-        if (!Enum.TryParse<ActivityWatcherType>(request.Type, ignoreCase: true, out var type))
-        {
-            error = "Type must be one of Plex, Jellyfin, or Emby.";
-            return false;
-        }
-
-        var baseUrl = request.BaseUrl?.Trim();
-        if (string.IsNullOrWhiteSpace(baseUrl)
-            || !Uri.TryCreate(baseUrl, UriKind.Absolute, out var uri)
-            || (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
-        {
-            error = "Base URL must be an absolute http(s) URL, e.g. http://192.168.1.10:32400.";
-            return false;
-        }
-
-        var token = string.IsNullOrWhiteSpace(request.ApiToken) ? null : request.ApiToken.Trim();
+        var watcher = validation.Value;
         parsed = new ParsedActivityWatcher(
-            name, type, baseUrl, token, request.Enabled ?? true, request.RefreshOnReplace ?? true, request.ShowViewerNames);
+            watcher.Name,
+            watcher.Type,
+            watcher.BaseUrl,
+            watcher.ApiToken,
+            request.Enabled ?? true,
+            request.RefreshOnReplace ?? true,
+            request.ShowViewerNames);
         return true;
     }
 }

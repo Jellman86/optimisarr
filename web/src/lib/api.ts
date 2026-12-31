@@ -1450,6 +1450,12 @@ function apiErrorCode(payload: unknown): string | null {
   return payload && typeof payload === 'object' && 'code' in payload ? String(payload.code) : null
 }
 
+function apiErrorDetails(payload: object): string[] {
+  return 'details' in payload && Array.isArray(payload.details)
+    ? payload.details.filter(detail => typeof detail === 'string')
+    : []
+}
+
 function apiErrorMessage(payload: unknown, status: number): string {
   if (!payload || typeof payload !== 'object') return t(i18n.m.common.api_request_failed, { status })
   const error = 'error' in payload ? String(payload.error) : t(i18n.m.common.api_request_failed, { status })
@@ -1527,7 +1533,8 @@ function apiErrorMessage(payload: unknown, status: number): string {
     case 'settings.logging.folderNotWritable': return i18n.m.settings.logging_folder_unwritable
     case 'queue.resumeFailed': return i18n.m.queue.error_pause
     case 'settings.encoderMode.invalid': return i18n.m.settings.validation_encoder
-    case 'settings.import.invalid': return i18n.m.settings.validation_import
+    // Which entry is wrong is only in the details, and the file cannot be put right without it.
+    case 'settings.import.invalid': return [i18n.m.settings.validation_import, ...apiErrorDetails(payload)].join('\n')
     case 'setup.step.invalid': return i18n.m.setup.error_save
     case 'setup.completion.invalid': return i18n.m.setup.error_save
     case 'setup.tools.required': return t(i18n.m.wizard.tools_refused, args)

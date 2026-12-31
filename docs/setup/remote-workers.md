@@ -181,6 +181,95 @@ If you deliberately turn strict verification off, a worker can still return requ
 server that pass. The container repeats the remaining verification checks and measures VMAF
 itself if the returned quality evidence cannot be used.
 
+## What you trust a worker with
+
+Pairing a machine means trusting it. The server ties every result to the exact files involved, but
+it cannot prove that a worker really ran the tools or reported what they said. Pair only machines
+you control, and revoke one you no longer trust under **Settings → Remote workers**. Revoking stops
+its credential working straight away, but not the work it has already delivered. A file waiting to
+be checked is still checked, and with automatic replacement on it can still replace the original. If
+you suspect a worker, turn automatic replacement off first, revoke the worker, then review or cancel
+its finished jobs yourself.
+
+### What a compromised worker can do
+
+- Return a bad file and invent the measurements that go with it. The hashes only prove which files
+  a report is about, and the worker can fill in the right ones.
+- With strict verification on, get such a file through every check, as long as its real size meets
+  your size limits. The server does not measure the file again. MP4-family videos whose tags the
+  server copies are a partial exception, because it probes those files and reads their tags itself.
+- With strict verification off, get through a video that decodes cleanly and has the right length,
+  picture count and tracks, but looks wrong. The server measures those things itself, but it accepts
+  the worker's VMAF scores.
+- Keep a copy of any original it is given to work on.
+- Hand your server and players a deliberately malformed media file to open.
+
+If the library replaces automatically, a file that gets through takes the original's place without
+anyone looking at it.
+
+### What a worker's pairing does not allow
+
+- It cannot write to, move or delete anything in your library. It can read only the source and
+  poster of a job it currently holds, and it can upload files only to the server's work folder.
+- It cannot replace a file, approve or empty Quarantine, or roll anything back. Only the server does
+  that.
+- It cannot lower your limits or declare its own pass. The server takes measurements from it, not
+  verdicts, and applies the limits that were fixed when the job was assigned.
+- It cannot pass off a different file later. The server hashes the delivered file itself, and checks
+  the source and the result again before replacing anything.
+- It cannot fake a check the server runs itself.
+
+**None of this holds until you set the [admin token](configuration.md#admin-token).** The limits
+above cover the worker's own credential. Without `OPTIMISARR_ADMIN_TOKEN`, any machine that can reach
+the server can use the whole API with no credential at all. A worker that has been taken over could
+replace files, empty Quarantine, change your settings, or pair itself again after you revoke it.
+
+A reverse proxy with a login can do the same job, but only if both of these are true:
+
+- Workers cannot reach the server's own port (`8787` by default) without going through the proxy.
+- The proxy skips its login only for the worker routes, listed under
+  [Connectivity and reverse proxies](linux-sidecar.md#connectivity-and-reverse-proxies), and for
+  `/api/arr-webhooks/` if Sonarr or Radarr sends import webhooks. Each webhook has its own password.
+
+### Choosing how much to check on the server
+
+| Setup | What you take on the worker's word | Work left on the server |
+|---|---|---|
+| **Only on this server** | Nothing. | Encoding and every check. |
+| Workers allowed, strict verification off | VMAF scores. For quality-first audio and image jobs, every measurement. | Probes, a full decode, timestamps, picture counts and any audio checks you enabled. VMAF too, when the worker's scores cannot be used. |
+| Workers allowed, strict verification on | Every media measurement. | File transfers, hashing, applying your limits, replacement and Quarantine. |
+
+Quality-first audio and image jobs always use strict verification on a worker, whatever the setting.
+Once the server has accepted a worker's VMAF scores, no setting makes it decide the result on its own
+measurement instead. If a library needs that, keep it on **Only on this server**.
+
+### Reading who measured what
+
+Each verification report records where its numbers came from. `GET /api/jobs/{id}` returns the
+report as `verificationReportJson`.
+
+| Field | Meaning |
+|---|---|
+| `context.verificationLocation` | `Worker` when a sidecar supplied the full set of checks under strict verification. Otherwise `Server`. |
+| `vmaf.measurementLocation` | Who measured VMAF. It can be `Worker` while `verificationLocation` is `Server`, because the server may accept a worker's scores. Empty when VMAF was skipped, and in reports saved before this field existed. |
+| `audioQuality.measurementLocation` | Who measured a music file's audio quality. |
+| `soundtrackQuality.tracks[].report.measurementLocation` | Who measured each soundtrack of a video. |
+| `imagePerceptualQuality.measurementLocation` | Who measured SSIMULACRA2 for an image. |
+| `perceptualSearch.measurementLocation` | Who measured the samples that chose an audio bitrate or image quality. |
+
+Decode, duration, picture counts, loudness and image SSIM have no field of their own. They follow
+`verificationLocation`. File size always comes from the server, and so do the checks on tags it
+copied into an MP4. Soundtrack bitrate searches always run on the server. The report does not say
+which machine ran the sample encodes that chose the settings for **Adaptive per-title VMAF**. The
+finished file's score is attributed as above.
+
+**Job details** shows the same split. **Execution path** names the machine that ran the checks, and
+the **VMAF sampling** line ends with "measured by the worker" when the scores came from one.
+
+These fields say who reported a number. They are not proof that the number is true: a compromised
+worker's report is labelled `Worker` just like an honest one. See
+[why Quarantine is not proof either](../operations/safe-replacement.md#who-checked-the-file-and-what-quarantine-is-for).
+
 ## If a worker stays idle
 
 - Check **Settings → Remote workers** for its last check-in, drain state, capabilities, held jobs,

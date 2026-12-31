@@ -169,7 +169,8 @@ public struct CapabilityProber: Sendable {
         for model in ["vmaf_v1.0.16_3d0h", "vmaf_v1.0.16_1d5h_2160"] {
             let log = scratchDirectory.appendingPathComponent("optimisarr-vmaf-\(UUID().uuidString).json")
             defer { try? FileManager.default.removeItem(at: log) }
-            let graph = "[0:v][1:v]libvmaf=model='version=\(model)\\:cambi.enc_width=320\\:cambi.enc_height=240\\:cambi.enc_bitdepth=10':n_threads=1:log_fmt=json:log_path='\(log.path)':shortest=1:repeatlast=0"
+            let escapedLog = FilterPath.forFilterOption(log.path)
+            let graph = "[0:v][1:v]libvmaf=model='version=\(model)\\:cambi.enc_width=320\\:cambi.enc_height=240\\:cambi.enc_bitdepth=10':n_threads=1:log_fmt=json:log_path=\(escapedLog):shortest=1:repeatlast=0"
             let result = await runner.run(ffmpeg, ["-nostdin", "-v", "error",
                 "-f", "lavfi", "-i", "testsrc2=s=320x240:r=24:d=0.25,format=yuv420p10le",
                 "-f", "lavfi", "-i", "testsrc2=s=320x240:r=24:d=0.25,format=yuv420p10le",

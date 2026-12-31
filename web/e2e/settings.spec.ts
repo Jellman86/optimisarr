@@ -576,6 +576,41 @@ test('system panels keep a consistent gap before backup and first-run setup', as
   for (const gap of gaps) expect(gap).toBeGreaterThanOrEqual(20)
 })
 
+test('a refused backup says which entries are wrong', async ({ page }) => {
+  const reasons = [
+    'Notification target #2: URL must be an absolute http(s) URL.',
+    'Sonarr/Radarr connection #1: Name is required.',
+    `Unknown setting key: ${'x'.repeat(200)}.`,
+  ]
+  await page.setViewportSize({ width: 360, height: 740 })
+  await mockSettings(page)
+  await page.route('**/api/settings/import', route => json(route, {
+    code: 'settings.import.invalid', error: 'The config file is invalid.', details: [...reasons, { unexpected: true }],
+  }, 400))
+  await page.goto('/#/settings/system')
+
+  await page.locator('#global-backup input[type="file"]').setInputFiles({
+    name: 'optimisarr-config.json', mimeType: 'application/json', buffer: Buffer.from('{}'),
+  })
+
+  const refusal = page.locator('#global-backup .tone-bad')
+  await expect(refusal).toContainText('The config file is invalid.')
+  for (const reason of reasons) await expect(refusal).toContainText(reason)
+  await expect(refusal).not.toContainText('[object Object]')
+  expect(await refusal.evaluate(box => box.scrollWidth <= box.clientWidth)).toBe(true)
+})
+
+test('a backup that is not valid JSON is refused without showing any of it', async ({ page }) => {
+  await mockSettings(page)
+  await page.goto('/#/settings/system')
+
+  await page.locator('#global-backup input[type="file"]').setInputFiles({
+    name: 'optimisarr-config.json', mimeType: 'application/json', buffer: Buffer.from('{"token": sekret123456}'),
+  })
+
+  await expect(page.locator('#global-backup .tone-bad')).toHaveText('The config file is invalid.')
+})
+
 test('system cards and encoder tiles remain separated and contained at every width', async ({ page }) => {
   await mockSettings(page)
   await page.goto('/#/settings/system')
