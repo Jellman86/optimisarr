@@ -1702,7 +1702,7 @@ filter_all: 'Tất cả ({count})',
     backup_title: 'Sao lưu & khôi phục',
     backup_summary: 'Xuất hoặc hợp nhất cấu hình Optimisarr mà không thay đổi media hay lịch sử tác vụ.',
     backup_desc:
-      'Xuất cài đặt, thư viện, kết nối máy chủ media và trình tải tệp, cùng các đích thông báo của bạn ra một tệp JSON, hoặc nhập một tệp như vậy. Tệp này chứa token của nhà cung cấp và API key, nên hãy lưu trữ an toàn và không bao giờ commit hay chia sẻ nó. Nó không gồm media, tác vụ, các lượt thay thế, khu cách ly hay lịch sử hoàn tác. Việc nhập sẽ hợp nhất vào cấu hình hiện tại (thư viện khớp theo đường dẫn, kết nối/đích khớp theo tên) và không bao giờ xoá mục nào. Nếu tệp đổi địa chỉ hoặc nhà cung cấp của một mục mà không kèm token hay khoá, giá trị đã lưu sẽ bị xoá.',
+      'Xuất cài đặt, thư viện, kết nối máy chủ media và trình tải tệp, cùng các đích thông báo của bạn ra một tệp JSON, hoặc nhập một tệp như vậy. Tệp này chứa token của nhà cung cấp và API key, nên hãy lưu trữ an toàn và không bao giờ commit hay chia sẻ nó. Nó không gồm media, tác vụ, các lượt thay thế, khu cách ly hay lịch sử hoàn tác. Việc nhập sẽ hợp nhất vào cấu hình hiện tại (thư viện khớp theo đường dẫn, kết nối/đích khớp theo tên) và không bao giờ xoá mục nào. Nếu tệp đổi địa chỉ hoặc nhà cung cấp của một mục mà không kèm token hay khoá, giá trị đã lưu có thể bị xoá.',
     export_config: 'Xuất cấu hình',
     importing: 'Đang nhập…',
     import_config: 'Nhập cấu hình',

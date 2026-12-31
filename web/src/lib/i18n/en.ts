@@ -1703,7 +1703,7 @@ filter_all: 'All ({count})',
     backup_title: 'Backup & restore',
     backup_summary: 'Export or merge Optimisarr configuration without changing media or job history.',
     backup_desc:
-      'Export your settings, libraries, media-server and download-manager connections, and notification targets to a JSON file, or import one. The file includes provider tokens and API keys, so store it securely and never commit or share it. It does not include media, jobs, replacements, quarantine, or rollback history. Importing merges into your current config (matching libraries by path and connections/targets by name) and never deletes an entry. If the file changes the address or provider of an entry without including its token or key, the stored one is removed.',
+      'Export your settings, libraries, media-server and download-manager connections, and notification targets to a JSON file, or import one. The file includes provider tokens and API keys, so store it securely and never commit or share it. It does not include media, jobs, replacements, quarantine, or rollback history. Importing merges into your current config (matching libraries by path and connections/targets by name) and never deletes an entry. If the file changes the address or provider of an entry without including its token or key, the stored one may be removed.',
     export_config: 'Export config',
     importing: 'Importing…',
     import_config: 'Import config',

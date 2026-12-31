@@ -1662,7 +1662,7 @@ export const pl: Messages = {
     add_target_btn: 'Dodaj cel',
     backup_title: 'Kopia zapasowa i przywracanie',
     backup_summary: 'Eksportuj lub scal konfigurację Optimisarr bez zmieniania multimediów ani historii zadań.',
-    backup_desc: 'Wyeksportuj ustawienia, biblioteki, połączenia z serwerami multimediów i menedżerami pobierania oraz cele powiadomień do pliku JSON lub zaimportuj taki plik. Zawiera on tokeny i klucze API, więc przechowuj go bezpiecznie i nigdy nie udostępniaj. Nie obejmuje multimediów, zadań, zastąpień, Kwarantanny ani historii przywracania. Import scala się z obecną konfiguracją (dopasowując biblioteki po ścieżce, a połączenia i cele po nazwie) i nigdy nie usuwa wpisów. Jeśli plik zmienia adres lub dostawcę wpisu, a nie zawiera jego tokenu ani klucza, zapisana wartość jest usuwana.',
+    backup_desc: 'Wyeksportuj ustawienia, biblioteki, połączenia z serwerami multimediów i menedżerami pobierania oraz cele powiadomień do pliku JSON lub zaimportuj taki plik. Zawiera on tokeny i klucze API, więc przechowuj go bezpiecznie i nigdy nie udostępniaj. Nie obejmuje multimediów, zadań, zastąpień, Kwarantanny ani historii przywracania. Import scala się z obecną konfiguracją (dopasowując biblioteki po ścieżce, a połączenia i cele po nazwie) i nigdy nie usuwa wpisów. Jeśli plik zmienia adres lub dostawcę wpisu, a nie zawiera jego tokenu ani klucza, zapisana wartość może zostać usunięta.',
     export_config: 'Eksportuj konfigurację',
     importing: 'Importowanie…',
     import_config: 'Importuj konfigurację',

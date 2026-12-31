@@ -1603,7 +1603,7 @@ true_peak_tip:
 backup_title: 'Copia de seguridad y restauración',
     backup_summary: 'Exporta o combina la configuración de Optimisarr sin cambiar los medios ni el historial de trabajos.',
     backup_desc:
-      'Exporta tus ajustes, bibliotecas, conexiones de media server y gestor de descargas, y objetivos de notificación a un archivo JSON, o importa uno. El archivo incluye tokens de proveedores y claves API, así que guárdalo de forma segura y nunca lo compartas ni lo envíes. No incluye medios, trabajos, reemplazos, cuarentena ni historial de reversión. Importar fusiona con tu configuración actual (emparejando bibliotecas por ruta y conexiones/objetivos por nombre) y nunca elimina una entrada. Si el archivo cambia la dirección o el proveedor de una entrada sin incluir su token o clave, se elimina el que estaba guardado.',
+      'Exporta tus ajustes, bibliotecas, conexiones de media server y gestor de descargas, y objetivos de notificación a un archivo JSON, o importa uno. El archivo incluye tokens de proveedores y claves API, así que guárdalo de forma segura y nunca lo compartas ni lo envíes. No incluye medios, trabajos, reemplazos, cuarentena ni historial de reversión. Importar fusiona con tu configuración actual (emparejando bibliotecas por ruta y conexiones/objetivos por nombre) y nunca elimina una entrada. Si el archivo cambia la dirección o el proveedor de una entrada sin incluir su token o clave, es posible que se elimine el que estaba guardado.',
     export_config: 'Exportar configuración',
     importing: 'Importando…',
     import_config: 'Importar configuración',

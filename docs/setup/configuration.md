@@ -1219,10 +1219,10 @@ A blank or missing token or key keeps the one already stored for the entry it ma
 address has not changed:
 
 - If the file gives that entry a **new address** without a token or key, the stored one is removed, so
-  a file can't have it sent to another server. The page names each of these entries. **Check
-  the address before you enter the token again**, above all in a file you did not export yourself: it is
-  sent there from then on. A new path on the same server counts as a new address. A slash at the end
-  makes no difference.
+  a file can't have it sent to another server. The page names each of these entries, except Discord
+  targets, which never use a token. **Check the address before you enter the token again**, above all
+  in a file you did not export yourself: it is sent there from then on. A new path on the same server
+  counts as a new address. A slash at the end makes no difference.
 - A Telegram target keeps its bot token when only the chat changes, because it is only ever sent to
   Telegram.
 - A notification target that changes provider loses its old token.

@@ -33,12 +33,22 @@ public static class ImportedIntegrationMatcher
                 (other.Name, other.Provider) == (imported[i].Name, imported[i].Provider) && IsSameAddress(other, imported[i]));
         }
 
+        // Copies in the file may carry different tokens, so they take their rows in saved order, new ones
+        // last. Importing the same file again then gives each row the same token.
+        foreach (var copies in Enumerable.Range(0, imported.Count).GroupBy(i => imported[i]))
+        {
+            var inSavedOrder = copies.Select(i => matches[i]).OrderBy(index => index ?? int.MaxValue).ToList();
+            foreach (var (i, index) in copies.Zip(inSavedOrder))
+            {
+                matches[i] = index;
+            }
+        }
+
         return matches;
 
         int? OnlyOne(Func<IntegrationIdentity, bool> matches) =>
             imported.Count(matches) == 1 && saved.Count(matches) == 1 ? IndexOfSaved(matches) : null;
 
-        // Exact copies share an address, so it does not matter which entry updates which.
         int? NextUnused(Func<IntegrationIdentity, bool> matches)
         {
             for (var i = 0; i < saved.Count; i++)
