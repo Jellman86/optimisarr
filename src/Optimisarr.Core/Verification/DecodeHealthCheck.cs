@@ -131,7 +131,7 @@ public sealed class DecodeHealthCheck
         CancellationToken cancellationToken)
     {
         var tracker = new DecodeProgressTracker();
-        var count = new HardwareCountProgressTracker();
+        var count = new FrameCountProgressTracker();
         string? line;
         while ((line = await reader.ReadLineAsync(cancellationToken)) is not null)
         {

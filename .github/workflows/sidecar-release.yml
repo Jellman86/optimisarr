@@ -23,7 +23,7 @@ jobs:
     name: Build, notarise and publish
     runs-on: macos-15
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Build with the newest installed Xcode
         # The menu's glass controls need the macOS 26 SDK; an older default Xcode builds the
         # bordered fallback instead. Beta releases are skipped.
@@ -32,10 +32,10 @@ jobs:
           if [ -n "$newest" ]; then sudo xcode-select -s "$newest"; fi
           xcodebuild -version
           swift --version
-      - uses: actions/setup-python@v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.13'
-      - uses: actions/setup-dotnet@v6
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           dotnet-version: '10.0.x'
 
@@ -57,7 +57,7 @@ jobs:
       # in, and the key changes whenever the script does.
       - name: Cache the bundled FFmpeg
         id: ffmpeg-cache
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: sidecars/macos/vendor
           key: sidecar-ffmpeg-${{ runner.arch }}-${{ hashFiles('sidecars/macos/scripts/build-ffmpeg.sh') }}
@@ -129,7 +129,7 @@ jobs:
           rm -f "$RUNNER_TEMP/notary.p8"
 
       - name: Attach it to the Release
-        uses: softprops/action-gh-release@v3
+        uses: softprops/action-gh-release@4b16ca36ffa01f3b44351ceb81325d21f48602d5 # v3.1.1
         with:
           files: |
             sidecars/macos/build/OptimisarrSidecar-${{ steps.version.outputs.value }}.dmg

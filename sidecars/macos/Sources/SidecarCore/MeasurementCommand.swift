@@ -85,7 +85,9 @@ public struct MeasurementCommand: Sendable, Equatable {
             case Self.distortedPlaceholder: return distorted.path
             case Self.referencePlaceholder: return reference.path
             default:
-                var value = argument.replacingOccurrences(of: Self.logPlaceholder, with: log.path)
+                var value = argument.replacingOccurrences(
+                    of: Self.logPlaceholder,
+                    with: FilterPath.forFilterOption(log.path))
                 if let distortedShift {
                     value = value.replacingOccurrences(of: Self.distortedShiftPlaceholder, with: distortedShift)
                 }

@@ -55,7 +55,7 @@ public sealed class SuperResolutionPipelineTests : IDisposable
                 sys.stderr.write('attachment copy failed\n'); sys.exit(9)
             if mode == 'finish-silent':
                 # FFmpeg reads the whole source before it writes the candidate.
-                time.sleep(4)
+                time.sleep(9)
             with open(args[args.index('-i') + 1]) as f:
                 video = f.read()
             with open(args[-1], 'w') as f:
@@ -182,7 +182,7 @@ public sealed class SuperResolutionPipelineTests : IDisposable
 
         var run = await SuperResolutionPipeline.RunAsync(request, hooks, CancellationToken.None);
 
-        Assert.Equal(0, run.ExitCode);
+        Assert.True(run.ExitCode == 0, run.Error);
         Assert.Equal("16", await File.ReadAllTextAsync(output));
         Assert.Equal(1, encoders);
         Assert.Equal(3, others);
@@ -197,7 +197,7 @@ public sealed class SuperResolutionPipelineTests : IDisposable
 
         var run = await SuperResolutionPipeline.RunAsync(request, Hooks(), CancellationToken.None);
 
-        Assert.Equal(0, run.ExitCode);
+        Assert.True(run.ExitCode == 0, run.Error);
         Assert.Equal("16+attachments", await File.ReadAllTextAsync(output));
         Assert.False(Directory.Exists(request.Workspace));
     }
@@ -216,15 +216,18 @@ public sealed class SuperResolutionPipelineTests : IDisposable
         Assert.False(Directory.Exists(request.Workspace));
     }
 
+    // Well under the silent copy's nine seconds, with room for a busy machine to start each program.
+    private static readonly TimeSpan SilenceLimit = TimeSpan.FromSeconds(5);
+
     [PosixFact]
     public async Task An_attachment_copy_reading_a_large_source_in_silence_is_given_its_read_allowance()
     {
         var (request, output) = Request(FakeFfmpeg(4, "finish-silent"), FakeEngine(), batch: 4,
-            stall: TimeSpan.FromSeconds(2), addsAttachments: true, readAllowance: TimeSpan.FromSeconds(30));
+            stall: SilenceLimit, addsAttachments: true, readAllowance: TimeSpan.FromSeconds(30));
 
         var run = await SuperResolutionPipeline.RunAsync(request, Hooks(), CancellationToken.None);
 
-        Assert.Equal(0, run.ExitCode);
+        Assert.True(run.ExitCode == 0, run.Error);
         Assert.Equal("4+attachments", await File.ReadAllTextAsync(output));
     }
 
@@ -232,7 +235,7 @@ public sealed class SuperResolutionPipelineTests : IDisposable
     public async Task An_attachment_copy_silent_past_its_allowance_is_stopped_as_a_stall()
     {
         var (request, _) = Request(FakeFfmpeg(4, "finish-silent"), FakeEngine(), batch: 4,
-            stall: TimeSpan.FromSeconds(2), addsAttachments: true, readAllowance: TimeSpan.Zero);
+            stall: SilenceLimit, addsAttachments: true, readAllowance: TimeSpan.Zero);
 
         var run = await SuperResolutionPipeline.RunAsync(request, Hooks(), CancellationToken.None);
 
@@ -256,7 +259,7 @@ public sealed class SuperResolutionPipelineTests : IDisposable
 
         var run = await SuperResolutionPipeline.RunAsync(request, Hooks(), CancellationToken.None);
 
-        Assert.Equal(0, run.ExitCode);
+        Assert.True(run.ExitCode == 0, run.Error);
         Assert.Equal("50", await File.ReadAllTextAsync(output));
         var highWater = (await File.ReadAllLinesAsync(Path.Combine(_root, "work", "super-resolution", "highwater")))
             .Select(int.Parse).Max();
@@ -274,7 +277,7 @@ public sealed class SuperResolutionPipelineTests : IDisposable
 
         var run = await SuperResolutionPipeline.RunAsync(request, hooks, CancellationToken.None);
 
-        Assert.Equal(0, run.ExitCode);
+        Assert.True(run.ExitCode == 0, run.Error);
         Assert.Equal("4", await File.ReadAllTextAsync(output));
         Assert.Contains(reported, fraction => fraction < 4.0 / 50);
         Assert.Equal(reported.Order(), reported);
@@ -304,7 +307,7 @@ public sealed class SuperResolutionPipelineTests : IDisposable
         var run = await SuperResolutionPipeline.RunAsync(request,
             Hooks(paused: () => pausedUntil.Elapsed < TimeSpan.FromSeconds(4)), CancellationToken.None);
 
-        Assert.Equal(0, run.ExitCode);
+        Assert.True(run.ExitCode == 0, run.Error);
         Assert.Equal("16", await File.ReadAllTextAsync(output));
     }
 
@@ -412,7 +415,7 @@ public sealed class SuperResolutionPipelineTests : IDisposable
         request = request with { WorstCaseBatchBytes = 5_000, ReserveBytes = 10_000 };
         var calls = 0;
         var run = await SuperResolutionPipeline.RunAsync(request, Hooks(free: () => ++calls == 1 ? 15_000 : 12_000), CancellationToken.None);
-        Assert.Equal(0, run.ExitCode);
+        Assert.True(run.ExitCode == 0, run.Error);
         Assert.Equal("6", await File.ReadAllTextAsync(output));
     }
 
@@ -439,7 +442,7 @@ public sealed class SuperResolutionPipelineTests : IDisposable
 
         var run = await SuperResolutionPipeline.RunAsync(request, hooks, CancellationToken.None);
 
-        Assert.Equal(0, run.ExitCode);
+        Assert.True(run.ExitCode == 0, run.Error);
         Assert.Single(reportedLogs);
         Assert.Contains("llvmpipe", reportedLogs[0]);
         Assert.Equal([(1, 4, 10), (2, 8, 10), (3, 10, 10)], batches);

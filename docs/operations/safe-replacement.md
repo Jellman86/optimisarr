@@ -81,6 +81,38 @@ storage I/O; strict sidecar verification does not mean zero server work.
 Auto-replace is per-library, disabled by default, and runs only after every
 verification gate passes. It does not bypass quarantine or rollback.
 
+## Who checked the file, and what Quarantine is for
+
+A pass means the measurements met your limits. It is only as reliable as the machine that took them:
+
+- **Encoded and checked on this server.** The server ran every check itself.
+- **Encoded on a worker, strict verification off.** The server runs the checks again, but accepts the
+  worker's VMAF scores when they match the delivered file.
+- **Encoded on a worker, strict verification on.** The worker takes every media measurement. The
+  server confirms which files the report is about, reads the file size and applies your limits, but
+  it does not decode or score the file again.
+
+Strict verification keeps heavy work off the server. In return, you rely on the worker to report
+honestly. A faulty or compromised worker could send a bad file with good-looking numbers, and the
+hashes would still match, because they show which file was reported on and not whether the report is
+true. The report names who took each measurement. See
+[what you trust a worker with](../setup/remote-workers.md#what-you-trust-a-worker-with) for the full
+list and the trade-offs.
+
+**Quarantine is a recovery window, not another check.** It keeps the original so that you can put it
+back. Nothing in Quarantine inspects the replacement again, and a file that has sat there for a month
+is no more proven than it was on the first day. The window closes when you approve the entry or when
+**Cleanup retention** expires. After that Optimisarr cannot restore the original.
+
+If you use workers you do not fully control:
+
+- Set the [admin token](../setup/configuration.md#admin-token) first. Without it, a worker can call
+  the server's own controls, including replacement, whatever else you choose below.
+- Leave automatic replacement off, and compare the two files before you approve anything.
+- Leave **Cleanup retention** at `0`, its default, so that originals are not removed on a timer.
+- Use **Only on this server** for libraries where you want every measurement taken here.
+- Keep an independent backup.
+
 The optional **Require soundtrack quality** gate applies to retained re-encoded video audio.
 Every supported track/channel/sample must meet your explicit limit; unavailable evidence
 blocks replacement. Reporting alone leaves the verdict unchanged, and copied audio uses the

@@ -160,4 +160,6 @@ public sealed record VerificationInput(
     // configuration record each file carries. A copied video stream must keep the source's record.
     bool OriginalIsDolbyVision = false,
     DolbyVisionConfiguration? OriginalDolbyVision = null,
-    DolbyVisionConfiguration? OutputDolbyVision = null);
+    DolbyVisionConfiguration? OutputDolbyVision = null,
+    // Which machine measured VMAF ("Server" or "Worker"). Null when nothing did.
+    string? QualityMeasurementLocation = null);

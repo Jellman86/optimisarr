@@ -17,10 +17,10 @@ the replacement workflow is trustworthy.
 - Code and tests remain the source of truth. Never present roadmap work as
   shipped until the repository proves it. The converse matters too: an entry left
   describing finished work as outstanding sends effort at an item that has none.
-- Current delivery status reconciled against `dev` and the 0.2.32 release: **2026-12-30**.
+- Current delivery status reconciled against `dev` and the 0.2.32 release: **2026-12-31**.
   Earlier reconciliation notes below retain their own dates and scope.
 
-## Current delivery status, reconciled 2026-12-30
+## Current delivery status, reconciled 2026-12-31
 
 [0.2.32 is released](https://github.com/Jellman86/optimisarr/releases/tag/v0.2.32) on `main` and
 synced back to `dev`. Four releases shipped since the previous December 5 checkpoint:
@@ -43,11 +43,27 @@ synced back to `dev`. Four releases shipped since the previous December 5 checkp
   clearer first-run setup guidance (#519), legacy diagnostic capture tables dropped (#677), and
   OCI image labels plus Unraid/README discoverability updates.
 
-**Active open work on `dev` (2026-12-30):**
+**Merged to `dev` since 0.2.32, not yet released (2026-12-31):**
 
-- In progress in open PRs: macOS `$TMPDIR` capability-probe isolation (#713 / PR #714),
-  sampled VMAF window seeking on identical-timestamp MKVs (#671 / PR #716), HTTP security headers
-  and tested CSP (PR #717), and per-lease worker candidate upload byte budgets (PR #718).
+- macOS capability probes moved out of the shared `$TMPDIR` into Optimisarr's own folder (#713,
+  PR #714).
+- Sampled VMAF windows seek directly when a constant-frame-rate MKV source and output have identical
+  stored picture times, with automatic fallback to sequential decoding (#671, PR #716).
+- HTTP security headers, a tested Content-Security-Policy and generic public readiness failures
+  (PR #717).
+- Byte budgets, free-space checks and idle timeouts for worker candidate uploads (PR #718).
+- One FFmpeg filter-path escaping rule for the server and every sidecar, VMAF attribution in
+  verification reports, and documented worker trust limits (PR #722).
+- External GitHub Actions and Docker base images pinned to exact commits and digests, kept current by
+  Dependabot and checked by tests (PR #721).
+- One set of rules for saved and imported integrations (PR #723). An import never sends a stored token
+  or key to an address that only the backup knows (PR #725).
+
+**Active open work on `dev` (2026-12-31):**
+
+- In progress in open PRs: AI super-resolution on Windows and Linux workers (PR #724),
+  counting output frames during the decode health check (PR #720), and keeping the GPU frame count
+  when libva prints start-up messages (PR #719).
 - Open community/feature issues: reusable profiles and simpler setup (#519, awaiting contributor
   design input on the open questions posted after setup feedback), additional super-resolution
   models beyond Real-CUGAN and Real-ESRGAN (#491), and perceptual non-identical duplicate matching
@@ -206,21 +222,21 @@ claim that the additional security work is complete.
    covering the full decode/verification/recovery lifecycle. Point-in-time checks alone do not
    establish race-resistant confinement. Hard links and operator-controlled mounts need an
    explicit policy, not a misleading claim of physical containment.
-2. **Bound candidate ingestion.** Enforce a server-owned cumulative byte budget per lease/upload
-   generation for both single-shot and resumable transfers, plus a free-space reserve and
-   bounded idle time. Acceptance: over-limit and overlapping/replayed chunks cannot grow staged
-   data past the budget; rejected generations retain safe cleanup/retry semantics; valid large
-   and intentionally expanding outputs still work. Concurrent job limits are not byte limits.
-3. **Share provider-aware validation.** Use the same domain validation for REST saves and config
-   imports, with field-specific errors and backup compatibility tests. HTTP(S) watcher/Arr URLs
-   and Telegram numeric chat IDs or `@channel` names have different contracts; a generic URL
-   validator must not reject valid notification destinations.
-4. **Response and build hardening.** Add frame and content-type protections, test a suitable CSP
-   against the actual SPA, SignalR, media/range playback and exports before enforcing it, and
-   keep public readiness failures generic while protected diagnostics retain detail. Pin external
-   actions and image inputs to immutable versions with the existing Dependabot maintenance
-   flows. Acceptance covers reusable/local actions, Docker build-stage references and passing
-   package/image CI; pinning without maintained updates is incomplete.
+2. **Bound candidate ingestion: implemented on `dev`, not yet released (PR #718).** Every lease and
+   upload generation has a server-owned cumulative byte budget covering both single-shot and
+   resumable transfers, with a free-space reserve and a per-read idle timeout. Over-budget uploads
+   fail the job and clean up its staging, while valid large and intentionally expanding outputs keep
+   a generous finite ceiling. Concurrent job limits are not byte limits.
+3. **Share provider-aware validation: implemented on `dev`, not yet released (PRs #723 and #725).** Activity
+   watchers, notification targets and Sonarr/Radarr connections follow the same rules on Save and on
+   import, with errors that name the entry and field, and backup compatibility tests. An imported
+   entry keeps a stored token or key only at the address it was saved for. **Further work remains:**
+   libraries and general settings still get fewer checks on import than on Save.
+4. **Response and build hardening: implemented on `dev`, not yet released.** PR #717 added frame and
+   content-type protections, an enforced and tested CSP for the server and the Linux sidecar page,
+   and generic public readiness failures with the detail kept on protected diagnostics. PR #721
+   pinned every external action and base image to an exact commit or digest. Tests cover reusable and
+   local actions and Docker build stages, and Dependabot proposes the updates.
 5. **Design authentication, sessions and worker dashboard access together.** Define secure
    bootstrap without an anonymous first-claimer, explicit consent to unauthenticated operation,
    upgrade/recovery behavior, protected expiring sessions and bounded admin-auth failure
@@ -237,12 +253,17 @@ claim that the additional security work is complete.
    missing-key behavior, migration and restore on another host. Acceptance: no silent loss of
    integrations, no plaintext secrets in redacted exports, and tested recovery with independent
    keys. Encrypting database columns does not secure a decrypted export.
-7. **Make verification trust clear.** Document compromised-worker consequences and improve
-   consistent evidence attribution without claiming attestation. Ordinary server verification
-   and report `verificationLocation` already exist; stronger per-library policies need explicit
-   acceptance criteria for which metrics are independently recomputed. Preserve deliberate
-   sidecar-only operation and current stricter native audio/image rules. Quarantine is a
-   recovery window, not proof that worker measurements are truthful.
+7. **Make verification trust clear: documentation and attribution implemented on `dev`, not yet
+   released.** [What you trust a worker with](setup/remote-workers.md#what-you-trust-a-worker-with)
+   states what a compromised worker can and cannot do, and
+   [safe replacement](operations/safe-replacement.md#who-checked-the-file-and-what-quarantine-is-for)
+   explains why Quarantine is a recovery window and not proof. An audit of the video, audio,
+   soundtrack and image paths found one gap: a report could say `verificationLocation: Server` while
+   its VMAF scores came from a worker. `vmaf.measurementLocation` now records that. These fields are
+   attribution, not attestation. **Further work remains:** no library policy makes the server
+   measure a worker's VMAF or strict evidence again. That needs explicit acceptance criteria for
+   which metrics are recomputed, and must preserve deliberate sidecar-only operation and the
+   stricter native audio/image rules.
 
 ## Before every release: release regression check (added 2026-11-01)
 
@@ -484,25 +505,16 @@ The release check closes that gap:
      fixture, six in another. The measurement is now honest about a candidate that lost frames; it
      does not stop them being lost.
 
-   - **Open: a path inside a filter description is not a path.** FFmpeg unescapes a filter
-     description twice on the way in — once by the filtergraph parser, again by the filter's own
-     option parser — so a bare colon ends the option and a bare backslash is eaten as an escape.
-     The Windows sidecar failed every quality search on this until 2026-09-15; the fix writes
-     forward slashes and escapes the colon with *two* backslashes, proven against the real FFmpeg
-     on the machine (of five spellings only `C\\:/path` and `'C\:/path'` produce a log).
+   - **Closed: a path inside a filter description is not a path.** FFmpeg unescapes a filter
+     description twice on the way in, once by the filtergraph parser and again by the filter's own
+     option parser, so a bare colon ends the option and a bare backslash is eaten as an escape.
+     The Windows sidecar failed every quality search on this until 2026-09-15, when it began writing
+     forward slashes and escaping the colon with *two* backslashes.
 
-     Two places still substitute a log path raw, and both are safe today by where the path comes
-     from rather than by anything they do:
-
-     - the macOS sidecar, whose scratch lives under `~/Library/Application Support` — safe until a
-       home directory contains an apostrophe, which opens a quoted section and swallows the rest of
-       the graph. Worth fixing to the same rule; it was left alone on 2026-09-15 only because the
-       Swift toolchain was unusable that day and the Mac was the one sidecar working. The alignment
-       probe added later that day does escape its own log path, so the remaining exposure is the
-       server's measurement commands rather than anything the Mac writes itself.
-     - the server itself, whose log path is always `Path.GetTempPath()/optimisarr-vmaf-<guid>.json`
-       and so contains nothing that needs escaping. It would break if `TMPDIR` ever pointed
-       somewhere with a colon or an apostrophe in it.
+     That rule still broke on an apostrophe, a comma, a semicolon, a square bracket or a POSIX
+     backslash, and the Mac substituted its path raw. Since 2026-12-31 the server, Windows and Linux
+     share `FfmpegFilterOptionPath` and the Mac has a matching `FilterPath`. Tests run both against a
+     real FFmpeg and libvmaf when one is available, with every one of those characters in the path.
 
      The reference and distorted paths are `-i` arguments, not filter options, and must **not** be
      escaped — doing so would name files that do not exist.

@@ -126,6 +126,9 @@ public sealed class VerificationService(
     KeptAudioComparisonService? keptAudio = null,
     MusicTagService? musicTags = null)
 {
+    /// <summary>Settable so tests cover the large-server path on any machine.</summary>
+    internal int ProcessorCount { get; init; } = Environment.ProcessorCount;
+
     public async Task<VerificationOutcome> VerifyAsync(
         OriginalSnapshot original,
         string outputPath,
@@ -165,7 +168,7 @@ public sealed class VerificationService(
         {
             var requirePictureRetention = clip is null && reference.Kind == MediaKind.Video && reference.FrameRate is null;
             var countSourceEarly = remoteEvidence is null && requirePictureRetention
-                && FramePairing.CountsSourceDuringDecodeHealth(Environment.ProcessorCount);
+                && FramePairing.CountsSourceDuringDecodeHealth(ProcessorCount);
             var (decodeResult, earlySourceFrames) = countSourceEarly
                 ? await CheckDecodeWhileCountingSourceAsync(
                     token => decode.CheckAsync(outputPath, token),
@@ -283,6 +286,7 @@ public sealed class VerificationService(
                 // The health check has already decoded every picture in the output on the CPU, so a
                 // total that matches the source's is the output's count. Anything else is settled by
                 // counting the output separately, so a different way of counting never fails a job.
+                // A total that differs is recounted on the CPU: a GPU must not overrule two CPU decodes.
                 if (countSourceEarly || decodeResult.DecodedFrameCount is not null)
                 {
                     sourceDecodedFrames = countSourceEarly
@@ -290,7 +294,9 @@ public sealed class VerificationService(
                         : await timestamps.CountDecodedFramesAsync(reference.Path, cancellationToken);
                     candidateDecodedFrames = FramePairing.Applies(sourceDecodedFrames, decodeResult.DecodedFrameCount)
                         ? decodeResult.DecodedFrameCount
-                        : await timestamps.CountCandidateDecodedFramesAsync(outputPath, vmafAcceleration, cancellationToken);
+                        : await timestamps.CountCandidateDecodedFramesAsync(outputPath,
+                            decodeResult.DecodedFrameCount is null ? vmafAcceleration : VmafAcceleration.None,
+                            cancellationToken);
                 }
                 else
                 {
@@ -304,6 +310,7 @@ public sealed class VerificationService(
             // audio and image jobs have their own applicable verification gates.
             QualityResult? qualityResult = null;
             string? vmafSampling = null;
+            string? vmafLocation = null;
             if (!decodeResult.Healthy && policy.RequiresVmaf(reference.Kind, reference.VideoReencoded))
             {
                 // A corrupt candidate cannot earn a meaningful VMAF verdict. In particular, an
@@ -314,11 +321,13 @@ public sealed class VerificationService(
             {
                 // The server has already bound the worker's measurement to this lease and both files.
                 qualityResult = remoteQuality.Result;
+                vmafLocation = "Worker";
                 vmafSampling = $"{remoteQuality.Sampling}, measured by the worker";
                 qualityProgress?.Report(1);
             }
             else if (policy.RequiresVmaf(reference.Kind, reference.VideoReencoded))
             {
+                vmafLocation = "Server";
                 var windows = clip is null && referenceVideoDuration is { } total
                     ? VmafWindowPlanner.Plan(total, policy.ClipVmafEnabled)
                     : [VmafWindow.Full];
@@ -633,7 +642,8 @@ public sealed class VerificationService(
                 ExpectedAudioCodec: reference.ExpectedAudioCodec,
                 OutputAudioCodecs: reference.ContainerMustMatch || reference.Kind == MediaKind.Audio
                     ? outputProbe.AudioTracks.Select(track => track.Codec).ToList()
-                    : null);
+                    : null,
+                QualityMeasurementLocation: vmafLocation);
 
             var report = VerificationEvaluator.Evaluate(input, policy);
             // Research runs only after the gate report has been evaluated. Its scores/errors never

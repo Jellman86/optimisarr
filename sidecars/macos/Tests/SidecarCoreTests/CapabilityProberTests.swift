@@ -10,16 +10,43 @@ final class ScriptedRunner: CommandRunner, @unchecked Sendable {
 
     init(_ replies: [String: (Int32, String)]) { self.replies = replies }
 
+    private static func unescapeFilterOptionPath(_ escaped: String) -> String {
+        // Mirror FFmpeg's two av_get_token unescaping passes so the scripted runner writes to
+        // the same concrete path FFmpeg opens when a test uses an unusual scratch directory.
+        func unescapeOnce(_ input: String) -> String {
+            var output = String()
+            var index = input.startIndex
+            while index < input.endIndex {
+                let ch = input[index]
+                if ch == "\\" {
+                    let next = input.index(after: index)
+                    if next < input.endIndex {
+                        output.append(input[next])
+                        index = input.index(after: next)
+                        continue
+                    }
+                }
+                output.append(ch)
+                index = input.index(after: index)
+            }
+            return output
+        }
+        return unescapeOnce(unescapeOnce(escaped))
+    }
+
+    private(set) var vmafFilterGraphs: [String] = []
+
     func run(_ executable: URL, _ arguments: [String]) async -> (exitCode: Int32, output: String) {
         lock.withLock {
             if arguments.contains("-encoders") { return replies["encoders"] ?? (1, "") }
             if arguments.contains("-filters") { return replies["filters"] ?? (1, "") }
             if let index = arguments.firstIndex(of: "-lavfi"), index + 1 < arguments.count {
                 let graph = arguments[index + 1]
+                vmafFilterGraphs.append(graph)
                 let model = graph.contains("vmaf_v1.0.16_1d5h_2160") ? "vmaf_v1.0.16_1d5h_2160" : "vmaf_v1.0.16_3d0h"
                 let response = replies[model] ?? (0, "")
-                if let start = graph.range(of: "log_path='"), let end = graph[start.upperBound...].firstIndex(of: "'") {
-                    let path = String(graph[start.upperBound..<end])
+                if let start = graph.range(of: "log_path="), let end = graph[start.upperBound...].range(of: ":shortest=") {
+                    let path = Self.unescapeFilterOptionPath(String(graph[start.upperBound..<end.lowerBound]))
                     try? (response.1 == "no scores" ? "{}" : "{\"version\":\"\(response.1 == "old library" ? "3.2.0" : "3.2.1")\",\"frames\":[{\"metrics\":{\"vmaf\":100}}]}").write(toFile: path, atomically: true, encoding: .utf8)
                 }
                 return response

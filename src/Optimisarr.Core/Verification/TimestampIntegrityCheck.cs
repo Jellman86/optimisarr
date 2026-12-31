@@ -313,7 +313,7 @@ public sealed class TimestampIntegrityCheck
         Action onProgress,
         CancellationToken cancellationToken)
     {
-        var tracker = new HardwareCountProgressTracker();
+        var tracker = new FrameCountProgressTracker();
         string? line;
         while ((line = await reader.ReadLineAsync(cancellationToken).ConfigureAwait(false)) is not null)
         {

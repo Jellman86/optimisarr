@@ -28,7 +28,14 @@ public sealed record ConfigImportResult(
     int TargetsUpdated,
     int ArrConnectionsCreated,
     int ArrConnectionsUpdated,
-    int SettingsApplied);
+    int SettingsApplied)
+{
+    /// <summary>Entries whose stored token or key was dropped, because the file sends them somewhere else without giving one.</summary>
+    public IReadOnlyList<string> SecretsCleared { get; init; } = [];
+
+    /// <summary>Entries added next to a saved one of the same name, because they are a different service or cannot be told apart.</summary>
+    public IReadOnlyList<string> AddedBesideSameName { get; init; } = [];
+}
 
 /// <summary>
 /// Exports and imports Optimisarr's configuration as a secret-bearing
@@ -87,9 +94,19 @@ public sealed class ConfigPortabilityService(
 
     public async Task<ConfigImportResult> ImportAsync(ConfigSnapshot snapshot, CancellationToken cancellationToken)
     {
+        // A file may leave out a whole section, which reads as null. It has nothing to import.
+        snapshot = snapshot with
+        {
+            Settings = snapshot.Settings ?? new Dictionary<string, string>(),
+            Libraries = snapshot.Libraries ?? [],
+            ActivityWatchers = snapshot.ActivityWatchers ?? [],
+            NotificationTargets = snapshot.NotificationTargets ?? [],
+            ArrConnections = snapshot.ArrConnections ?? []
+        };
         var legacyVerificationPolicy = ReadLegacyVerificationPolicy(snapshot.Settings);
+        // An empty entry passes through untouched for validation to report by its number.
         var materialisedLibraries = snapshot.Libraries
-            .Select(library => MaterialiseVerificationPolicy(library, legacyVerificationPolicy))
+            .Select(library => library is null ? library! : MaterialiseVerificationPolicy(library, legacyVerificationPolicy))
             .ToList();
         var validation = ConfigSnapshotValidator.Validate(
             snapshot with { Libraries = materialisedLibraries },
@@ -106,14 +123,15 @@ public sealed class ConfigPortabilityService(
         }
 
         await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+        var notices = new ImportNotices([], []);
 
         var (librariesCreated, librariesUpdated) = await ImportLibrariesAsync(
             materialisedLibraries,
             legacyVerificationPolicy,
             cancellationToken);
-        var (watchersCreated, watchersUpdated) = await ImportWatchersAsync(snapshot.ActivityWatchers, cancellationToken);
-        var (targetsCreated, targetsUpdated) = await ImportTargetsAsync(snapshot.NotificationTargets, cancellationToken);
-        var (arrCreated, arrUpdated) = await ImportArrConnectionsAsync(snapshot.ArrConnections, cancellationToken);
+        var (watchersCreated, watchersUpdated) = await ImportWatchersAsync(snapshot.ActivityWatchers, notices, cancellationToken);
+        var (targetsCreated, targetsUpdated) = await ImportTargetsAsync(snapshot.NotificationTargets, notices, cancellationToken);
+        var (arrCreated, arrUpdated) = await ImportArrConnectionsAsync(snapshot.ArrConnections, notices, cancellationToken);
         await db.SaveChangesAsync(cancellationToken);
 
         var settingsApplied = await settings.ImportSettingsAsync(snapshot.Settings, cancellationToken);
@@ -125,7 +143,34 @@ public sealed class ConfigPortabilityService(
             watchersCreated, watchersUpdated,
             targetsCreated, targetsUpdated,
             arrCreated, arrUpdated,
-            settingsApplied);
+            settingsApplied)
+        {
+            SecretsCleared = notices.SecretsCleared,
+            AddedBesideSameName = notices.AddedBesideSameName
+        };
+    }
+
+    /// <summary>What a person has to look at after an import, by entry name and provider.</summary>
+    private sealed record ImportNotices(List<string> SecretsCleared, List<string> AddedBesideSameName)
+    {
+        public void Added(IntegrationIdentity entry, IEnumerable<IntegrationIdentity> saved)
+        {
+            if (saved.Any(other => other.Name == entry.Name))
+            {
+                AddedBesideSameName.Add(Describe(entry));
+            }
+        }
+
+        public void SecretStored(IntegrationIdentity entry, string? before, string? after)
+        {
+            // An older version could store a blank token, which is nothing to enter again.
+            if (!string.IsNullOrWhiteSpace(before) && after is null)
+            {
+                SecretsCleared.Add(Describe(entry));
+            }
+        }
+
+        private static string Describe(IntegrationIdentity entry) => $"{entry.Name} ({entry.Provider})";
     }
 
     /// <summary>
@@ -484,18 +529,22 @@ public sealed class ConfigPortabilityService(
         bool ImageMetadataGateEnabled);
 
     private async Task<(int Created, int Updated)> ImportWatchersAsync(
-        IReadOnlyList<ActivityWatcherSnapshot> snapshots, CancellationToken cancellationToken)
+        IReadOnlyList<ActivityWatcherSnapshot> snapshots, ImportNotices notices, CancellationToken cancellationToken)
     {
         var created = 0;
         var updated = 0;
-        foreach (var snapshot in snapshots)
+        var entries = snapshots.Select(snapshot => ActivityWatcherValidator.Validate(snapshot).Value!).ToList();
+        var saved = await db.ActivityWatchers.OrderBy(watcher => watcher.Id).ToListAsync(cancellationToken);
+        var known = saved.Select(Identify).ToList();
+        var matches = ImportedIntegrationMatcher.Match(known, entries.Select(Identify).ToList());
+        foreach (var (snapshot, accepted, match) in snapshots.Zip(entries, matches))
         {
-            var name = snapshot.Name.Trim();
-            var watcher = await db.ActivityWatchers.FirstOrDefaultAsync(w => w.Name == name, cancellationToken);
+            var watcher = match is { } index ? saved[index] : null;
             if (watcher is null)
             {
-                watcher = new ActivityWatcher { Name = name };
+                watcher = new ActivityWatcher { Name = accepted.Name };
                 db.ActivityWatchers.Add(watcher);
+                notices.Added(Identify(accepted), known);
                 created++;
             }
             else
@@ -504,12 +553,12 @@ public sealed class ConfigPortabilityService(
                 updated++;
             }
 
-            watcher.Type = ParseEnum<ActivityWatcherType>(snapshot.Type);
-            watcher.BaseUrl = snapshot.BaseUrl.Trim();
-            if (snapshot.ApiToken is not null)
-            {
-                watcher.ApiToken = snapshot.ApiToken;
-            }
+            var token = ImportedIntegrationMatcher.ResolveSecret(
+                watcher.ApiToken, accepted.ApiToken, Identify(watcher), Identify(accepted));
+            notices.SecretStored(Identify(accepted), watcher.ApiToken, token);
+            watcher.ApiToken = token;
+            watcher.Type = accepted.Type;
+            watcher.BaseUrl = accepted.BaseUrl;
             watcher.Enabled = snapshot.Enabled;
             watcher.RefreshOnReplace = snapshot.RefreshOnReplace;
             watcher.ShowViewerNames = snapshot.ShowViewerNames ?? watcher.ShowViewerNames;
@@ -519,18 +568,22 @@ public sealed class ConfigPortabilityService(
     }
 
     private async Task<(int Created, int Updated)> ImportTargetsAsync(
-        IReadOnlyList<NotificationTargetSnapshot> snapshots, CancellationToken cancellationToken)
+        IReadOnlyList<NotificationTargetSnapshot> snapshots, ImportNotices notices, CancellationToken cancellationToken)
     {
         var created = 0;
         var updated = 0;
-        foreach (var snapshot in snapshots)
+        var entries = snapshots.Select(snapshot => NotificationTargetValidator.Validate(snapshot).Value!).ToList();
+        var saved = await db.NotificationTargets.OrderBy(target => target.Id).ToListAsync(cancellationToken);
+        var known = saved.Select(Identify).ToList();
+        var matches = ImportedIntegrationMatcher.Match(known, entries.Select(Identify).ToList());
+        foreach (var (snapshot, accepted, match) in snapshots.Zip(entries, matches))
         {
-            var name = snapshot.Name.Trim();
-            var target = await db.NotificationTargets.FirstOrDefaultAsync(t => t.Name == name, cancellationToken);
+            var target = match is { } index ? saved[index] : null;
             if (target is null)
             {
-                target = new NotificationTarget { Name = name };
+                target = new NotificationTarget { Name = accepted.Name };
                 db.NotificationTargets.Add(target);
+                notices.Added(Identify(accepted), known);
                 created++;
             }
             else
@@ -539,12 +592,19 @@ public sealed class ConfigPortabilityService(
                 updated++;
             }
 
-            target.Type = ParseEnum<NotificationType>(snapshot.Type);
-            target.Url = snapshot.Url.Trim();
-            if (snapshot.Token is not null)
+            // A bot token only ever goes to Telegram, whichever chat it posts in.
+            var kept = target.Type == NotificationType.Telegram
+                ? target.Token
+                : ImportedIntegrationMatcher.ResolveSecret(target.Token, null, Identify(target), Identify(accepted));
+            var token = NotificationTargetValidator.ResolveTokenForUpdate(target.Type, kept, accepted.Type, accepted.Token);
+            if (accepted.Type != NotificationType.Discord)
             {
-                target.Token = snapshot.Token;
+                notices.SecretStored(Identify(accepted), target.Token, token);
             }
+
+            target.Token = token;
+            target.Type = accepted.Type;
+            target.Url = accepted.Url;
             target.Enabled = snapshot.Enabled;
             target.NotifyOnReplacement = snapshot.NotifyOnReplacement;
             target.NotifyOnFailure = snapshot.NotifyOnFailure;
@@ -554,20 +614,24 @@ public sealed class ConfigPortabilityService(
     }
 
     private async Task<(int Created, int Updated)> ImportArrConnectionsAsync(
-        IReadOnlyList<ArrConnectionSnapshot> snapshots, CancellationToken cancellationToken)
+        IReadOnlyList<ArrConnectionSnapshot> snapshots, ImportNotices notices, CancellationToken cancellationToken)
     {
         var created = 0;
         var updated = 0;
-        foreach (var snapshot in snapshots)
+        var entries = snapshots.Select(snapshot => ArrConnectionValidator.Validate(snapshot).Value!).ToList();
+        var saved = await db.ArrConnections.OrderBy(connection => connection.Id).ToListAsync(cancellationToken);
+        var known = saved.Select(Identify).ToList();
+        var matches = ImportedIntegrationMatcher.Match(known, entries.Select(Identify).ToList());
+        foreach (var (snapshot, accepted, match) in snapshots.Zip(entries, matches))
         {
-            var name = snapshot.Name.Trim();
-            var connection = await db.ArrConnections.FirstOrDefaultAsync(c => c.Name == name, cancellationToken);
+            var connection = match is { } index ? saved[index] : null;
             if (connection is null)
             {
                 // A backup from before the setting existed recreates the connection with it off, the
                 // same as the migration left every connection that was saved then.
-                connection = new ArrConnection { Name = name, RescanAfterChanges = false };
+                connection = new ArrConnection { Name = accepted.Name, RescanAfterChanges = false };
                 db.ArrConnections.Add(connection);
+                notices.Added(Identify(accepted), known);
                 created++;
             }
             else
@@ -576,21 +640,19 @@ public sealed class ConfigPortabilityService(
                 updated++;
             }
 
-            connection.Type = ParseEnum<ArrConnectionType>(snapshot.Type);
-            connection.BaseUrl = snapshot.BaseUrl.Trim();
-            if (snapshot.ApiKey is not null)
-            {
-                connection.ApiKey = snapshot.ApiKey;
-            }
+            var key = ImportedIntegrationMatcher.ResolveSecret(
+                connection.ApiKey, accepted.ApiKey, Identify(connection), Identify(accepted));
+            notices.SecretStored(Identify(accepted), connection.ApiKey, key);
+            connection.ApiKey = key;
+            connection.Type = accepted.Type;
+            connection.BaseUrl = accepted.BaseUrl;
             connection.Enabled = snapshot.Enabled;
             connection.RescanAfterChanges = snapshot.RescanAfterChanges ?? connection.RescanAfterChanges;
             // A backup from before path mappings existed leaves any mapping saved here alone.
-            // The snapshot was validated by the same rules as a saved mapping, so this only trims it.
-            if ((snapshot.RemotePathPrefix is not null || snapshot.LocalPathPrefix is not null)
-                && ArrPathMappingRules.TryParse(snapshot.RemotePathPrefix, snapshot.LocalPathPrefix, out var mapping))
+            if (snapshot.RemotePathPrefix is not null || snapshot.LocalPathPrefix is not null)
             {
-                connection.RemotePathPrefix = mapping?.RemotePrefix;
-                connection.LocalPathPrefix = mapping?.LocalPrefix;
+                connection.RemotePathPrefix = accepted.PathMapping?.RemotePrefix;
+                connection.LocalPathPrefix = accepted.PathMapping?.LocalPrefix;
             }
         }
 
@@ -725,6 +787,24 @@ public sealed class ConfigPortabilityService(
         connection.RescanAfterChanges,
         connection.RemotePathPrefix,
         connection.LocalPathPrefix);
+
+    private static IntegrationIdentity Identify(ActivityWatcher watcher) =>
+        new(watcher.Name, watcher.Type.ToString(), watcher.BaseUrl);
+
+    private static IntegrationIdentity Identify(ValidatedActivityWatcher watcher) =>
+        new(watcher.Name, watcher.Type.ToString(), watcher.BaseUrl);
+
+    private static IntegrationIdentity Identify(NotificationTarget target) =>
+        new(target.Name, target.Type.ToString(), target.Url);
+
+    private static IntegrationIdentity Identify(ValidatedNotificationTarget target) =>
+        new(target.Name, target.Type.ToString(), target.Url);
+
+    private static IntegrationIdentity Identify(ArrConnection connection) =>
+        new(connection.Name, connection.Type.ToString(), connection.BaseUrl);
+
+    private static IntegrationIdentity Identify(ValidatedArrConnection connection) =>
+        new(connection.Name, connection.Type.ToString(), connection.BaseUrl);
 
     // Snapshots are validated before import, so these parses cannot fail here.
     private static T ParseEnum<T>(string value) where T : struct, Enum =>

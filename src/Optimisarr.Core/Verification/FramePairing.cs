@@ -24,7 +24,7 @@ public static class FramePairing
 
     /// <summary>
     /// Whether the source can be counted while the output's decode health check runs. Each decodes on
-    /// four CPU threads, so together they are allowed no more than half of the processors.
+    /// four CPU threads, so together one job's pair may use no more than half of the processors.
     /// </summary>
     public static bool CountsSourceDuringDecodeHealth(int processors) => processors >= 16;
 
@@ -85,7 +85,7 @@ public static class FramePairing
     /// </summary>
     public static int? ParseProgressCount(string output)
     {
-        var tracker = new HardwareCountProgressTracker();
+        var tracker = new FrameCountProgressTracker();
         using var reader = new StringReader(output);
         string? line;
         while ((line = reader.ReadLine()) is not null)
@@ -125,7 +125,7 @@ public static class FramePairing
 /// watchdog) and exposes the final frame total only when the stream reached <c>progress=end</c>
 /// cleanly with a positive frame count and no dropped or duplicated frames.
 /// </summary>
-internal sealed class HardwareCountProgressTracker
+internal sealed class FrameCountProgressTracker
 {
     private bool _ended;
     private bool _hasDroppedOrDuplicatedFrames;

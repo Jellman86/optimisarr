@@ -79,32 +79,72 @@ public sealed class DecodeHealthFrameCountTests : IDisposable
         Assert.Equal(expected, FramePairing.CountsSourceDuringDecodeHealth(processors));
     }
 
-    [PosixFact]
-    public async Task The_output_is_not_decoded_again_when_the_health_check_counted_it()
+    [PosixTheory]
+    [InlineData(4)]
+    [InlineData(16)]
+    public async Task The_output_is_not_decoded_again_when_the_health_check_counted_it(int processors)
     {
-        var report = await VerifyAsync("print('frame=192\\nprogress=end')", sourceFrames: 192);
+        var report = await VerifyAsync("print('frame=192\\nprogress=end')", processors, sourceFrames: 192);
 
         Assert.Equal([_source], File.ReadAllLines(_counted));
         Assert.Equal(CheckOutcome.Passed, PictureRetention(report));
     }
 
-    [PosixFact]
-    public async Task A_missing_picture_still_fails_after_the_output_is_counted_separately()
+    [PosixTheory]
+    [InlineData(4)]
+    [InlineData(16)]
+    public async Task A_missing_picture_still_fails_after_the_output_is_counted_separately(int processors)
     {
-        var report = await VerifyAsync("print('frame=191\\nprogress=end')", sourceFrames: 192, outputFrames: 191);
+        var report = await VerifyAsync(
+            "print('frame=191\\nprogress=end')", processors, sourceFrames: 192, outputFrames: 191);
 
         Assert.Equal([_source, _output], File.ReadAllLines(_counted));
         Assert.Equal(CheckOutcome.Failed, PictureRetention(report));
     }
 
     [PosixTheory]
-    [InlineData("print('out_time=00:00:08.000000\\nprogress=end')")]
-    [InlineData("print('frame=191\\nprogress=end')")]
-    public async Task The_output_is_counted_separately_when_the_health_check_total_does_not_settle_it(string healthScript)
+    [InlineData("print('out_time=00:00:08.000000\\nprogress=end')", 4)]
+    [InlineData("print('out_time=00:00:08.000000\\nprogress=end')", 16)]
+    [InlineData("print('frame=191\\nprogress=end')", 4)]
+    [InlineData("print('frame=191\\nprogress=end')", 16)]
+    public async Task The_output_is_counted_separately_when_the_health_check_total_does_not_settle_it(
+        string healthScript, int processors)
     {
-        var report = await VerifyAsync(healthScript, sourceFrames: 192);
+        var report = await VerifyAsync(healthScript, processors, sourceFrames: 192);
 
         Assert.Equal([_source, _output], File.ReadAllLines(_counted));
+        Assert.Equal(CheckOutcome.Passed, PictureRetention(report));
+    }
+
+    [PosixTheory]
+    [InlineData(4)]
+    [InlineData(16)]
+    public async Task A_gpu_count_never_overrules_a_health_check_total_that_differs_from_the_source(int processors)
+    {
+        // Two CPU decodes disagree, and the GPU would side with the source.
+        var report = await VerifyAsync(
+            "import sys\nprint('frame=192\\nprogress=end' if '-hwaccel' in sys.argv else 'frame=191\\nprogress=end')",
+            processors, sourceFrames: 192, outputFrames: 191, acceleration: VmafAcceleration.Cuda);
+
+        Assert.Equal([_source, _output], File.ReadAllLines(_counted));
+        Assert.Equal(CheckOutcome.Failed, PictureRetention(report));
+    }
+
+    [PosixTheory]
+    [InlineData(4, false)]
+    [InlineData(16, true)]
+    public async Task Only_a_large_server_counts_the_source_while_the_health_check_runs(int processors, bool together)
+    {
+        // The health check waits up to two seconds for the source count to start, and says what it saw.
+        var seen = Path.Combine(_root, "seen.log");
+        var report = await VerifyAsync(
+            "import os, time\n" +
+            $"deadline = time.time() + 2\nwhile not os.path.exists('{_counted}') and time.time() < deadline: time.sleep(0.02)\n" +
+            $"open('{seen}', 'w').write(str(os.path.exists('{_counted}')))\n" +
+            "print('frame=192\\nprogress=end')",
+            processors, sourceFrames: 192);
+
+        Assert.Equal(together.ToString(), File.ReadAllText(seen));
         Assert.Equal(CheckOutcome.Passed, PictureRetention(report));
     }
 
@@ -164,7 +204,8 @@ public sealed class DecodeHealthFrameCountTests : IDisposable
         report.Checks.SingleOrDefault(check => check.Name == "Picture retention")?.Outcome;
 
     private async Task<VerificationReport> VerifyAsync(
-        string healthScript, int sourceFrames, int? outputFrames = null)
+        string healthScript, int processors, int sourceFrames, int? outputFrames = null,
+        VmafAcceleration acceleration = VmafAcceleration.None)
     {
         var ffmpeg = Ffmpeg(healthScript);
         var ffprobe = Tool("ffprobe",
@@ -177,11 +218,15 @@ public sealed class DecodeHealthFrameCountTests : IDisposable
             $"else:\n    print('''{Probe}''')\n");
         var missing = Path.Combine(_root, "not-installed");
         var service = new VerificationService(new MediaProbeService(ffprobe), new DecodeHealthCheck(ffmpeg),
-            new TimestampIntegrityCheck(ffprobe), new ReferenceFrameAlignmentProbe(missing),
+            new TimestampIntegrityCheck(ffprobe, ffmpeg), new ReferenceFrameAlignmentProbe(missing),
             new QualityScoreService(missing), new LoudnessService(missing),
-            new ImageQualityService(missing), new ImageMetadataService(missing), new TranscodeOptions(missing));
+            new ImageQualityService(missing), new ImageMetadataService(missing), new TranscodeOptions(missing))
+        {
+            ProcessorCount = processors
+        };
         var original = new OriginalSnapshot(_source, 6, 8, 0, 0, false, false, MediaKind.Video);
-        return (await service.VerifyAsync(original, _output, VerificationPolicy.Default, CancellationToken.None)).Report;
+        return (await service.VerifyAsync(original, _output, VerificationPolicy.Default, CancellationToken.None,
+            vmafAcceleration: acceleration)).Report;
     }
 
     private string Ffmpeg(string script) => Tool("ffmpeg", script);

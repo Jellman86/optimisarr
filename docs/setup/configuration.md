@@ -1196,6 +1196,38 @@ commit, share, or leave it in an unprotected download directory.
 
 ![Backup and restore card explaining export contents and providing Export config and Import config controls](../images/optimisarr-settings-backup-dark.png)
 
+### What an import changes
+
+An import adds and updates. It never deletes an entry the file leaves out, but it can remove a stored
+token or key, as described below. If the file has a problem,
+nothing is imported and the page lists what to fix. Activity watchers, notification targets and
+Sonarr/Radarr connections follow the same rules as when you save them. Libraries and general settings
+get fewer checks than they do on Save.
+
+Libraries are matched by folder. Watchers, targets and connections are matched like this:
+
+1. By name, if only one saved entry and one entry in the file have it, and they have the same provider
+   or the same address.
+2. Otherwise by name and provider, if only one on each side has that pair.
+3. Otherwise by name, provider and address together.
+
+An entry that matches none of these is added as a new one, and the saved ones stay as they are. So a
+different service under a name you already use is added beside the saved one. The page names every entry
+it added next to one with the same name, so you can delete any you no longer need.
+
+A blank or missing token or key keeps the one already stored for the entry it matches, as long as the
+address has not changed:
+
+- If the file gives that entry a **new address** without a token or key, the stored one is removed, so
+  a file can't have it sent to another server. The page names each of these entries, except Discord
+  targets, which never use a token. **Check the address before you enter the token again**, above all
+  in a file you did not export yourself: it is sent there from then on. A new path on the same server
+  counts as a new address. A slash at the end makes no difference.
+- A Telegram target keeps its bot token when only the chat changes, because it is only ever sent to
+  Telegram.
+- A notification target that changes provider loses its old token.
+- A new entry with no token is added without one. Add it in Settings before you rely on it.
+
 New exports use configuration format version 4. This build accepts versions 1–4 and rejects newer
 formats. When an older backup omits a field, verification settings take the value from that backup's legacy global policy, or its defaults (for example, the VMAF gate off); audio quality reporting is off; and the newer audio, image and soundtrack quality controls keep the library's current values. New libraries retain their defaults.
 
