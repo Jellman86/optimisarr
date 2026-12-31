@@ -570,6 +570,9 @@ public struct SidecarClient: Sendable {
             return
         case 400, 409, 413:
             throw SidecarError.deliveryRefused(reason: Self.message(data) ?? "The server declined the quality evidence.")
+        case 403:
+            // A proxy can block this large a request by itself. If the lease really is gone, the next renewal says so.
+            throw SidecarError.unexpectedResponse(status: 403)
         case let status:
             try Self.checkLease(status, data)
         }

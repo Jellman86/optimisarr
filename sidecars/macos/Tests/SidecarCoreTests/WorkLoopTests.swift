@@ -1232,6 +1232,42 @@ struct JobRunnerTests {
         #expect(outcome == .delivered(jobId: 12, bytes: 15))
     }
 
+    @Test("a finished encode is still delivered when only its quality scores cannot be sent", arguments: [500, 422, 403])
+    func unsendableScoresDoNotStopDelivery(status: Int) async throws {
+        let server = FakeWorkerServer(sourceBytes: Data(repeating: 1, count: 64))
+        server.qualityStatus = status
+        let runner = JobRunner(
+            client: SidecarClient(transport: server),
+            ffmpeg: URL(fileURLWithPath: "/usr/bin/true"),
+            runner: FakeTranscodeRunner(),
+            scratchRoot: scratch(),
+            sleep: { _ in try await Task.sleep(nanoseconds: 1_000_000) })
+
+        let outcome = await runner.execute(assignment(measure: true), pairing: pairing) { _ in }
+
+        #expect(outcome == .delivered(jobId: 12, bytes: 15))
+    }
+
+    @Test("a server that leaves measuring to its workers gets the job back when the scores cannot be sent", arguments: [500, 422, 403])
+    func unsendableScoresHandBackAStrictJob(status: Int) async throws {
+        // Delivered without its scores, the file would fail on a server that never measures it itself.
+        let server = FakeWorkerServer(sourceBytes: Data(repeating: 1, count: 64))
+        server.qualityStatus = status
+        let runner = JobRunner(
+            client: SidecarClient(transport: server),
+            ffmpeg: URL(fileURLWithPath: "/usr/bin/true"),
+            runner: FakeTranscodeRunner(),
+            scratchRoot: scratch(),
+            sleep: { _ in try await Task.sleep(nanoseconds: 1_000_000) })
+        let job = assignment(measure: true, fullVerification: FullVerificationContract(version: 1, id: "fixture", measureAudio: false))
+
+        let outcome = await runner.execute(job, pairing: pairing) { _ in }
+
+        #expect(server.deliveredFile == nil)
+        #expect(server.released)
+        guard case .released = outcome else { Issue.record("expected a hand-back, got \(outcome)"); return }
+    }
+
     @Test("a source the server itself says is gone ends the job at once")
     func missingSourceIsNotAskedForAgain() async throws {
         let server = FakeWorkerServer(sourceBytes: Data(repeating: 1, count: 64))
@@ -2093,7 +2129,8 @@ struct AdaptiveSearchWorkLoopTests {
         let outcome = await runner.execute(Self.searching(Self.step(quality: 24)), pairing: pairing) { _ in }
 
         #expect(server.released)
-        guard case .released = outcome else { Issue.record("expected a hand-back, got \(outcome)"); return }
+        guard case let .released(_, reason) = outcome else { Issue.record("expected a hand-back, got \(outcome)"); return }
+        #expect(reason.contains("HTTP 409") && !reason.contains("unexpectedResponse"))
     }
 
     @Test("the lease is renewed while a candidate is being measured")

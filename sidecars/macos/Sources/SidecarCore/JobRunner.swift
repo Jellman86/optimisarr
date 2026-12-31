@@ -970,7 +970,8 @@ public struct JobRunner: WorkExecutor {
             } catch is CancellationError {
                 throw CancellationError()
             } catch {
-                return .failed(reason: "The measurement could not be reported: \(error).")
+                let problem = (error as? SidecarError).map(Self.describe) ?? "\(error)."
+                return .failed(reason: "The measurement could not be reported: \(problem)")
             }
 
             if let next = direction.nextStep {
@@ -1493,6 +1494,9 @@ public struct JobRunner: WorkExecutor {
                     }
                 } catch let SidecarError.deliveryRefused(reason) {
                     JobLog.say("measure", "The server did not accept the quality scores: \(reason)", level: .warning)
+                } catch let problem as SidecarError where !problem.endsTheLease && assignment.fullVerification == nil {
+                    // This server measures any file that arrives without scores, so the encode is still worth sending.
+                    JobLog.say("measure", "The quality scores could not be sent: \(Self.describe(problem))", level: .warning)
                 }
             }
         }
