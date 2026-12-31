@@ -191,13 +191,15 @@ public class FramePairingTests
         try
         {
             var pidFile = Path.Combine(root, "ffmpeg.pid");
+            var finishedFile = Path.Combine(root, "ffmpeg.finished");
             var ffmpeg = Tool(root, "ffmpeg",
                 "import os, sys, time\n" +
                 $"with open({PyStr(pidFile)}, 'w') as f:\n" +
                 "    f.write(str(os.getpid()))\n" +
                 "sys.stdout.write('frame=0\\nprogress=continue\\n')\n" +
                 "sys.stdout.flush()\n" +
-                "time.sleep(30)\n");
+                "time.sleep(10)\n" +
+                $"open({PyStr(finishedFile)}, 'w').close()\n");
             var ffprobe = Tool(root, "ffprobe", "print('34046')");
             var check = new TimestampIntegrityCheck(ffprobe, ffmpeg, StallTimeout);
 
@@ -207,6 +209,7 @@ public class FramePairingTests
             Assert.True(File.Exists(pidFile));
             var pid = int.Parse(File.ReadAllText(pidFile).Trim());
             Assert.False(IsProcessAlive(pid), $"Stalled ffmpeg process {pid} should have been killed and reaped.");
+            Assert.False(File.Exists(finishedFile), "The stalled ffmpeg ran to its own end instead of being killed.");
         }
         finally { Directory.Delete(root, true); }
     }

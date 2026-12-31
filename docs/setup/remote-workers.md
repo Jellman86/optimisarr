@@ -224,8 +224,9 @@ replace files, empty Quarantine, change your settings, or pair itself again afte
 A reverse proxy with a login can do the same job, but only if both of these are true:
 
 - Workers cannot reach the server's own port (`8787` by default) without going through the proxy.
-- The proxy skips its login for the worker routes and nothing else. They are listed under
-  [Connectivity and reverse proxies](linux-sidecar.md#connectivity-and-reverse-proxies).
+- The proxy skips its login only for the worker routes, listed under
+  [Connectivity and reverse proxies](linux-sidecar.md#connectivity-and-reverse-proxies), and for
+  `/api/arr-webhooks/` if Sonarr or Radarr sends import webhooks. Each webhook has its own password.
 
 ### Choosing how much to check on the server
 
