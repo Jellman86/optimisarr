@@ -4,6 +4,31 @@ namespace Optimisarr.Tests;
 
 public sealed class ConfigSnapshotValidatorTests
 {
+    [Fact]
+    public void An_empty_entry_is_reported_by_its_position()
+    {
+        var result = ConfigSnapshotValidator.Validate(
+            Empty() with
+            {
+                Settings = new Dictionary<string, string> { ["queue.maxConcurrentJobs"] = null! },
+                Libraries = [null!],
+                ActivityWatchers = [null!],
+                NotificationTargets = [null!],
+                ArrConnections = [null!]
+            },
+            AllowedKeys);
+
+        Assert.Equal(
+            [
+                "Setting queue.maxConcurrentJobs has no value.",
+                "Library #1 is empty.",
+                "Activity watcher #1 is empty.",
+                "Notification target #1 is empty.",
+                "Sonarr/Radarr connection #1 is empty."
+            ],
+            result.Errors);
+    }
+
     [PosixFact]
     public void A_half_filled_manager_path_mapping_is_refused()
     {

@@ -87,9 +87,19 @@ public sealed class ConfigPortabilityService(
 
     public async Task<ConfigImportResult> ImportAsync(ConfigSnapshot snapshot, CancellationToken cancellationToken)
     {
+        // A file may leave out a whole section, which reads as null. It has nothing to import.
+        snapshot = snapshot with
+        {
+            Settings = snapshot.Settings ?? new Dictionary<string, string>(),
+            Libraries = snapshot.Libraries ?? [],
+            ActivityWatchers = snapshot.ActivityWatchers ?? [],
+            NotificationTargets = snapshot.NotificationTargets ?? [],
+            ArrConnections = snapshot.ArrConnections ?? []
+        };
         var legacyVerificationPolicy = ReadLegacyVerificationPolicy(snapshot.Settings);
+        // An empty entry passes through untouched for validation to report by its number.
         var materialisedLibraries = snapshot.Libraries
-            .Select(library => MaterialiseVerificationPolicy(library, legacyVerificationPolicy))
+            .Select(library => library is null ? library! : MaterialiseVerificationPolicy(library, legacyVerificationPolicy))
             .ToList();
         var validation = ConfigSnapshotValidator.Validate(
             snapshot with { Libraries = materialisedLibraries },
@@ -490,11 +500,11 @@ public sealed class ConfigPortabilityService(
         var updated = 0;
         foreach (var snapshot in snapshots)
         {
-            var name = snapshot.Name.Trim();
-            var watcher = await db.ActivityWatchers.FirstOrDefaultAsync(w => w.Name == name, cancellationToken);
+            var accepted = ActivityWatcherValidator.Validate(snapshot).Value!;
+            var watcher = await db.ActivityWatchers.FirstOrDefaultAsync(w => w.Name == accepted.Name, cancellationToken);
             if (watcher is null)
             {
-                watcher = new ActivityWatcher { Name = name };
+                watcher = new ActivityWatcher { Name = accepted.Name };
                 db.ActivityWatchers.Add(watcher);
                 created++;
             }
@@ -504,11 +514,11 @@ public sealed class ConfigPortabilityService(
                 updated++;
             }
 
-            watcher.Type = ParseEnum<ActivityWatcherType>(snapshot.Type);
-            watcher.BaseUrl = snapshot.BaseUrl.Trim();
-            if (snapshot.ApiToken is not null)
+            watcher.Type = accepted.Type;
+            watcher.BaseUrl = accepted.BaseUrl;
+            if (accepted.ApiToken is not null)
             {
-                watcher.ApiToken = snapshot.ApiToken;
+                watcher.ApiToken = accepted.ApiToken;
             }
             watcher.Enabled = snapshot.Enabled;
             watcher.RefreshOnReplace = snapshot.RefreshOnReplace;
@@ -525,11 +535,17 @@ public sealed class ConfigPortabilityService(
         var updated = 0;
         foreach (var snapshot in snapshots)
         {
-            var name = snapshot.Name.Trim();
-            var target = await db.NotificationTargets.FirstOrDefaultAsync(t => t.Name == name, cancellationToken);
+            var accepted = NotificationTargetValidator.Validate(snapshot).Value!;
+            // Two targets may share a name. Matching the provider first keeps each one's own token,
+            // where turning one into the other would drop it.
+            var target = await db.NotificationTargets
+                .Where(t => t.Name == accepted.Name)
+                .OrderBy(t => t.Type == accepted.Type ? 0 : 1)
+                .ThenBy(t => t.Id)
+                .FirstOrDefaultAsync(cancellationToken);
             if (target is null)
             {
-                target = new NotificationTarget { Name = name };
+                target = new NotificationTarget { Name = accepted.Name };
                 db.NotificationTargets.Add(target);
                 created++;
             }
@@ -539,12 +555,10 @@ public sealed class ConfigPortabilityService(
                 updated++;
             }
 
-            target.Type = ParseEnum<NotificationType>(snapshot.Type);
-            target.Url = snapshot.Url.Trim();
-            if (snapshot.Token is not null)
-            {
-                target.Token = snapshot.Token;
-            }
+            target.Token = NotificationTargetValidator.ResolveTokenForUpdate(
+                target.Type, target.Token, accepted.Type, accepted.Token);
+            target.Type = accepted.Type;
+            target.Url = accepted.Url;
             target.Enabled = snapshot.Enabled;
             target.NotifyOnReplacement = snapshot.NotifyOnReplacement;
             target.NotifyOnFailure = snapshot.NotifyOnFailure;
@@ -560,13 +574,13 @@ public sealed class ConfigPortabilityService(
         var updated = 0;
         foreach (var snapshot in snapshots)
         {
-            var name = snapshot.Name.Trim();
-            var connection = await db.ArrConnections.FirstOrDefaultAsync(c => c.Name == name, cancellationToken);
+            var accepted = ArrConnectionValidator.Validate(snapshot).Value!;
+            var connection = await db.ArrConnections.FirstOrDefaultAsync(c => c.Name == accepted.Name, cancellationToken);
             if (connection is null)
             {
                 // A backup from before the setting existed recreates the connection with it off, the
                 // same as the migration left every connection that was saved then.
-                connection = new ArrConnection { Name = name, RescanAfterChanges = false };
+                connection = new ArrConnection { Name = accepted.Name, RescanAfterChanges = false };
                 db.ArrConnections.Add(connection);
                 created++;
             }
@@ -576,21 +590,19 @@ public sealed class ConfigPortabilityService(
                 updated++;
             }
 
-            connection.Type = ParseEnum<ArrConnectionType>(snapshot.Type);
-            connection.BaseUrl = snapshot.BaseUrl.Trim();
-            if (snapshot.ApiKey is not null)
+            connection.Type = accepted.Type;
+            connection.BaseUrl = accepted.BaseUrl;
+            if (accepted.ApiKey is not null)
             {
-                connection.ApiKey = snapshot.ApiKey;
+                connection.ApiKey = accepted.ApiKey;
             }
             connection.Enabled = snapshot.Enabled;
             connection.RescanAfterChanges = snapshot.RescanAfterChanges ?? connection.RescanAfterChanges;
             // A backup from before path mappings existed leaves any mapping saved here alone.
-            // The snapshot was validated by the same rules as a saved mapping, so this only trims it.
-            if ((snapshot.RemotePathPrefix is not null || snapshot.LocalPathPrefix is not null)
-                && ArrPathMappingRules.TryParse(snapshot.RemotePathPrefix, snapshot.LocalPathPrefix, out var mapping))
+            if (snapshot.RemotePathPrefix is not null || snapshot.LocalPathPrefix is not null)
             {
-                connection.RemotePathPrefix = mapping?.RemotePrefix;
-                connection.LocalPathPrefix = mapping?.LocalPrefix;
+                connection.RemotePathPrefix = accepted.PathMapping?.RemotePrefix;
+                connection.LocalPathPrefix = accepted.PathMapping?.LocalPrefix;
             }
         }
 

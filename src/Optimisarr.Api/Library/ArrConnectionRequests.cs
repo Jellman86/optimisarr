@@ -1,5 +1,6 @@
 using Optimisarr.Core.Activity;
 using Optimisarr.Core.Domain;
+using Optimisarr.Core.Settings;
 using Optimisarr.Api.Security;
 using Optimisarr.Data;
 
@@ -107,30 +108,23 @@ public static class ArrConnectionRequestParser
         parsed = null!;
         error = null;
 
-        var name = request.Name?.Trim();
-        if (string.IsNullOrWhiteSpace(name))
+        // TryParsePathMapping reads the mapping, as the API reports a bad one under its own code.
+        var validation = ArrConnectionValidator.Validate(
+            request.Name, request.Type, request.BaseUrl, request.ApiKey, remotePathPrefix: null, localPathPrefix: null);
+        if (!validation.IsValid)
         {
-            error = "Name is required.";
+            error = validation.Errors[0];
             return false;
         }
 
-        if (!Enum.TryParse<ArrConnectionType>(request.Type, ignoreCase: true, out var type))
-        {
-            error = "Type must be one of Sonarr or Radarr.";
-            return false;
-        }
-
-        var baseUrl = request.BaseUrl?.Trim();
-        if (string.IsNullOrWhiteSpace(baseUrl)
-            || !Uri.TryCreate(baseUrl, UriKind.Absolute, out var uri)
-            || (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
-        {
-            error = "Base URL must be an absolute http(s) URL, e.g. http://192.168.1.10:8989.";
-            return false;
-        }
-
-        var apiKey = string.IsNullOrWhiteSpace(request.ApiKey) ? null : request.ApiKey.Trim();
-        parsed = new ParsedArrConnection(name, type, baseUrl, apiKey, request.Enabled ?? true, request.RescanAfterChanges);
+        var connection = validation.Value;
+        parsed = new ParsedArrConnection(
+            connection.Name,
+            connection.Type,
+            connection.BaseUrl,
+            connection.ApiKey,
+            request.Enabled ?? true,
+            request.RescanAfterChanges);
         return true;
     }
 }
