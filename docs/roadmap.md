@@ -56,8 +56,8 @@ synced back to `dev`. Four releases shipped since the previous December 5 checkp
   verification reports, and documented worker trust limits (PR #722).
 - External GitHub Actions and Docker base images pinned to exact commits and digests, kept current by
   Dependabot and checked by tests (PR #721).
-- One set of rules for saved and imported integrations (PR #723). An import also never sends a stored
-  token or key to an address that only the backup knows.
+- One set of rules for saved and imported integrations (PR #723). An import never sends a stored token
+  or key to an address that only the backup knows (PR #725).
 
 **Active open work on `dev` (2026-12-31):**
 
@@ -227,7 +227,7 @@ claim that the additional security work is complete.
    resumable transfers, with a free-space reserve and a per-read idle timeout. Over-budget uploads
    fail the job and clean up its staging, while valid large and intentionally expanding outputs keep
    a generous finite ceiling. Concurrent job limits are not byte limits.
-3. **Share provider-aware validation: implemented on `dev`, not yet released (PR #723).** Activity
+3. **Share provider-aware validation: implemented on `dev`, not yet released (PRs #723 and #725).** Activity
    watchers, notification targets and Sonarr/Radarr connections follow the same rules on Save and on
    import, with errors that name the entry and field, and backup compatibility tests. An imported
    entry keeps a stored token or key only at the address it was saved for. **Further work remains:**
