@@ -7,7 +7,11 @@ using Optimisarr.Core.Tools;
 namespace Optimisarr.Core.SuperResolution;
 
 /// <summary>Outcome of a bounded super-resolution pipeline execution.</summary>
-public sealed record SuperResolutionRunResult(int ExitCode, string? Error, string? Log);
+public sealed record SuperResolutionRunResult(int ExitCode, string? Error, string? Log)
+{
+    /// <summary>The attempt failed with its working space used up, which says nothing about the source.</summary>
+    public bool OutOfSpace { get; init; }
+}
 
 /// <summary>Everything one super-resolution attempt runs, fixed before the first process starts.</summary>
 public sealed record SuperResolutionRunRequest(
@@ -63,6 +67,12 @@ public sealed record SuperResolutionRunHooks(
 /// </summary>
 public static class SuperResolutionPipeline
 {
+    /// <summary>
+    /// How long an attempt may go without a new picture or a growing file before it is stopped. The
+    /// slowest supported GPU still finishes a picture well inside it.
+    /// </summary>
+    public static readonly TimeSpan StallLimit = TimeSpan.FromMinutes(10);
+
     private static readonly TimeSpan WatchdogInterval = TimeSpan.FromSeconds(1);
 
     public static async Task<SuperResolutionRunResult> RunAsync(
@@ -93,7 +103,7 @@ public static class SuperResolutionPipeline
                 if (hooks.FreeBytes() is { } free && free - request.WorstCaseBatchBytes < request.ReserveBytes)
                 {
                     return Failed($"Super-resolution stopped: the next batch needs up to {Gib(request.WorstCaseBatchBytes)} GiB " +
-                        $"of working space above the {Gib(request.ReserveBytes)} GiB reserve, and only {Gib(free)} GiB is free.", processes);
+                        $"of working space above the {Gib(request.ReserveBytes)} GiB reserve, and only {Gib(free)} GiB is free.") with { OutOfSpace = true };
                 }
 
                 var input = Path.Combine(request.Workspace, $"in-{batch:D6}");
@@ -114,7 +124,7 @@ public static class SuperResolutionPipeline
                 var engine = await RunEngineAsync(request, hooks, processes, input, output, written, reportDevice: batch == 0, clock, token);
                 if (engine is not null)
                 {
-                    return engine;
+                    return engine with { OutOfSpace = SpaceIsUsedUp() };
                 }
 
                 for (var index = 0; index < frames; index++)
@@ -122,14 +132,14 @@ public static class SuperResolutionPipeline
                     var path = Path.Combine(output, FrameName(index));
                     if (!File.Exists(path))
                     {
-                        return Failed($"The engine did not produce picture {written + index + 1}; reassembling would drop a frame.", processes);
+                        return Failed($"The engine did not produce picture {written + index + 1}; reassembling would drop a frame.");
                     }
                     var upscaled = await File.ReadAllBytesAsync(path, token);
                     var size = PngStreamReader.Dimensions(upscaled);
                     if (size != request.ExpectedUpscaled)
                     {
                         return Failed($"The engine produced a {size.Width}x{size.Height} picture where " +
-                            $"{request.ExpectedUpscaled.Width}x{request.ExpectedUpscaled.Height} was expected.", processes);
+                            $"{request.ExpectedUpscaled.Width}x{request.ExpectedUpscaled.Height} was expected.");
                     }
                     await encoder.Stdin!.WriteAsync(upscaled, token);
                     clock.Touch();
@@ -149,12 +159,12 @@ public static class SuperResolutionPipeline
             await decoder.WaitAsync(token);
             if (decoder.ExitCode != 0)
             {
-                return Failed($"Frame decoding failed with exit code {decoder.ExitCode}.", processes);
+                return Failed($"Frame decoding failed with exit code {decoder.ExitCode}.");
             }
             await encoder.WaitAsync(token);
             if (encoder.ExitCode != 0)
             {
-                return Failed($"Encoding the upscaled pictures failed with exit code {encoder.ExitCode}.", processes);
+                return Failed($"Encoding the upscaled pictures failed with exit code {encoder.ExitCode}.");
             }
             if (request.Finish is { } finish)
             {
@@ -167,23 +177,23 @@ public static class SuperResolutionPipeline
                 if (copy.ExitCode != 0)
                 {
                     TryDeleteFile(finish.CandidatePath);
-                    return Failed($"Adding the source's attachments, such as subtitle fonts, failed with exit code {copy.ExitCode}.", processes);
+                    return Failed($"Adding the source's attachments, such as subtitle fonts, failed with exit code {copy.ExitCode}.");
                 }
             }
             return new SuperResolutionRunResult(0, null, Logs(processes));
         }
         catch (OperationCanceledException) when (stalled.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
         {
-            return Failed(stallReason ?? "Super-resolution stopped making progress.", processes);
+            return Failed(stallReason ?? "Super-resolution stopped making progress.");
         }
         catch (InvalidDataException error)
         {
-            return Failed(error.Message, processes);
+            return Failed(error.Message);
         }
         catch (IOException error) when (!token.IsCancellationRequested)
         {
             // A pipe closed under us: one of the processes ended early. Its own log says why.
-            return Failed($"A super-resolution process ended unexpectedly: {error.Message}", processes);
+            return Failed($"A super-resolution process ended unexpectedly: {error.Message}");
         }
         finally
         {
@@ -196,6 +206,11 @@ public static class SuperResolutionPipeline
             if (SuperResolutionScratch.MayRemoveAttempt(request.Workspace))
                 DeleteQuietly(request.Workspace, hooks.DeleteDirectory);
         }
+
+        SuperResolutionRunResult Failed(string error) => new(-1, error, Logs(processes)) { OutOfSpace = SpaceIsUsedUp() };
+
+        // Asked before the workspace is removed: a process that failed on a full disk rarely says so.
+        bool SpaceIsUsedUp() => hooks.FreeBytes() is { } left && left < request.ReserveBytes;
     }
 
     public static string FrameName(int index) => "f" + index.ToString("D8", CultureInfo.InvariantCulture) + ".png";
@@ -293,8 +308,6 @@ public static class SuperResolutionPipeline
             }
         }
     }
-
-    private static SuperResolutionRunResult Failed(string error, List<OwnedProcess> processes) => new(-1, error, Logs(processes));
 
     private static string Logs(List<OwnedProcess> processes) =>
         string.Join(Environment.NewLine, processes.Select(process => process.Log).Where(log => log.Length > 0));
@@ -429,17 +442,18 @@ internal sealed class OwnedProcess : IAsyncDisposable
         if (_disposed) return;
         _disposed = true;
         var stopped = false;
-        try
+        // A stop that failed is asked for again: scratch must never be removed under a live process.
+        while (!_process.HasExited)
         {
-            if (!_process.HasExited)
+            stopped = true;
+            try { _process.Kill(entireProcessTree: true); }
+            catch (Exception error) when (error is InvalidOperationException or System.ComponentModel.Win32Exception or AggregateException)
             {
-                stopped = true;
-                _process.Kill(entireProcessTree: true);
+                // It ended meanwhile, or Windows refused because it is already ending.
             }
-        }
-        catch (InvalidOperationException)
-        {
-            // Already gone.
+            using var grace = new CancellationTokenSource(TimeSpan.FromSeconds(1));
+            try { await _process.WaitForExitAsync(grace.Token); }
+            catch (OperationCanceledException) { }
         }
         await _process.WaitForExitAsync(CancellationToken.None);
         _exitCode = _process.ExitCode;

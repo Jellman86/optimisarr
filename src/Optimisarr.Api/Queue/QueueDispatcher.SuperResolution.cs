@@ -21,10 +21,6 @@ namespace Optimisarr.Api.Queue;
 /// </summary>
 public sealed partial class QueueDispatcher
 {
-    /// <summary>Nothing — no picture decoded, upscaled or encoded — for this long means the
-    /// attempt is never going to finish. A paused queue does not count.</summary>
-    internal static readonly TimeSpan SuperResolutionStallLimit = TimeSpan.FromMinutes(10);
-
     /// <summary>The engine options and quality check frozen before this attempt is planned.</summary>
     internal sealed record SuperResolutionChoice(SuperResolutionOptions Options, SuperResolutionQualityCheck QualityCheck);
 
@@ -189,7 +185,7 @@ public sealed partial class QueueDispatcher
             frames,
             frames * SuperResolutionBatchPlan.WorstCaseBytesPerFrame(sourcePicture, options.Scale),
             queue.MinFreeDiskBytes,
-            SuperResolutionStallLimit)
+            SuperResolutionPipeline.StallLimit)
         {
             Finish = videoPass is null ? null : new SuperResolutionFinish(
                 SuperResolutionCommandBuilder.BuildAttachmentRemux(videoPass, work.Spec.InputPath, work.Spec.OutputPath),

@@ -18,5 +18,6 @@ public static class WorkerProtocol
     // Protocol 15 accepts a bounded keyframe interval (-g).
     // Protocol 16 accepts AMD AMF's constant-quality quantisers (-qp_i, -qp_p).
     // Protocol 17 sends this worker's own lines for a job's log.
-    public const int Maximum = 17;
+    // Protocol 18 runs super-resolution with an engine this worker proved.
+    public const int Maximum = 18;
 }

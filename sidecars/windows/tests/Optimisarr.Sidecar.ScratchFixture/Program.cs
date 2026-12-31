@@ -10,6 +10,7 @@ public static class Program
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(45));
         var token = timeout.Token;
+        if (args[0].StartsWith('-')) return await FakeMediaTools.RunAsync(args, token);
         if (args[0] == "encode-wait")
         {
             await PublishReadyAsync(args[1], Environment.ProcessId.ToString(System.Globalization.CultureInfo.InvariantCulture), token);

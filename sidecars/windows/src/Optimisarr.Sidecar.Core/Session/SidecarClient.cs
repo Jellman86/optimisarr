@@ -158,6 +158,7 @@ public sealed class SidecarClient(HttpClient http, JobLogSpool? log = null, Devi
             ["maxConcurrency"] = capabilities.MaxConcurrency,
             ["sidecarVersion"] = SidecarBuild.Version,
             ["perceptual"] = capabilities.Perceptual,
+            ["superResolution"] = capabilities.SuperResolution,
         };
 
         using var response = await http.PostAsJsonAsync(
@@ -222,6 +223,7 @@ public sealed class SidecarClient(HttpClient http, JobLogSpool? log = null, Devi
             ["protocolMinimum"] = WorkerProtocol.Minimum,
             ["protocolMaximum"] = WorkerProtocol.Maximum,
             ["perceptual"] = capabilities.Perceptual,
+            ["superResolution"] = capabilities.SuperResolution,
         };
 
         // Only what was actually measured. A machine whose counters could not be read sends

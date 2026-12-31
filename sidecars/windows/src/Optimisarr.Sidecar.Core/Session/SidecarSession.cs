@@ -49,7 +49,8 @@ public sealed class SidecarSession(
     Func<TimeSpan, CancellationToken, Task> delay,
     Action<SessionStatus>? report = null,
     Func<StoredPairing, Assignment, CancellationToken, Task<JobOutcome>>? runJob = null, Func<long>? availableScratchBytes = null,
-    Func<Capabilities.SidecarCapabilities, Capabilities.SidecarCapabilities>? refreshCapabilities = null, TimeProvider? clock = null)
+    Func<Capabilities.SidecarCapabilities, Capabilities.SidecarCapabilities>? refreshCapabilities = null, TimeProvider? clock = null,
+    WorkerSuperResolution? superResolution = null)
 {
     private readonly TimeProvider _clock = clock ?? TimeProvider.System;
     private long _capacityBlockedAt;
@@ -176,6 +177,24 @@ public sealed class SidecarSession(
         var capabilities = await probe(cancellationToken);
         _runningPairing = pairing;
         _runningCapabilities = capabilities;
+
+        // Beside the check-ins, never before them: proving every model takes far longer than the ordinary
+        // probe, and a graphics driver that hangs must not keep the worker from its other jobs.
+        using var proving = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        var proof = superResolution is null ? Task.CompletedTask : Task.Run(() => superResolution.ProveAsync(proving.Token), CancellationToken.None);
+        try
+        {
+            await CheckInAsync(pairing, capabilities, cancellationToken);
+        }
+        finally
+        {
+            await proving.CancelAsync();
+            await proof;
+        }
+    }
+
+    private async Task CheckInAsync(StoredPairing pairing, Capabilities.SidecarCapabilities capabilities, CancellationToken cancellationToken)
+    {
         var interval = TimeSpan.FromSeconds(30);
 
         while (!cancellationToken.IsCancellationRequested)
@@ -185,6 +204,7 @@ public sealed class SidecarSession(
                 if (availableScratchBytes is not null)
                     capabilities = capabilities with { FreeScratchBytes = Math.Max(0, availableScratchBytes()) };
                 capabilities = refreshCapabilities?.Invoke(capabilities) ?? capabilities;
+                capabilities = capabilities with { SuperResolution = superResolution?.Proved };
                 _runningCapabilities = capabilities;
                 var reportingDrain = ShutdownArmed;
                 var beat = await client.HeartbeatAsync(pairing,

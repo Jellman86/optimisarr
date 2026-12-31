@@ -101,6 +101,24 @@ public sealed class WorkerSuperResolutionEndpointTests(AdminTokenAuthEndpointTes
         Assert.Null(contract.Refusal(SourceBytes.Length));
     }
 
+    [Theory]
+    [InlineData("film.mkv", "libx265")]
+    [InlineData("fonts.mkv", "hevc_nvenc")]
+    public async Task What_the_server_sends_passes_the_checks_the_windows_and_linux_workers_make(string file, string encoder)
+    {
+        await QueueJob(WorkPlacement.WorkerOnly, file);
+        using var worker = await PairWorker(Proof(), encoder: encoder);
+
+        using var claim = await worker.PostAsJsonAsync("/api/workers/claim", new { });
+
+        // Read as the worker reads it. The two ends are built apart, so agreement is checked on the wire format.
+        var received = (await claim.Content.ReadFromJsonAsync<Optimisarr.Sidecar.Core.Session.Assignment>(JsonSerializerOptions.Web))!;
+        Assert.Equal(encoder, received.VideoEncoder);
+        Assert.Null(received.RefuseMediaContract());
+        Assert.Null(Optimisarr.Sidecar.Core.Session.SuperResolutionCommand.Refuse(received.SuperResolution!, received.VideoEncoder, received.OutputExtension)?.Reason);
+        Assert.Equal(WorkerProtocol.Current, Optimisarr.Sidecar.Core.Session.WorkerProtocol.Maximum);
+    }
+
     public static TheoryData<string> UnprovedWorkers => new() { "older", "no-proof", "software", "other-noise", "other-model", "no-encoder", "no-space" };
 
     [Theory]

@@ -109,6 +109,8 @@ public static class Program
             // Only the service creates the work folder or resets its access: it is the account
             // that will own it, and the one that has to.
             var workFolder = OpenWorkFolder(ScratchLocation, mayChange: true, notice: warn);
+            // Before any job starts, and only in a folder that passed its check: this deletes as SYSTEM.
+            if (ScratchLocation.Path is { } ownFolder && workFolder() is null) WorkerSuperResolution.ClearAbandoned(ownFolder);
             var session = Build(
                 ScratchLocation,
                 workFolder,
@@ -535,6 +537,11 @@ public static class Program
                 refreshCapabilities: NativeWorkerResources.Refused);
         }
 
+        var superResolution = seams is not null ? null : new WorkerSuperResolution(
+            SuperResolutionEngineLocation.FindAll(AppContext.BaseDirectory, Environment.GetEnvironmentVariable),
+            () => WorkFolderProblem() is null ? scratch : null,
+            reportJob);
+
         var runner = new JobRunner(
             client,
             new JobTransfer(bulk),
@@ -546,7 +553,8 @@ public static class Program
             observe: monitor is null ? null : monitor.Observe,
             wantsPreview: monitor is null ? null : () => monitor.WantsPreviews,
             publishPreview: monitor is null ? null : (jobId, jpeg) => monitor.PublishPreview(jobId, jpeg),
-            publishArtwork: monitor is null ? null : (jobId, bytes) => monitor.PublishArtwork(jobId, bytes));
+            publishArtwork: monitor is null ? null : (jobId, bytes) => monitor.PublishArtwork(jobId, bytes),
+            superResolution: superResolution);
 
         Func<StoredPairing, Assignment, CancellationToken, Task<JobOutcome>> runAssignment = async (pairing, assignment, token) =>
         {
@@ -583,6 +591,7 @@ public static class Program
             refreshCapabilities: capabilities => WorkFolderProblem() is null
                 ? NativeWorkerResources.Refresh(capabilities with { MaxConcurrency = provedSlots }, scratch)
                 : NativeWorkerResources.Refused(capabilities),
-            runJob: runJob);
+            runJob: runJob,
+            superResolution: superResolution);
     }
 }
