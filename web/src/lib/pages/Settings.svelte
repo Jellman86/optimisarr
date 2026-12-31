@@ -944,11 +944,13 @@ let settings = $state<Settings>({
   let importing = $state(false)
   let backupError = $state<string | null>(null)
   let backupMessage = $state<string | null>(null)
+  let backupWarnings = $state<string[]>([])
   let fileInput = $state<HTMLInputElement>()
 
   async function exportConfig() {
     backupError = null
     backupMessage = null
+    backupWarnings = []
     try {
       const snapshot = await api.exportSettings()
       const blob = new Blob([JSON.stringify(snapshot, null, 2)], { type: 'application/json' })
@@ -971,9 +973,18 @@ let settings = $state<Settings>({
     if (!file) return
     backupError = null
     backupMessage = null
+    backupWarnings = []
     importing = true
     try {
-      const snapshot = JSON.parse(await file.text())
+      const text = await file.text()
+      let snapshot: Parameters<typeof api.importSettings>[0]
+      try {
+        snapshot = JSON.parse(text)
+      } catch {
+        // The browser's own message quotes the text it stopped at, which can be part of a token.
+        backupError = i18n.m.settings.validation_import
+        return
+      }
       const result = await api.importSettings(snapshot)
       await counts.refreshPlayback()
       backupMessage = tr(i18n.m.settings.import_done, {
@@ -983,6 +994,11 @@ let settings = $state<Settings>({
         arrs: result.arrConnectionsCreated + result.arrConnectionsUpdated,
         settings: result.settingsApplied,
       })
+      const notice = (text: string, names: string[]) => (names.length > 0 ? [tr(text, { names: names.join(', ') })] : [])
+      backupWarnings = [
+        ...notice(i18n.m.settings.import_secrets_cleared, result.secretsCleared),
+        ...notice(i18n.m.settings.import_added_beside, result.addedBesideSameName),
+      ]
       await load()
       await loadWatchers()
       await loadTargets()
@@ -1872,11 +1888,14 @@ let settings = $state<Settings>({
     </p>
 
     {#if backupError}
-      <div class="callout tone-bad mb-3">{backupError}</div>
+      <div class="callout tone-bad mb-3 whitespace-pre-line [overflow-wrap:anywhere]">{backupError}</div>
     {/if}
     {#if backupMessage}
       <div class="callout tone-ok mb-3">{backupMessage}</div>
     {/if}
+    {#each backupWarnings as warning (warning)}
+      <div class="callout tone-warn mb-3 [overflow-wrap:anywhere]">{warning}</div>
+    {/each}
 
     <div class="flex flex-wrap items-center gap-3">
       <button class="btn" onclick={exportConfig}>{i18n.m.settings.export_config}</button>

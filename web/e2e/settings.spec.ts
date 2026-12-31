@@ -576,6 +576,77 @@ test('system panels keep a consistent gap before backup and first-run setup', as
   for (const gap of gaps) expect(gap).toBeGreaterThanOrEqual(20)
 })
 
+test('a refused backup says which entries are wrong', async ({ page }) => {
+  const reasons = [
+    'Notification target #2: URL must be an absolute http(s) URL.',
+    'Sonarr/Radarr connection #1: Name is required.',
+    `Unknown setting key: ${'x'.repeat(200)}.`,
+  ]
+  await page.setViewportSize({ width: 360, height: 740 })
+  await mockSettings(page)
+  await page.route('**/api/settings/import', route => json(route, {
+    code: 'settings.import.invalid', error: 'The config file is invalid.', details: [...reasons, { unexpected: true }],
+  }, 400))
+  await page.goto('/#/settings/system')
+
+  await page.locator('#global-backup input[type="file"]').setInputFiles({
+    name: 'optimisarr-config.json', mimeType: 'application/json', buffer: Buffer.from('{}'),
+  })
+
+  const refusal = page.locator('#global-backup .tone-bad')
+  await expect(refusal).toContainText('The config file is invalid.')
+  for (const reason of reasons) await expect(refusal).toContainText(reason)
+  await expect(refusal).not.toContainText('[object Object]')
+  expect(await refusal.evaluate(box => box.scrollWidth <= box.clientWidth)).toBe(true)
+})
+
+test('an import names the entries that need a token again and those added beside another', async ({ page }) => {
+  const longName = `Hook ${'x'.repeat(120)} (Webhook)`
+  let imported = { secretsCleared: ['Plex (Plex)', longName], addedBesideSameName: ['Home (Radarr)'] }
+  let refused = false
+  await page.setViewportSize({ width: 360, height: 740 })
+  await mockSettings(page)
+  await page.route('**/api/settings/import', route => refused ? json(route, { error: 'The config file is invalid.' }, 400) : json(route, {
+    applied: true, errors: [], librariesCreated: 0, librariesUpdated: 0, watchersCreated: 0, watchersUpdated: 1,
+    targetsCreated: 0, targetsUpdated: 1, arrConnectionsCreated: 1, arrConnectionsUpdated: 0, settingsApplied: 0, ...imported,
+  }))
+  await page.goto('/#/settings/system')
+  const chooseFile = () => page.locator('#global-backup input[type="file"]').setInputFiles({
+    name: 'optimisarr-config.json', mimeType: 'application/json', buffer: Buffer.from('{}'),
+  })
+
+  await chooseFile()
+
+  const warnings = page.locator('#global-backup .tone-warn')
+  await expect(warnings).toHaveCount(2)
+  await expect(warnings.nth(0)).toContainText(`Check the address of each of these, then enter its token or key again: Plex (Plex), ${longName}.`)
+  await expect(warnings.nth(1)).toContainText('same name: Home (Radarr).')
+  expect(await warnings.nth(0).evaluate(box => box.scrollWidth <= box.clientWidth)).toBe(true)
+
+  // The next file says nothing about the last one, whether it is refused or imported.
+  refused = true
+  await chooseFile()
+  await expect(page.locator('#global-backup .tone-bad')).toBeVisible()
+  await expect(warnings).toHaveCount(0)
+
+  refused = false
+  imported = { secretsCleared: [], addedBesideSameName: [] }
+  await chooseFile()
+  await expect(page.locator('#global-backup .tone-ok')).toBeVisible()
+  await expect(warnings).toHaveCount(0)
+})
+
+test('a backup that is not valid JSON is refused without showing any of it', async ({ page }) => {
+  await mockSettings(page)
+  await page.goto('/#/settings/system')
+
+  await page.locator('#global-backup input[type="file"]').setInputFiles({
+    name: 'optimisarr-config.json', mimeType: 'application/json', buffer: Buffer.from('{"token": sekret123456}'),
+  })
+
+  await expect(page.locator('#global-backup .tone-bad')).toHaveText('The config file is invalid.')
+})
+
 test('system cards and encoder tiles remain separated and contained at every width', async ({ page }) => {
   await mockSettings(page)
   await page.goto('/#/settings/system')

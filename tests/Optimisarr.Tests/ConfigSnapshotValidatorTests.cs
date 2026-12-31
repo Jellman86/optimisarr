@@ -4,6 +4,58 @@ namespace Optimisarr.Tests;
 
 public sealed class ConfigSnapshotValidatorTests
 {
+    [Fact]
+    public void An_empty_entry_is_reported_by_its_position()
+    {
+        var result = ConfigSnapshotValidator.Validate(
+            Empty() with
+            {
+                Settings = new Dictionary<string, string> { ["queue.maxConcurrentJobs"] = null! },
+                Libraries = [null!],
+                ActivityWatchers = [null!],
+                NotificationTargets = [null!],
+                ArrConnections = [null!]
+            },
+            AllowedKeys);
+
+        Assert.Equal(
+            [
+                "Setting queue.maxConcurrentJobs has no value.",
+                "Library #1 is empty.",
+                "Activity watcher #1 is empty.",
+                "Notification target #1 is empty.",
+                "Sonarr/Radarr connection #1 is empty."
+            ],
+            result.Errors);
+    }
+
+    [Theory]
+    [InlineData("Bogus")]
+    [InlineData("999")]
+    [InlineData("")]
+    public void An_unknown_work_placement_is_refused(string placement)
+    {
+        var films = Films() with { WorkPlacement = placement };
+
+        var result = ConfigSnapshotValidator.Validate(Empty() with { Libraries = [films] }, AllowedKeys);
+
+        Assert.Equal([$"Library #1 work placement is not valid: {placement}."], result.Errors);
+        Assert.True(ConfigSnapshotValidator.Validate(Empty() with { Libraries = [films with { WorkPlacement = null }] }, AllowedKeys).IsValid);
+    }
+
+    [Fact]
+    public void Two_libraries_with_the_same_folder_are_refused()
+    {
+        var result = ConfigSnapshotValidator.Validate(
+            Empty() with { Libraries = [Films(), Films() with { Path = "/data/tv" }, Films() with { Path = " /data/films " }] },
+            AllowedKeys);
+
+        Assert.Equal(["Library #3 has the same path as library #1."], result.Errors);
+    }
+
+    private static LibrarySnapshot Films() => new("Films", "/data/films", "Film", "ConservativeHevc", true, 0,
+        null, null, null, null, null, null, null, null, false, null);
+
     [PosixFact]
     public void A_half_filled_manager_path_mapping_is_refused()
     {
@@ -54,7 +106,7 @@ public sealed class ConfigSnapshotValidatorTests
     {
         var audio = new LibrarySnapshot("Music", "/music", "Music", "ConservativeHevc", true, 0,
             null, null, null, null, null, null, null, null, false, null) { AdaptiveAudioQuality = true };
-        var image = audio with { MediaType = "Photo", AdaptiveAudioQuality = false, AdaptiveImageQuality = true };
+        var image = audio with { Path = "/photos", MediaType = "Photo", AdaptiveAudioQuality = false, AdaptiveImageQuality = true };
         Assert.False(ConfigSnapshotValidator.Validate(Empty() with { Libraries = [audio, image] }, AllowedKeys).IsValid);
         audio = audio with { AudioQualityGateEnabled = true, MaximumAudioQualityDistance = 0.02 };
         image = image with { ImagePerceptualGateEnabled = true, MinimumImagePerceptualScore = 85 };

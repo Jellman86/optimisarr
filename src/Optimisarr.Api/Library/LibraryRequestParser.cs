@@ -3,6 +3,7 @@ using Optimisarr.Core.SuperResolution;
 using Optimisarr.Core.Domain;
 using Optimisarr.Core.Queue;
 using Optimisarr.Core.Rules;
+using Optimisarr.Core.Settings;
 using Optimisarr.Core.Verification;
 
 namespace Optimisarr.Api.Library;
@@ -139,13 +140,13 @@ internal static class LibraryRequestParser
             return false;
         }
 
-        if (!Enum.TryParse<MediaType>(request.MediaType, ignoreCase: true, out var mediaType))
+        if (!DefinedEnum.TryParse<MediaType>(request.MediaType, out var mediaType))
         {
             error = $"Unknown media type: {request.MediaType}. Expected one of {string.Join(", ", Enum.GetNames<MediaType>())}.";
             return false;
         }
 
-        if (!Enum.TryParse<RuleProfile>(request.RuleProfile, ignoreCase: true, out var ruleProfile))
+        if (!DefinedEnum.TryParse<RuleProfile>(request.RuleProfile, out var ruleProfile))
         {
             error = $"Unknown rule profile: {request.RuleProfile}. Expected one of {string.Join(", ", Enum.GetNames<RuleProfile>())}.";
             return false;
@@ -298,7 +299,7 @@ internal static class LibraryRequestParser
         HdrHandling? hdrHandling = null;
         if (!string.IsNullOrWhiteSpace(request.HdrHandling))
         {
-            if (!Enum.TryParse<HdrHandling>(request.HdrHandling, ignoreCase: true, out var parsedHdr))
+            if (!DefinedEnum.TryParse<HdrHandling>(request.HdrHandling, out var parsedHdr))
             {
                 error = $"Unknown HDR handling: {request.HdrHandling}. Expected one of {string.Join(", ", Enum.GetNames<HdrHandling>())}.";
                 return false;
@@ -580,7 +581,7 @@ internal static class LibraryRequestParser
 
         var downscaleMode = ImageDownscaleMode.None;
         if (!string.IsNullOrWhiteSpace(request.ImageDownscaleMode)
-            && !Enum.TryParse(request.ImageDownscaleMode, ignoreCase: true, out downscaleMode))
+            && !DefinedEnum.TryParse(request.ImageDownscaleMode, out downscaleMode))
         {
             error = "Image downscale mode must be one of None, MaxLongEdge, or Percent.";
             return false;

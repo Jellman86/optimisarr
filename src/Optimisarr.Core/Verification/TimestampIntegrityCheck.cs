@@ -224,8 +224,8 @@ public sealed class TimestampIntegrityCheck
         try
         {
             using var process = CreateProcess(ffmpeg, arguments);
-            // Intel and AMD's driver library reports each start-up on stderr, whatever ffmpeg's log level,
-            // and any stderr discards the count. Level 1 leaves only the library's errors.
+            // Quick Sync opens libva itself, which then reports each start-up on stderr whatever ffmpeg's
+            // log level, and any stderr discards the count. Level 1 leaves only the library's errors.
             process.StartInfo.Environment["LIBVA_MESSAGING_LEVEL"] = "1";
             using var trace = ToolTrace.Start(process.StartInfo);
             process.Start();
