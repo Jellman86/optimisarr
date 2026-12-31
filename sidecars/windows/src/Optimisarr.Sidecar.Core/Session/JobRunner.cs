@@ -454,7 +454,7 @@ public sealed class JobRunner(
         StoredPairing pairing, Assignment assignment, RemoteSuperResolutionAssignment work, string scratch, string source,
         string candidatePrefix, JobPreviewSampler? previews, CancellationToken cancellationToken)
     {
-        var options = SuperResolutionThreads.Apply(superResolution!.OptionsFor(work)!, Environment.ProcessorCount);
+        var options = SuperResolutionThreads.Apply(superResolution!.OptionsFor(work)!, Environment.ProcessorCount, work.ExpectedUpscaled);
         // A fresh folder inside the job's own, so whatever ends the job also removes the pictures.
         var workspace = Path.Combine(scratch, WorkerSuperResolution.JobFolder, Guid.NewGuid().ToString("N"));
         IReadOnlyList<string> Local(IReadOnlyList<string> arguments) =>
@@ -462,7 +462,6 @@ public sealed class JobRunner(
                 argument.Replace(Optimisarr.Core.Workers.WorkerProtocol.VideoPassPlaceholder, Path.Combine(workspace, "video"), StringComparison.Ordinal))];
 
         var encoded = 0d;
-        var upscaled = 0;
         var request = new SuperResolutionRunRequest(
             ffmpegPath, options.BinaryPath, Local(work.DecoderArguments), Local(work.EncoderArguments),
             (input, output) => options.Engine.BuildArguments(input, output, options.ModelsPath, options),
@@ -494,7 +493,6 @@ public sealed class JobRunner(
                     },
                     ReportBatchCompleted: (_, written, expected) =>
                     {
-                        upscaled = written;
                         // A film has hundreds of batches, so the log gets one line a minute at most.
                         if (Stopwatch.GetElapsedTime(lastSaid) < TimeSpan.FromMinutes(1)) return;
                         lastSaid = Stopwatch.GetTimestamp();
@@ -510,7 +508,7 @@ public sealed class JobRunner(
         if (result.ExitCode == 0) return null;
 
         var problem = result.Error ?? "Super-resolution failed.";
-        if (result.OutOfSpace && upscaled == 0)
+        if (result.OutOfSpace && result.PicturesUpscaled == 0)
         {
             await client.ReleaseForCapacityAsync(pairing, assignment.LeaseId, CancellationToken.None);
             return new JobOutcome(assignment.JobId, false, problem, CapacityBlocked: true);
@@ -518,7 +516,7 @@ public sealed class JobRunner(
         // A capacity return is offered again every ten minutes. A film that outgrew its estimate would then
         // fetch the source and spend the same hours on the GPU each time, so this counts as a failure: the
         // wait grows with every one, and three workers failing it ends the offers.
-        if (result.OutOfSpace) problem = $"The working space ran out after {upscaled} upscaled pictures. {problem}";
+        if (result.OutOfSpace) problem = $"The working space ran out after {result.PicturesUpscaled} upscaled pictures. {problem}";
         await client.ReleaseAfterFailureAsync(pairing, assignment.LeaseId, $"{problem}\n{Tail(result.Log)}", CancellationToken.None);
         return new JobOutcome(assignment.JobId, false, problem);
     }

@@ -77,4 +77,25 @@ public sealed class PngStreamReaderTests
         using var stream = new MemoryStream(picture);
         await Assert.ThrowsAsync<InvalidDataException>(() => PngStreamReader.ReadNextAsync(stream, CancellationToken.None));
     }
+
+    [Theory]
+    [InlineData(0, true)]
+    [InlineData(1, false)]
+    [InlineData(40, false)]
+    [InlineData(int.MaxValue, false)]
+    public async Task A_saved_picture_has_a_size_only_when_all_of_it_is_there(int missingBytes, bool complete)
+    {
+        var picture = Png(1920, 1080);
+        var path = Path.GetTempFileName();
+        try
+        {
+            await File.WriteAllBytesAsync(path, picture[..Math.Max(0, picture.Length - missingBytes)]);
+
+            Assert.Equal(complete ? new PictureSize(1920, 1080) : null, await PngStreamReader.CompleteDimensionsAsync(path, CancellationToken.None));
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
 }

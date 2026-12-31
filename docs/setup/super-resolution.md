@@ -66,7 +66,8 @@ integrated GPU for anything but short files. Plan for long jobs, and try a short
 
 Reading, upscaling and encoding run at the same time, so the GPU does not wait for the other two. The
 engine also saves its pictures on half of the processor threads (at least two, at most eight), because
-compressing a 4K picture takes a processor core about half a second. A queue CPU limit counts here too.
+compressing a 4K picture takes a processor core about half a second. Results larger than 4K use fewer, to
+limit memory. A queue CPU limit counts here too.
 
 ## Turn it on
 

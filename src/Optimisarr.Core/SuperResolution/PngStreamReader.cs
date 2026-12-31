@@ -17,6 +17,9 @@ public static class PngStreamReader
     /// ~100 MB raw); a bigger length means the stream is not what we asked for.</summary>
     private const int MaximumChunkBytes = 256 * 1024 * 1024;
 
+    /// <summary>A PNG ends with an empty chunk: its length, its name and its checksum.</summary>
+    private const int EndChunkBytes = 12;
+
     /// <summary>The next complete picture, or null when the stream ended cleanly between pictures.</summary>
     public static async Task<byte[]?> ReadNextAsync(Stream stream, CancellationToken cancellationToken)
     {
@@ -61,6 +64,25 @@ public static class PngStreamReader
             throw new InvalidDataException("The picture has no PNG header.");
         }
         return new PictureSize(BinaryPrimitives.ReadInt32BigEndian(png.Slice(16, 4)), BinaryPrimitives.ReadInt32BigEndian(png.Slice(20, 4)));
+    }
+
+    /// <summary>
+    /// The size of the picture in a file that starts as a PNG and ends with its last chunk, or null. A
+    /// picture saved to a full disk is often cut short without the program that saved it noticing.
+    /// </summary>
+    public static async Task<PictureSize?> CompleteDimensionsAsync(string path, CancellationToken cancellationToken)
+    {
+        await using var file = File.OpenRead(path);
+        var start = new byte[24];
+        var end = new byte[EndChunkBytes];
+        if (file.Length < start.Length + end.Length)
+        {
+            return null;
+        }
+        await file.ReadExactlyAsync(start, cancellationToken);
+        file.Seek(-end.Length, SeekOrigin.End);
+        await file.ReadExactlyAsync(end, cancellationToken);
+        return start.AsSpan(0, 8).SequenceEqual(Signature) && end.AsSpan(4, 4).SequenceEqual("IEND"u8) ? Dimensions(start) : null;
     }
 
     private static async Task ReadExactlyAsync(Stream stream, byte[] buffer, CancellationToken cancellationToken)

@@ -168,12 +168,12 @@ public sealed partial class QueueDispatcher
             source.BitDepth, source.Colour!, source.PixelAspect, videoPass);
         await UpdateStageArgumentsAsync(jobId, encoderArguments, cancellationToken);
         logger.LogInformation(
-            "Job {JobId}: super-resolution — {Frames} pictures per batch, {Run}, noise {Noise}, device {Device}",
+            "Job {JobId}: super-resolution — up to {Frames} pictures on disk at a time, {Run}, noise {Noise}, device {Device}",
             jobId, frames, options.RunDescription, options.NoiseLevel, options.Device);
 
         var expectedFrames = SuperResolutionBatchPlan.EstimateExpectedFrames(work.FrameCount, work.DurationSeconds, frameRate);
         using var outputDirectory = WorkPaths.PrepareOutputDirectory(work.Spec.OutputPath, ReserveWorkDirectory);
-        var engineRun = SuperResolutionThreads.Apply(options, work.CpuThreadLimit > 0 ? work.CpuThreadLimit : Environment.ProcessorCount);
+        var engineRun = SuperResolutionThreads.Apply(options, work.CpuThreadLimit > 0 ? work.CpuThreadLimit : Environment.ProcessorCount, upscaled);
         var request = new SuperResolutionRunRequest(
             transcodeOptions.Ffmpeg,
             detection.BinaryPath,

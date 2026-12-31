@@ -104,9 +104,11 @@ public sealed class SuperResolutionPipelineTests : IDisposable
             sys.stderr.write('[0 llvmpipe (LLVM 20.1.2, 256 bits)]  queueC=0[1]  queueG=0[1]  queueT=0[1]\n')
             sys.stderr.flush()
         workspace = os.path.dirname(src)
-        files = sum(len(fs) for _, _, fs in os.walk(workspace))
-        with open(os.path.join(os.path.dirname(workspace), 'highwater'), 'a') as f:
-            f.write(str(files) + '\n')
+        def note_scratch():
+            files = sum(len(fs) for _, _, fs in os.walk(workspace))
+            with open(os.path.join(os.path.dirname(workspace), 'highwater'), 'a') as f:
+                f.write(str(files) + '\n')
+        note_scratch()
         def note(event):
             with open(os.path.join(os.path.dirname(workspace), 'events'), 'a') as f:
                 f.write(event + ' ' + os.path.basename(src) + '\n')
@@ -120,12 +122,23 @@ public sealed class SuperResolutionPipelineTests : IDisposable
             note('next-ready' if time.time() < deadline else 'next-missing')
         if mode == 'stall-second' and os.path.basename(src) == 'in-000001':
             time.sleep(600)
+        if mode == 'fail-second' and os.path.basename(src) == 'in-000001':
+            deadline = time.time() + 60
+            while not os.path.exists(os.path.join(os.path.dirname(workspace), 'reporting')) and time.time() < deadline:
+                time.sleep(0.02)
+            sys.exit(3)
         for name in sorted(os.listdir(src)):
+            if (mode == 'loses-last' or mode == 'loses-last-of-second' and src.endswith('1')) and name == max(os.listdir(src)):
+                # A picture that could not be saved is only a line in the engine's log.
+                sys.stderr.write('encode image ' + name + ' failed\n')
+                continue
             w, h = (64, 36) if mode == 'wrong-size' else (64 * scale, 36 * scale)
+            picture = png(w, h, os.path.getsize(os.path.join(src, name)) + (200_000 if '--large' in args else 0))
             with open(os.path.join(dst, name), 'wb') as f:
-                f.write(png(w, h, 200_000 if '--large' in args else os.path.getsize(os.path.join(src, name))))
+                f.write(picture[:len(picture) // 2] if mode == 'cuts-short' else picture)
             if mode == 'slow':
                 time.sleep(1.5)
+        note_scratch()
         """;
         return Write("engine", script);
     }
@@ -285,11 +298,16 @@ public sealed class SuperResolutionPipelineTests : IDisposable
 
         Assert.True(run.ExitCode == 0, run.Error);
         Assert.Equal("50", await File.ReadAllTextAsync(output));
-        var highWater = (await File.ReadAllLinesAsync(Path.Combine(_root, "work", "super-resolution", "highwater")))
-            .Select(int.Parse).Max();
-        Assert.True(highWater <= 8, $"scratch held {highWater} pictures for a batch of 8");
+        Assert.InRange(await MostFilesInScratchAsync(), 1, 2 * 8);
         Assert.False(Directory.Exists(request.Workspace));
     }
+
+    /// <summary>Counted as each engine run starts and ends.</summary>
+    private async Task<int> MostFilesInScratchAsync() =>
+        (await File.ReadAllLinesAsync(Path.Combine(_root, "work", "super-resolution", "highwater"))).Select(int.Parse).Max();
+
+    // More than a pipe holds, so a batch cannot be handed over before the encoder reads it.
+    private static IReadOnlyList<string> LargePictures(string input, string output) => ["-i", input, "-o", output, "-s", "2", "--large"];
 
     private async Task<string[]> EngineEventsAsync() =>
         await File.ReadAllLinesAsync(Path.Combine(_root, "work", "super-resolution", "events"));
@@ -322,8 +340,7 @@ public sealed class SuperResolutionPipelineTests : IDisposable
             TrackEncoder = _ => null,
             ReportBatchCompleted = (batch, _, _) => { if (batch == 1) firstEncoded = watch.Elapsed; },
         };
-        // Bigger than a pipe holds, so the batch cannot be handed over until the encoder reads it.
-        request = request with { EngineArguments = (input, outputDir) => ["-i", input, "-o", outputDir, "-s", "2", "--large"] };
+        request = request with { EngineArguments = LargePictures };
 
         var run = await SuperResolutionPipeline.RunAsync(request, hooks, CancellationToken.None);
 
@@ -356,9 +373,46 @@ public sealed class SuperResolutionPipelineTests : IDisposable
         Assert.Equal(1.0, reported[^1]);
         Assert.Equal(reported.Order(), reported);
         // A batch is its source pictures and their upscales, so it is two files a picture.
-        var highWater = (await File.ReadAllLinesAsync(Path.Combine(_root, "work", "super-resolution", "highwater"))).Select(int.Parse).Max();
-        Assert.True(highWater <= 2 * batch, $"scratch held {highWater} files for {batch} pictures");
+        Assert.InRange(await MostFilesInScratchAsync(), 1, 2 * batch);
         Assert.False(Directory.Exists(request.Workspace));
+    }
+
+    [PosixFact]
+    public async Task A_slow_encoder_receives_the_batches_in_order_and_holds_back_the_engine()
+    {
+        // The encoder sits on the first picture for three seconds. Without waiting for it, the batches
+        // after it would be read, upscaled and handed over meanwhile.
+        var (request, output) = Request(FakeFfmpeg(48, "slow-encoder"), FakeEngine(), batch: 16);
+        request = request with { EngineArguments = LargePictures };
+
+        var run = await SuperResolutionPipeline.RunAsync(request, Hooks(), CancellationToken.None);
+
+        Assert.True(run.ExitCode == 0, run.Error + run.Log);
+        Assert.Equal("48", await File.ReadAllTextAsync(output));
+        Assert.InRange(await MostFilesInScratchAsync(), 1, 2 * 16);
+    }
+
+    [PosixFact]
+    public async Task Nothing_of_the_attempt_is_still_running_once_it_has_failed()
+    {
+        // The engine fails on the second batch while the first is still being reported as encoded.
+        var (request, _) = Request(FakeFfmpeg(16), FakeEngine("fail-second"), batch: 16);
+        var reported = false;
+        var hooks = Hooks() with
+        {
+            ReportBatchCompleted = (_, _, _) =>
+            {
+                File.WriteAllText(Path.Combine(_root, "work", "super-resolution", "reporting"), "");
+                Thread.Sleep(1500);
+                Volatile.Write(ref reported, true);
+            },
+        };
+
+        var run = await SuperResolutionPipeline.RunAsync(request, hooks, CancellationToken.None);
+
+        Assert.Equal(3, run.ExitCode);
+        Assert.Equal(8, run.PicturesUpscaled);
+        Assert.True(Volatile.Read(ref reported));
     }
 
     [PosixTheory]
@@ -368,7 +422,7 @@ public sealed class SuperResolutionPipelineTests : IDisposable
     {
         // The engine would work for ten minutes; only the failure beside it can end the attempt.
         var (request, _) = Request(FakeFfmpeg(24, ffmpegMode), FakeEngine(engineMode), batch: 16);
-        request = request with { EngineArguments = (input, outputDir) => ["-i", input, "-o", outputDir, "-s", "2", "--large"] };
+        request = request with { EngineArguments = LargePictures };
         int[] before;
         lock (Started) before = [.. Started];
 
@@ -384,7 +438,7 @@ public sealed class SuperResolutionPipelineTests : IDisposable
     public async Task Pictures_already_on_disk_are_not_counted_against_the_room_for_the_next_batch()
     {
         // The planned room, less what this attempt's pictures use: the budget above the reserve, and four
-        // pictures more, because a listing may miss some of a batch that is being deleted. The eight or
+        // pictures more, because the engine may save some between the count and the reading. The eight or
         // more that are always there would not fit in that if they counted against the room.
         var (request, output) = Request(FakeFfmpeg(40), FakeEngine(), batch: 16);
         request = request with { WorstCaseBatchBytes = 50_000, ReserveBytes = 10_000 };
@@ -394,12 +448,100 @@ public sealed class SuperResolutionPipelineTests : IDisposable
         Assert.True(run.ExitCode == 0, run.Error);
         Assert.Equal("40", await File.ReadAllTextAsync(output));
 
-        static long BytesIn(string workspace) => Directory.GetFiles(workspace, "*.png", SearchOption.AllDirectories).Sum(path =>
+    }
+
+    private static long BytesIn(string workspace) => Directory.GetFiles(workspace, "*.png", SearchOption.AllDirectories).Sum(path =>
+    {
+        // The attempt is running, and deletes each batch it has finished with.
+        try { return new FileInfo(path).Length; }
+        catch (FileNotFoundException) { return 0; }
+    });
+
+    [PosixFact]
+    public async Task Pictures_that_could_not_be_deleted_use_up_the_room_like_any_other_file()
+    {
+        // Room above the reserve for twice the allowance. The eighty pictures and their upscales need more.
+        var (request, _) = Request(FakeFfmpeg(80), FakeEngine(), batch: 16);
+        request = request with { WorstCaseBatchBytes = 8_000, ReserveBytes = 10_000 };
+        var least = long.MaxValue;
+        var hooks = Hooks(free: () =>
         {
-            // The attempt is running, and deletes each batch it has finished with.
-            try { return new FileInfo(path).Length; }
-            catch (FileNotFoundException) { return 0; }
-        });
+            var left = 26_000 - BytesIn(request.Workspace);
+            least = Math.Min(least, left);
+            return left;
+        }) with { DeleteDirectory = _ => throw new IOException("a picture is open in another program") };
+
+        var run = await SuperResolutionPipeline.RunAsync(request, hooks, CancellationToken.None);
+
+        Assert.NotEqual(0, run.ExitCode);
+        Assert.True(run.OutOfSpace, run.Error);
+        Assert.InRange(least, request.ReserveBytes, long.MaxValue);
+    }
+
+    [PosixFact]
+    public async Task A_batch_that_could_not_be_deleted_is_tried_again_with_the_next()
+    {
+        var (request, _) = Request(FakeFfmpeg(48), FakeEngine(), batch: 16);
+        var refusals = 0;
+        var leftWhenDone = Array.Empty<string>();
+        var hooks = Hooks() with
+        {
+            DeleteDirectory = path =>
+            {
+                if (path == request.Workspace) leftWhenDone = Directory.GetDirectories(path);
+                if (Path.GetFileName(path) == "in-000000" && refusals++ == 0) throw new IOException("a picture is open in another program");
+                Directory.Delete(path, recursive: true);
+            },
+        };
+
+        var run = await SuperResolutionPipeline.RunAsync(request, hooks, CancellationToken.None);
+
+        Assert.True(run.ExitCode == 0, run.Error);
+        Assert.Equal(2, refusals);
+        Assert.Empty(leftWhenDone);
+    }
+
+    [PosixTheory]
+    [InlineData("loses-last", 8, "did not produce picture 4")]
+    [InlineData("cuts-short", 8, "picture 1 is incomplete")]
+    [InlineData("loses-last", 16, "did not produce picture 8")]
+    public async Task A_picture_lost_to_a_full_disk_is_reported_as_the_lack_of_space(string engineMode, int batch, string reason)
+    {
+        // The disk is full while the batch is there, and has room again once any of it is deleted.
+        var (request, _) = Request(FakeFfmpeg(batch / 2), FakeEngine(engineMode), batch: batch);
+        request = request with { WorstCaseBatchBytes = 1_000, ReserveBytes = 10_000 };
+        var pictures = batch / 2;
+        var engineDone = false;
+        var hooks = Hooks(free: () => Directory.Exists(Path.Combine(request.Workspace, "in-000000"))
+            && Directory.GetFiles(Path.Combine(request.Workspace, "in-000000")).Length == pictures && Volatile.Read(ref engineDone) ? 0 : 50_000) with
+        {
+            ReportProgress = _ => { Volatile.Write(ref engineDone, true); return Task.CompletedTask; },
+        };
+
+        var run = await SuperResolutionPipeline.RunAsync(request, hooks, CancellationToken.None);
+
+        Assert.NotEqual(0, run.ExitCode);
+        Assert.Contains(reason, run.Error);
+        Assert.True(run.OutOfSpace);
+    }
+
+    [PosixFact]
+    public async Task A_disk_that_was_full_until_the_batch_before_was_deleted_still_counts_as_lack_of_space()
+    {
+        // The engine loses its last picture of the second batch while the first still fills the disk.
+        // The first is then encoded and deleted before anybody looks.
+        var (request, _) = Request(FakeFfmpeg(16), FakeEngine("loses-last-of-second"), batch: 16);
+        request = request with { WorstCaseBatchBytes = 1_000, ReserveBytes = 10_000 };
+        var first = Path.Combine(request.Workspace, "out-000000");
+        var hooks = Hooks(free: () => Directory.Exists(first) && Directory.GetFiles(first).Length == 8
+            && !Directory.Exists(Path.Combine(request.Workspace, "in-000000")) ? 0 : 50_000);
+
+        var run = await SuperResolutionPipeline.RunAsync(request, hooks, CancellationToken.None);
+
+        Assert.NotEqual(0, run.ExitCode);
+        Assert.Contains("did not produce picture 16", run.Error);
+        Assert.True(run.OutOfSpace);
+        Assert.Equal(8, run.PicturesUpscaled);
     }
 
     [PosixFact]
@@ -415,6 +557,25 @@ public sealed class SuperResolutionPipelineTests : IDisposable
         Assert.True(run.OutOfSpace);
         Assert.Contains("reserve", run.Error);
         Assert.False(Directory.Exists(request.Workspace));
+    }
+
+    [PosixFact]
+    public async Task Pictures_the_engine_finished_are_counted_even_before_they_are_encoded()
+    {
+        // The room runs out for the third batch while the encoder is still on the first picture.
+        var (request, _) = Request(FakeFfmpeg(24, "slow-encoder"), FakeEngine(), batch: 16);
+        request = request with { EngineArguments = LargePictures, WorstCaseBatchBytes = 10_000_000, ReserveBytes = 10_000 };
+        var encoded = 0;
+        var hooks = Hooks(free: () => Directory.Exists(Path.Combine(request.Workspace, "in-000001")) ? 0 : 20_000_000) with
+        {
+            ReportBatchCompleted = (_, written, _) => encoded = written,
+        };
+
+        var run = await SuperResolutionPipeline.RunAsync(request, hooks, CancellationToken.None);
+
+        Assert.True(run.OutOfSpace, run.Error);
+        Assert.Equal(0, encoded);
+        Assert.Equal(8, run.PicturesUpscaled);
     }
 
     [PosixFact]

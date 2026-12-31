@@ -12,6 +12,9 @@ public sealed record SuperResolutionRunResult(int ExitCode, string? Error, strin
 {
     /// <summary>The attempt failed with its working space used up, which says nothing about the source.</summary>
     public bool OutOfSpace { get; init; }
+
+    /// <summary>How many pictures the engine has finished, in whole batches, encoded or not.</summary>
+    public int PicturesUpscaled { get; init; }
 }
 
 /// <summary>Everything one super-resolution attempt runs, fixed before the first process starts.</summary>
@@ -92,6 +95,9 @@ public static class SuperResolutionPipeline
         using var stages = new SuperResolutionStages(token);
         var clock = new ProgressClock();
         var processes = new List<OwnedProcess>();
+        var space = new SuperResolutionWorkingSpace(request.Workspace, hooks.FreeBytes, request.ReserveBytes,
+            folder => DeleteQuietly(folder, hooks.DeleteDirectory));
+        var upscaled = 0;
         string? stallReason = null;
         var watchdog = WatchAsync(clock, request.StallLimit, hooks.IsPaused, reason => { stallReason = reason; stalled.Cancel(); }, token);
         try
@@ -102,15 +108,20 @@ public static class SuperResolutionPipeline
             // and those before it are encoded, so the GPU never waits for either.
             var overlaps = request.FramesPerBatch >= 2 * SuperResolutionBatchPlan.MinimumFrames;
             var batchFrames = overlaps ? request.FramesPerBatch / 2 : request.FramesPerBatch;
-            var upscaled = 0;
             Task<int>? encoding = null;
-            var batch = await stages.Start(() => ReadBatchAsync(request, hooks, decoder, 0, batchFrames, clock, stages.Token));
+            var batch = await stages.Start(() => ReadBatchAsync(request, space, decoder, 0, batchFrames, clock, stages.Token));
             while (batch is { } current)
             {
                 var following = overlaps ? stages.Start(ReadFollowing) : null;
                 if (await RunEngineAsync(request, hooks, processes, current.Input, current.Output, upscaled, reportDevice: current.Number == 0, clock, stages.Token) is { } failed)
                 {
-                    return failed with { OutOfSpace = SpaceIsUsedUp() };
+                    return failed with { OutOfSpace = space.IsUsedUp(), PicturesUpscaled = upscaled };
+                }
+                // Before anything is deleted: the engines do not fail over a picture they could not save,
+                // and a full disk only shows while the pictures are still on it.
+                if (await FindSpoiltPictureAsync(current, upscaled, request.ExpectedUpscaled, stages.Token) is { } problem)
+                {
+                    return Failed(problem);
                 }
                 var encodedBefore = upscaled;
                 upscaled += current.Frames;
@@ -121,12 +132,12 @@ public static class SuperResolutionPipeline
 
                 // These pictures take the place of the ones before them, which must be gone first.
                 if (encoding is not null) await encoding;
-                DeleteQuietly(current.Input, hooks.DeleteDirectory);
-                encoding = stages.Start(() => EncodeBatchAsync(request, hooks, encoder, current, encodedBefore, clock, stages.Token));
+                space.Delete(current.Input);
+                encoding = stages.Start(() => EncodeBatchAsync(request, hooks, space, encoder, current, encodedBefore, clock, stages.Token));
                 if (!overlaps) await encoding;
                 batch = await (following ?? stages.Start(ReadFollowing));
 
-                Task<Batch?> ReadFollowing() => ReadBatchAsync(request, hooks, decoder, current.Number + 1, batchFrames, clock, stages.Token);
+                Task<Batch?> ReadFollowing() => ReadBatchAsync(request, space, decoder, current.Number + 1, batchFrames, clock, stages.Token);
             }
             if (encoding is not null) await encoding;
 
@@ -156,7 +167,7 @@ public static class SuperResolutionPipeline
                     return Failed($"Adding the source's attachments, such as subtitle fonts, failed with exit code {copy.ExitCode}.");
                 }
             }
-            return new SuperResolutionRunResult(0, null, Logs(processes));
+            return new SuperResolutionRunResult(0, null, Logs(processes)) { PicturesUpscaled = upscaled };
         }
         catch (Exception error)
         {
@@ -194,10 +205,9 @@ public static class SuperResolutionPipeline
                 DeleteQuietly(request.Workspace, hooks.DeleteDirectory);
         }
 
-        SuperResolutionRunResult Failed(string error) => new(-1, error, Logs(processes)) { OutOfSpace = SpaceIsUsedUp() };
-
-        // Asked before the workspace is removed: a process that failed on a full disk rarely says so.
-        bool SpaceIsUsedUp() => hooks.FreeBytes() is { } left && left < request.ReserveBytes;
+        // Space is asked for before the workspace is removed: a process that failed on a full disk rarely says so.
+        SuperResolutionRunResult Failed(string error) =>
+            new(-1, error, Logs(processes)) { OutOfSpace = space.IsUsedUp(), PicturesUpscaled = upscaled };
     }
 
     public static string FrameName(int index) => "f" + index.ToString("D8", CultureInfo.InvariantCulture) + ".png";
@@ -209,7 +219,7 @@ public static class SuperResolutionPipeline
     private sealed class OutOfRoomException(string message) : Exception(message);
 
     /// <summary>Reads the decoder's next pictures into scratch, or returns null at the end of the video.</summary>
-    private static async Task<Batch?> ReadBatchAsync(SuperResolutionRunRequest request, SuperResolutionRunHooks hooks,
+    private static async Task<Batch?> ReadBatchAsync(SuperResolutionRunRequest request, SuperResolutionWorkingSpace space,
         OwnedProcess decoder, int number, int maximumFrames, ProgressClock clock, CancellationToken token)
     {
         // Only another picture needs room: the end of the video must not be refused for space a batch
@@ -218,16 +228,14 @@ public static class SuperResolutionPipeline
         {
             return null;
         }
-        if (RoomForPictures(request.Workspace, hooks.FreeBytes) is { } room && room - request.WorstCaseBatchBytes < request.ReserveBytes)
+        if (space.Room() is { } room && room - request.WorstCaseBatchBytes < request.ReserveBytes)
         {
             throw new OutOfRoomException($"Super-resolution stopped: the next batch needs up to {Gib(request.WorstCaseBatchBytes)} GiB " +
                 $"of working space above the {Gib(request.ReserveBytes)} GiB reserve, and only {Gib(room)} GiB is free.");
         }
 
-        var input = Path.Combine(request.Workspace, $"in-{number:D6}");
-        var output = Path.Combine(request.Workspace, $"out-{number:D6}");
-        Directory.CreateDirectory(input);
-        Directory.CreateDirectory(output);
+        var input = space.Create($"in-{number:D6}");
+        var output = space.Create($"out-{number:D6}");
         await File.WriteAllBytesAsync(Path.Combine(input, FrameName(0)), first, token);
         var frames = 1;
         clock.Touch();
@@ -240,61 +248,41 @@ public static class SuperResolutionPipeline
         return new Batch(number, input, output, frames);
     }
 
-    /// <summary>Hands a batch's upscaled pictures to the encoder in order, removes them, and returns how many there were.</summary>
-    private static async Task<int> EncodeBatchAsync(SuperResolutionRunRequest request, SuperResolutionRunHooks hooks,
-        OwnedProcess encoder, Batch batch, int encodedBefore, ProgressClock clock, CancellationToken token)
+    /// <summary>What is wrong with the first of the engine's pictures the encoder must not be given, or null.</summary>
+    private static async Task<string?> FindSpoiltPictureAsync(Batch batch, int upscaledBefore, PictureSize expected, CancellationToken token)
     {
         for (var index = 0; index < batch.Frames; index++)
         {
             var path = Path.Combine(batch.Output, FrameName(index));
+            var number = upscaledBefore + index + 1;
             if (!File.Exists(path))
             {
-                throw new InvalidDataException($"The engine did not produce picture {encodedBefore + index + 1}; reassembling would drop a frame.");
+                return $"The engine did not produce picture {number}; reassembling would drop a frame.";
             }
-            var upscaled = await File.ReadAllBytesAsync(path, token);
-            var size = PngStreamReader.Dimensions(upscaled);
-            if (size != request.ExpectedUpscaled)
+            if (await PngStreamReader.CompleteDimensionsAsync(path, token) is not { } size)
             {
-                throw new InvalidDataException($"The engine produced a {size.Width}x{size.Height} picture where " +
-                    $"{request.ExpectedUpscaled.Width}x{request.ExpectedUpscaled.Height} was expected.");
+                return $"The engine's picture {number} is incomplete; reassembling would drop a frame.";
             }
-            await encoder.Stdin!.WriteAsync(upscaled, token);
-            clock.Touch();
+            if (size != expected)
+            {
+                return $"The engine produced a {size.Width}x{size.Height} picture where {expected.Width}x{expected.Height} was expected.";
+            }
         }
-        DeleteQuietly(batch.Output, hooks.DeleteDirectory);
-        hooks.ReportBatchCompleted?.Invoke(batch.Number + 1, encodedBefore + batch.Frames, request.ExpectedFrames);
-        return batch.Frames;
+        return null;
     }
 
-    /// <summary>
-    /// The free space plus what this attempt's pictures already use, since they are part of its
-    /// allowance. The other stages add and delete pictures meanwhile, so they are counted before and
-    /// after the disk is asked: one that was there when it answered is then in at least one count.
-    /// </summary>
-    private static long? RoomForPictures(string workspace, Func<long?> freeBytes)
+    /// <summary>Hands a batch's upscaled pictures to the encoder in order, removes them, and returns how many there were.</summary>
+    private static async Task<int> EncodeBatchAsync(SuperResolutionRunRequest request, SuperResolutionRunHooks hooks, SuperResolutionWorkingSpace space,
+        OwnedProcess encoder, Batch batch, int encodedBefore, ProgressClock clock, CancellationToken token)
     {
-        var pictures = new Dictionary<string, long>();
-        CountPictures();
-        var free = freeBytes();
-        CountPictures();
-        return free + pictures.Values.Sum();
-
-        void CountPictures()
+        for (var index = 0; index < batch.Frames; index++)
         {
-            foreach (var batch in new DirectoryInfo(workspace).EnumerateDirectories())
-            {
-                // Another stage may have finished with this batch and be deleting it, picture by picture.
-                try
-                {
-                    foreach (var picture in batch.EnumerateFiles("*.png"))
-                    {
-                        try { pictures[picture.FullName] = picture.Length; }
-                        catch (FileNotFoundException) { }
-                    }
-                }
-                catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
-            }
+            await encoder.Stdin!.WriteAsync(await File.ReadAllBytesAsync(Path.Combine(batch.Output, FrameName(index)), token), token);
+            clock.Touch();
         }
+        space.Delete(batch.Output);
+        hooks.ReportBatchCompleted?.Invoke(batch.Number + 1, encodedBefore + batch.Frames, request.ExpectedFrames);
+        return batch.Frames;
     }
 
     private static async Task<SuperResolutionRunResult?> RunEngineAsync(

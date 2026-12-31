@@ -5,9 +5,10 @@ namespace Optimisarr.Core.SuperResolution;
 /// <summary>
 /// Sizes the pictures a super-resolution attempt may keep on disk. That many source pictures and
 /// their upscales are the only frames there at any time, however the pipeline divides them between
-/// its stages, so scratch is bounded by the batch, never by the length of the video. The size assumes raw RGB for both, an upper bound for PNG, and stays within a fixed
-/// working budget and above the operator's free-space reserve. Null means not even a minimum batch
-/// fits, and the job is refused rather than allowed to fill the disk.
+/// its stages, so scratch is bounded by the batch, never by the length of the video. The size assumes
+/// raw RGB for both, an upper bound for PNG, and stays within a fixed working budget and above the
+/// operator's free-space reserve. Null means not even a minimum batch fits, and the job is refused
+/// rather than allowed to fill the disk.
 /// </summary>
 public static class SuperResolutionBatchPlan
 {

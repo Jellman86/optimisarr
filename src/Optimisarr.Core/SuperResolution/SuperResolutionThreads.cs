@@ -1,4 +1,5 @@
 using System.Globalization;
+using Optimisarr.Core.Queue;
 
 namespace Optimisarr.Core.SuperResolution;
 
@@ -12,16 +13,22 @@ public static class SuperResolutionThreads
     private const int EngineSavers = 2;
     private const int MaximumSavers = 8;
 
+    /// <summary>Eight 4K pictures. Each picture being saved takes memory for itself and for its PNG.</summary>
+    private const long MaximumPixelsBeingSaved = MaximumSavers * 3840L * 2160;
+
     /// <summary>The engine's own load and upscale threads, with half of the processors saving.</summary>
-    public static string For(int processors) =>
-        "1:2:" + Math.Clamp(processors / 2, EngineSavers, MaximumSavers).ToString(CultureInfo.InvariantCulture);
+    public static string For(int processors, PictureSize upscaled)
+    {
+        var savers = Math.Min(processors / 2, MaximumPixelsBeingSaved / Math.Max(1, (long)upscaled.Width * upscaled.Height));
+        return "1:2:" + Math.Clamp(savers, EngineSavers, MaximumSavers).ToString(CultureInfo.InvariantCulture);
+    }
 
     /// <summary>
     /// Fills in the threads for a GPU run nobody has set them for. In CPU mode upscaling itself needs
     /// the processors, so the engine keeps its own choice.
     /// </summary>
-    public static SuperResolutionOptions Apply(SuperResolutionOptions options, int processors) =>
+    public static SuperResolutionOptions Apply(SuperResolutionOptions options, int processors, PictureSize upscaled) =>
         options.Device == "cpu" || !string.IsNullOrWhiteSpace(options.ThreadSpec)
             ? options
-            : options with { ThreadSpec = For(processors) };
+            : options with { ThreadSpec = For(processors, upscaled) };
 }
