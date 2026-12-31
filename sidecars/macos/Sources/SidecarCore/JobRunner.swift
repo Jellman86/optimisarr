@@ -760,6 +760,23 @@ public struct JobRunner: WorkExecutor {
         }
     }
 
+    /// Asks for an answer the job cannot go on without, again and again while the server is away.
+    /// For use under the lease heartbeat, which ends the wait once the server has been away for as
+    /// long as it holds a job. The count ends a request that keeps failing while renewals succeed.
+    private func persisting<T: Sendable>(_ request: @Sendable () async throws -> T) async throws -> T {
+        var failures = 0
+        while true {
+            try Task.checkCancellation()
+            do {
+                return try await request()
+            } catch let problem as SidecarError where problem.mayPass {
+                failures += 1
+                guard failures <= Self.maxChunkFailures else { throw problem }
+                try await sleep(min(30, Double(failures) * 2))
+            }
+        }
+    }
+
     /// Delivers the candidate in chunks the server confirms, resuming from whatever it holds
     /// after a failure; a server that predates resumable delivery gets the whole file at once.
     private func deliver(
@@ -767,15 +784,18 @@ public struct JobRunner: WorkExecutor {
         sourceSha256: String, candidateSha256: String,
         progress: @escaping @Sendable (Int64, Int64) -> Void
     ) async throws -> DeliveryReceipt {
-        guard var offset = try await client.uploadOffset(
-            serverAddress: pairing.serverAddress, credential: pairing.credential, leaseId: assignment.leaseId)
-        else {
+        guard var offset = try await persisting({
+            try await client.uploadOffset(
+                serverAddress: pairing.serverAddress, credential: pairing.credential, leaseId: assignment.leaseId)
+        }) else {
             // An older server takes the whole file in one request, so there is nothing to count
             // along the way; the bar fills when it lands.
-            let receipt = try await client.deliver(
-                serverAddress: pairing.serverAddress, credential: pairing.credential,
-                leaseId: assignment.leaseId, file: candidate,
-                sourceSha256: sourceSha256, candidateSha256: candidateSha256)
+            let receipt = try await persisting {
+                try await client.deliver(
+                    serverAddress: pairing.serverAddress, credential: pairing.credential,
+                    leaseId: assignment.leaseId, file: candidate,
+                    sourceSha256: sourceSha256, candidateSha256: candidateSha256)
+            }
             progress(receipt.bytes, receipt.bytes)
             return receipt
         }
@@ -937,12 +957,18 @@ public struct JobRunner: WorkExecutor {
 
             let direction: AdaptiveSearchDirection
             do {
-                direction = try await client.reportAdaptiveProbe(
-                    serverAddress: pairing.serverAddress, credential: pairing.credential,
-                    leaseId: assignment.leaseId,
-                    quality: step.quality, windowEncodedBytes: windowBytes, logs: logs)
+                direction = try await whileRenewingLease(assignment, pairing: pairing, progress: latest.get) { [step] in
+                    try await persisting {
+                        try await client.reportAdaptiveProbe(
+                            serverAddress: pairing.serverAddress, credential: pairing.credential,
+                            leaseId: assignment.leaseId,
+                            quality: step.quality, windowEncodedBytes: windowBytes, logs: logs)
+                    }
+                }
             } catch let problem as SidecarError where problem.endsTheLease {
                 throw problem
+            } catch is CancellationError {
+                throw CancellationError()
             } catch {
                 return .failed(reason: "The measurement could not be reported: \(error).")
             }
@@ -1393,9 +1419,11 @@ public struct JobRunner: WorkExecutor {
                 }
             }
         } catch let exceeded as OutputSizeExceeded {
-            try await client.reportSizeBudgetExceeded(
-                serverAddress: pairing.serverAddress, credential: pairing.credential,
-                leaseId: assignment.leaseId, observedBytes: exceeded.observedBytes)
+            try await reportSize(assignment, pairing: pairing, progress: latest.get) {
+                try await client.reportSizeBudgetExceeded(
+                    serverAddress: pairing.serverAddress, credential: pairing.credential,
+                    leaseId: assignment.leaseId, observedBytes: exceeded.observedBytes)
+            }
             return .failed(jobId: assignment.jobId,
                 reason: "Size saving: candidate exceeded the \(exceeded.maxBytes)-byte budget; encoding stopped.")
         }
@@ -1413,9 +1441,11 @@ public struct JobRunner: WorkExecutor {
         if let maximum = assignment.maxCandidateBytes,
            let size = (try? FileManager.default.attributesOfItem(atPath: candidate.path)[.size] as? NSNumber)?.int64Value,
            size > maximum {
-            try await client.reportSizeBudgetExceeded(
-                serverAddress: pairing.serverAddress, credential: pairing.credential,
-                leaseId: assignment.leaseId, observedBytes: size)
+            try await reportSize(assignment, pairing: pairing, progress: latest.get) {
+                try await client.reportSizeBudgetExceeded(
+                    serverAddress: pairing.serverAddress, credential: pairing.credential,
+                    leaseId: assignment.leaseId, observedBytes: size)
+            }
             return .failed(jobId: assignment.jobId,
                 reason: "Size saving: finished candidate exceeded the \(maximum)-byte budget.")
         }
@@ -1423,9 +1453,11 @@ public struct JobRunner: WorkExecutor {
         if let minimum = assignment.minCandidateBytes,
            let size = (try? FileManager.default.attributesOfItem(atPath: candidate.path)[.size] as? NSNumber)?.int64Value,
            size < minimum {
-            try await client.reportSizeBudgetUndershot(
-                serverAddress: pairing.serverAddress, credential: pairing.credential,
-                leaseId: assignment.leaseId, observedBytes: size)
+            try await reportSize(assignment, pairing: pairing, progress: latest.get) {
+                try await client.reportSizeBudgetUndershot(
+                    serverAddress: pairing.serverAddress, credential: pairing.credential,
+                    leaseId: assignment.leaseId, observedBytes: size)
+            }
             return .failed(jobId: assignment.jobId,
                 reason: "Compression ceiling: finished candidate was below the \(minimum)-byte floor.")
         }
@@ -1467,8 +1499,12 @@ public struct JobRunner: WorkExecutor {
                     ffprobe: ffprobe, source: source, candidate: candidate, scratch: scratch,
                     sourceHash: declaredSourceHash, candidateHash: candidateHash)
             }
-            try await client.reportVerification(serverAddress: pairing.serverAddress, credential: pairing.credential,
-                leaseId: assignment.leaseId, evidence: evidence)
+            try await whileRenewingLease(assignment, pairing: pairing, progress: latest.get) {
+                try await persisting {
+                    try await client.reportVerification(serverAddress: pairing.serverAddress, credential: pairing.credential,
+                        leaseId: assignment.leaseId, evidence: evidence)
+                }
+            }
         }
 
         let candidateBytes = (try? FileManager.default
@@ -1508,22 +1544,45 @@ public struct JobRunner: WorkExecutor {
         return "\(seconds / 3600) h \(seconds % 3600 / 60) min"
     }
 
-    /// Hands the job back. Best effort: if the release itself fails the lease lapses on its own
-    /// and the server reclaims the job then, so nothing is stranded either way.
+    /// Hands the job back, waiting for a server that is away for as long as it could still be holding
+    /// the job for this Mac. After that the lease has lapsed and the server has reclaimed the job, so
+    /// it is over here too. Only a hand-back cut short, by quitting or unpairing, stays unconfirmed.
     private func release(
         _ assignment: Assignment, pairing: StoredPairing, reason: String, failure: String? = nil,
         capacityUnavailable: Bool = false
     ) async -> JobOutcome {
-        do {
-            try await client.release(
-                serverAddress: pairing.serverAddress, credential: pairing.credential,
-                leaseId: assignment.leaseId, capacityUnavailable: capacityUnavailable, failure: failure)
-            return capacityUnavailable
-                ? .capacityBlocked(jobId: assignment.jobId, reason: reason)
-                : .released(jobId: assignment.jobId, reason: reason)
-        } catch {
-            return .unconfirmed(jobId: assignment.jobId, reason: "\(reason) Hand-back was not acknowledged: \(error.localizedDescription)")
+        let lapses = Date().addingTimeInterval(leaseLifetime)
+        var failures = 0
+        while true {
+            do {
+                try await client.release(
+                    serverAddress: pairing.serverAddress, credential: pairing.credential,
+                    leaseId: assignment.leaseId, capacityUnavailable: capacityUnavailable, failure: failure)
+                return capacityUnavailable
+                    ? .capacityBlocked(jobId: assignment.jobId, reason: reason)
+                    : .released(jobId: assignment.jobId, reason: reason)
+            } catch let problem as SidecarError where problem.endsTheLease {
+                return .leaseLost(jobId: assignment.jobId, reason: reason)
+            } catch {
+                guard Date() < lapses else {
+                    return .leaseLost(jobId: assignment.jobId,
+                        reason: "\(reason) The server was away for longer than it holds a job, so the job could not be handed back.")
+                }
+                failures += 1
+                do {
+                    try await sleep(min(30, Double(failures) * 2))
+                } catch {
+                    return .unconfirmed(jobId: assignment.jobId, reason: "\(reason) The hand-back was not acknowledged.")
+                }
+            }
         }
+    }
+
+    private func reportSize(
+        _ assignment: Assignment, pairing: StoredPairing, progress: @escaping @Sendable () -> JobProgress,
+        report: @escaping @Sendable () async throws -> Void
+    ) async throws {
+        try await whileRenewingLease(assignment, pairing: pairing, progress: progress) { try await persisting(report) }
     }
 
     /// Streams the file through SHA-256 so a multi-gigabyte source is never held in memory.

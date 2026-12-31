@@ -60,6 +60,16 @@ public extension SidecarError {
         }
     }
 
+    /// Whether the same request may be answered a little later: the server was away, or a proxy in
+    /// front of it answered in its place.
+    var mayPass: Bool {
+        switch self {
+        case .unreachable, .transferFailed: return true
+        case let .unexpectedResponse(status): return status >= 500 || [404, 408, 429].contains(status)
+        default: return false
+        }
+    }
+
     /// Whether the server has looked at what this worker delivered and said no. A judgement, not a
     /// failure to reach anyone, so offering the same bytes again would only get the same answer.
     var isRefusal: Bool {
@@ -460,8 +470,6 @@ public struct SidecarClient: Sendable {
             request.httpBody = try JSONSerialization.data(withJSONObject: body)
         }
         let (data, response) = try await perform(request)
-        // A proxy answers 404 while the container behind it restarts. Only the server's own code says the job is gone.
-        if response.statusCode == 404, !Self.saysLeaseWasRemoved(data) { throw SidecarError.unexpectedResponse(status: 404) }
         try Self.checkLease(response.statusCode, data)
         if let body = try? JSONSerialization.jsonObject(with: data) as? [String: Any], let level = body["logLevel"] as? String {
             log.serverWants(level)
@@ -530,8 +538,13 @@ public struct SidecarClient: Sendable {
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try JSONEncoder().encode(evidence)
         let (data, response) = try await perform(request)
-        guard response.statusCode == 200 else {
+        switch response.statusCode {
+        case 200:
+            return
+        case 400, 409, 413:
             throw SidecarError.deliveryRefused(reason: Self.message(data) ?? "Full verification evidence was refused.")
+        case let status:
+            try Self.checkLease(status, data)
         }
     }
 
@@ -819,16 +832,12 @@ public struct SidecarClient: Sendable {
                 throw SidecarError.uploadOffsetMismatch(serverHolds: bytes)
             }
             throw SidecarError.leaseLost(reason: Self.message(data) ?? "That lease is no longer this worker's.")
-        case 401:
-            throw SidecarError.credentialRejected
-        case 403, 404:
-            throw SidecarError.leaseLost(reason: Self.message(data) ?? "That lease is no longer this worker's.")
         case 413:
             throw SidecarError.deliveryRefused(reason: Self.message(data) ?? "The candidate exceeds the server's upload byte budget.")
         case 507:
             throw SidecarError.storageFull(reason: Self.message(data) ?? "The server's staging storage lacks free space for this candidate.")
         case let status:
-            throw SidecarError.unexpectedResponse(status: status)
+            throw Self.refusal(status, data)
         }
     }
 
@@ -858,33 +867,32 @@ public struct SidecarClient: Sendable {
                 throw SidecarError.unexpectedResponse(status: 202)
             }
             return DeliveryReceipt(jobId: jobId, bytes: bytes, candidateSha256: hash)
-        case 401:
-            throw SidecarError.credentialRejected
-        case 403, 404:
-            throw SidecarError.leaseLost(reason: message(data) ?? "That lease is no longer this worker's.")
         case 400, 409, 413:
             throw SidecarError.deliveryRefused(reason: message(data) ?? "The server declined the candidate.")
         case 507:
             throw SidecarError.storageFull(reason: message(data) ?? "The server's staging storage lacks free space for this candidate.")
         case let status:
-            throw SidecarError.unexpectedResponse(status: status)
+            throw refusal(status, data)
         }
     }
 
-    private static func saysLeaseWasRemoved(_ data: Data) -> Bool {
-        (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["code"] as? String == "worker.lease.notFound"
+    private static func checkLease(_ status: Int, _ data: Data) throws {
+        guard status != 200, status != 204 else { return }
+        throw refusal(status, data)
     }
 
-    private static func checkLease(_ status: Int, _ data: Data) throws {
+    /// What an unsuccessful answer about a lease means.
+    private static func refusal(_ status: Int, _ data: Data) -> SidecarError {
         switch status {
-        case 200, 204:
-            return
         case 401:
-            throw SidecarError.credentialRejected
+            return .credentialRejected
+        // A proxy answers 404 while the container behind it restarts. Only the server's own code says the job is gone.
+        case 404 where (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["code"] as? String != "worker.lease.notFound":
+            return .unexpectedResponse(status: 404)
         case 403, 404, 409:
-            throw SidecarError.leaseLost(reason: message(data) ?? "That lease is no longer this worker's.")
-        case let status:
-            throw SidecarError.unexpectedResponse(status: status)
+            return .leaseLost(reason: message(data) ?? "That lease is no longer this worker's.")
+        default:
+            return .unexpectedResponse(status: status)
         }
     }
 

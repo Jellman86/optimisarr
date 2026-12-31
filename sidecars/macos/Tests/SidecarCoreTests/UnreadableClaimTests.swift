@@ -21,7 +21,8 @@ private final class UnreadableClaimTransport: HTTPTransport, @unchecked Sendable
             return (data, HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
         }
         let claim = path.hasSuffix("/claim")
-        let data = claim ? try JSONSerialization.data(withJSONObject: ["leaseId": leaseId, "perceptualSearch": ["version": 1]]) : Data()
+        let data = claim ? try JSONSerialization.data(withJSONObject: ["leaseId": leaseId, "perceptualSearch": ["version": 1]])
+            : Data((releaseStatus == 404 ? #"{"code":"worker.lease.notFound","error":"No lease with that id."}"# : "").utf8)
         return (data, HTTPURLResponse(url: request.url!, statusCode: claim ? 200 : releaseStatus, httpVersion: nil, headerFields: nil)!)
     }
 
@@ -138,6 +139,30 @@ struct UnreadableClaimSessionTests {
         try await waitFor("the pending claim to be returned") { transport.releases == 1 }
         #expect(executor.startedIds == [1])
         #expect(transport.claims == 2)
+    }
+
+    @Test("a hand-back that was never acknowledged stops blocking work once its lease must have lapsed")
+    func unconfirmedResultEndsWithTheLease() async throws {
+        let beat = ScriptedTransport.Reply(status: 200, json: ["workerId": 4, "protocolVersion": 10, "heartbeatIntervalSeconds": 30])
+        let work = ScriptedTransport.Reply(status: 200, json: [
+            "leaseId": UUID().uuidString, "jobId": 2, "sourceBytes": 4096,
+            "videoEncoder": "libx265", "renewWithinSeconds": 30,
+            "arguments": ["-i", "{{input}}", "{{output}}.mp4"], "outputExtension": "mp4",
+            "quality": ["measure": false, "model": "vmaf_v0.6.1", "frameSubsample": 1,
+                "clipVmaf": false, "minimumHarmonicMean": 0.0, "minimumMinimum": 0.0],
+        ])
+        let transport = ScriptedTransport([beat, work, beat])
+        let store = InMemoryCredentialStore(stored: StoredPairing(serverAddress: "http://localhost:8787", credential: "fixture", workerId: 4))
+        let session = SidecarSession(client: SidecarClient(transport: transport), store: store,
+            capabilities: SidecarCapabilities(name: "Fixture", maxConcurrency: 1), prober: nil,
+            executor: ClaimBoundaryExecutor(transport: transport), jobConcurrency: 1, persistConcurrency: { _ in },
+            leaseLifetime: 1,
+            sleep: { _ in try await Task.sleep(nanoseconds: 5_000_000) })
+        session.restore()
+        defer { session.unpair() }
+
+        try await waitFor("the unconfirmed outcome") { session.lastOutcome != nil }
+        try await waitFor("another claim") { transport.claims > 1 }
     }
 
 }

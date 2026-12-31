@@ -116,8 +116,13 @@ public final class SidecarSession: ObservableObject {
     @Published public private(set) var shutdown = ShutdownCountdown()
     private var pausedBeforeShutdown = false
     private var lastDrainedHeartbeat: Date?
-    private var unconfirmedResult = false
+    /// The server may still hold a job for this Mac that nobody here is running, so it takes no more
+    /// work and does not shut down. An unreadable claim would only be offered again, so that lasts
+    /// until the app restarts; any other job is the server's again once its lease has lapsed.
+    private var unconfirmedResult: Bool { unconfirmedClaim || unconfirmedUntil.map { Date() < $0 } == true }
     private var unconfirmedClaim = false
+    private var unconfirmedUntil: Date?
+    private let leaseLifetime: TimeInterval
     private let capacityBackoff: CapacityClaimBackoff
     private var shutdownTask: Task<Void, Never>?
     private let requestShutdown: @Sendable () async throws -> Void
@@ -261,12 +266,14 @@ public final class SidecarSession: ObservableObject {
         recoverNativeScratch: (@Sendable () async -> Void)? = nil,
         jobConcurrency: Int = UserDefaults.standard.object(forKey: "jobConcurrency") as? Int ?? 1,
         persistConcurrency: @escaping @Sendable (Int) -> Void = { UserDefaults.standard.set($0, forKey: "jobConcurrency") },
+        leaseLifetime: TimeInterval = JobRunner.defaultLeaseLifetime,
         sleep: @escaping @Sendable (TimeInterval) async throws -> Void = { seconds in
             try await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
         },
         requestShutdown: @escaping @Sendable () async throws -> Void = { try await SystemShutdown.request() }
     ) {
         self.client = client
+        self.leaseLifetime = leaseLifetime
         self.capacityBackoff = capacityBackoff
         self.store = store
         self.capabilities = capabilities
@@ -709,7 +716,6 @@ public final class SidecarSession: ObservableObject {
             } catch SidecarError.unconfirmedClaim {
                 guard connectionIsCurrent() else { return }
                 unconfirmedClaim = true
-                unconfirmedResult = true
                 status = Self.describe(.unconfirmedClaim)
                 return
             } catch {
@@ -741,14 +747,20 @@ public final class SidecarSession: ObservableObject {
                     // The claim may return after draining or an unconfirmed result. A failed hand-back
                     // leaves a possibly held lease, so the countdown must stay blocked.
                     let reason = "Job \(assignment.jobId): hand-back was not acknowledged: \(error.localizedDescription)"
-                    unconfirmedResult = true
+                    unconfirmedUntil = Date().addingTimeInterval(leaseLifetime)
                     lastOutcome = .unconfirmed(jobId: assignment.jobId, reason: reason)
                     status = .unreachable(reason: reason)
                 }
                 return
             }
 
-            guard jobTasks[assignment.jobId] == nil else { return }
+            guard jobTasks[assignment.jobId] == nil else {
+                // The server gave up on this Mac while it was out of touch and has offered the job again
+                // before the first attempt found out. Kept, the new lease would hold up a job nobody runs.
+                try? await client.releaseForInterruption(serverAddress: pairing.serverAddress,
+                    credential: pairing.credential, leaseId: assignment.leaseId)
+                return
+            }
             let jobId = assignment.jobId
             activeJobs[jobId] = assignment.nativeQuality == nil ? .fetchingSource(received: 0, total: assignment.sourceBytes) : .stageOnly(.measuring)
             jobTitles[jobId] = assignment.title
@@ -936,7 +948,7 @@ public final class SidecarSession: ObservableObject {
 
     private func finish(_ outcome: JobOutcome, jobId: Int, workerId: Int) {
         lastOutcome = outcome
-        if case .unconfirmed = outcome { unconfirmedResult = true }
+        if case .unconfirmed = outcome { unconfirmedUntil = Date().addingTimeInterval(leaseLifetime) }
         if case .capacityBlocked = outcome { capacityBackoff.block() }
         jobTasks[jobId] = nil
         activeJobs[jobId] = nil
