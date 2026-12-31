@@ -538,7 +538,7 @@ public static class Program
         }
 
         var superResolution = seams is not null ? null : new WorkerSuperResolution(
-            SuperResolutionEngineLocation.FindAll(AppContext.BaseDirectory, Environment.GetEnvironmentVariable),
+            SuperResolutionEngineLocation.FindAll(AppContext.BaseDirectory, Environment.GetEnvironmentVariable, containerRoot: null),
             () => WorkFolderProblem() is null ? scratch : null,
             reportJob);
 

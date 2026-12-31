@@ -26,7 +26,7 @@ var deviceLog = new DeviceLogSpool(args.Contains("--discover") ? null : Path.Com
 // This process holds the work folder's lock, so an upscale's folder found now has no owner left.
 WorkerSuperResolution.ClearAbandoned(options.Scratch);
 var superResolution = new WorkerSuperResolution(
-    SuperResolutionEngineLocation.FindAll(AppContext.BaseDirectory, Environment.GetEnvironmentVariable),
+    SuperResolutionEngineLocation.FindAll(AppContext.BaseDirectory, Environment.GetEnvironmentVariable, SuperResolutionEngineLocation.LinuxContainerRoot),
     () => options.Scratch,
     line => deviceLog.Write(JobLogLevel.Info, "capability", "sidecar.capabilities", line));
 var dashboard = new WorkerDashboard(options.Name, options.Server ?? new FileCredentialStore(options.Config).Load()?.ServerAddress, options.Scratch, options.Concurrency, () => metrics.Current);

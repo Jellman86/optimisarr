@@ -38,7 +38,8 @@ public sealed class SuperResolutionHardwareTests(ITestOutputHelper output) : IDi
         var ffmpeg = Environment.GetEnvironmentVariable("OPTIMISARR_UPSCALE_FFMPEG")!;
         var encoder = Environment.GetEnvironmentVariable("OPTIMISARR_UPSCALE_ENCODER") ?? "libx265";
         var scratch = Directory.CreateDirectory(Path.Combine(_root, "work")).FullName;
-        var engines = SuperResolutionEngineLocation.FindAll(AppContext.BaseDirectory, Environment.GetEnvironmentVariable);
+        var engines = SuperResolutionEngineLocation.FindAll(AppContext.BaseDirectory, Environment.GetEnvironmentVariable,
+            OperatingSystem.IsLinux() ? SuperResolutionEngineLocation.LinuxContainerRoot : null);
         Assert.NotEmpty(engines);
         var worker = new WorkerSuperResolution(engines, () => scratch, output.WriteLine);
         await worker.ProveAsync(CancellationToken.None);

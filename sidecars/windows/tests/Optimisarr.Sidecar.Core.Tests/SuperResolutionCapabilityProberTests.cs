@@ -211,6 +211,22 @@ public sealed class SuperResolutionCapabilityProberTests : IDisposable
     }
 
     [Fact]
+    public void A_folder_outside_the_package_is_searched_only_when_the_host_names_it()
+    {
+        // On Windows "/opt" is a folder any user may create at the root of the drive, and the worker is a service.
+        var searched = new List<string>();
+        var found = SuperResolutionEngineLocation.FindAll(Path.Combine(_root, "package"), _ => null, containerRoot: null, exists: path =>
+        {
+            searched.Add(path);
+            return false;
+        });
+
+        Assert.Empty(found);
+        Assert.NotEmpty(searched);
+        Assert.All(searched, path => Assert.StartsWith(Path.Combine(_root, "package"), path));
+    }
+
+    [Fact]
     public void An_engine_without_its_models_is_not_an_engine()
     {
         var folder = Path.Combine(_root, "package");
