@@ -23,6 +23,9 @@ public sealed record VerificationContext(
     // Set when this report judges a second encode made with software decode after the first,
     // hardware-decoded one failed with the signature of decoder corruption. Null otherwise.
     string? DecodeRetry = null,
+    // Who ran the full verification: "Worker" only when a sidecar supplied the complete evidence.
+    // "Server" can still use a worker's VMAF scores, which VmafEvidence.MeasurementLocation records.
+    // Attribution only: it says where numbers came from, not that they are true.
     string VerificationLocation = "Server");
 
 /// <summary>
@@ -30,10 +33,13 @@ public sealed record VerificationContext(
 /// such as the blind quality lab can report objective scores without letting them decide whether a
 /// personally acceptable sample is playable.
 /// </summary>
+/// <param name="MeasurementLocation">"Server" or "Worker", whichever produced these scores or failed
+/// to. Null when VMAF was skipped, and on reports saved before this was recorded.</param>
 public sealed record VmafEvidence(
     bool Measured,
     string? Error,
-    QualityScores? Scores);
+    QualityScores? Scores,
+    string? MeasurementLocation = null);
 
 /// <summary>The probed colour tags on both files and the assignment's expected output domain.</summary>
 public sealed record ColourTags(string? Primaries, string? Transfer, string? Matrix, string? Range);
