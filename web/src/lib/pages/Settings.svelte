@@ -1872,7 +1872,7 @@ let settings = $state<Settings>({
     </p>
 
     {#if backupError}
-      <div class="callout tone-bad mb-3">{backupError}</div>
+      <div class="callout tone-bad mb-3 whitespace-pre-line">{backupError}</div>
     {/if}
     {#if backupMessage}
       <div class="callout tone-ok mb-3">{backupMessage}</div>

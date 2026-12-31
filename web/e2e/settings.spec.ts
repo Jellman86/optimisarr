@@ -576,6 +576,26 @@ test('system panels keep a consistent gap before backup and first-run setup', as
   for (const gap of gaps) expect(gap).toBeGreaterThanOrEqual(20)
 })
 
+test('a refused backup says which entries are wrong', async ({ page }) => {
+  const reasons = [
+    'Notification target #2: URL must be an absolute http(s) URL.',
+    'Sonarr/Radarr connection #1: Name is required.',
+  ]
+  await mockSettings(page)
+  await page.route('**/api/settings/import', route => json(route, {
+    code: 'settings.import.invalid', error: 'The config file is invalid.', details: reasons,
+  }, 400))
+  await page.goto('/#/settings/system')
+
+  await page.locator('#global-backup input[type="file"]').setInputFiles({
+    name: 'optimisarr-config.json', mimeType: 'application/json', buffer: Buffer.from('{}'),
+  })
+
+  const refusal = page.locator('#global-backup .tone-bad')
+  await expect(refusal).toContainText('The config file is invalid.')
+  for (const reason of reasons) await expect(refusal).toContainText(reason)
+})
+
 test('system cards and encoder tiles remain separated and contained at every width', async ({ page }) => {
   await mockSettings(page)
   await page.goto('/#/settings/system')
