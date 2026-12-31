@@ -413,6 +413,7 @@ public struct JobRunner: WorkExecutor {
     private let nativeRunner: NativeQualityJobRunner?
     private let ffmpeg: URL?
     private let ffprobe: URL?
+    private let leaseLifetime: TimeInterval
     private let runner: TranscodeRunner
     private let leadProbe: CommandRunner
     private let scratchRoot: URL
@@ -464,6 +465,7 @@ public struct JobRunner: WorkExecutor {
         nativeRamFactory: NativeRamDiskFactory = NativeRamDiskFactory(),
         nativeMountParent: URL? = nil,
         nativeWorkspace: (@Sendable (URL, NativeScratchScope) -> NativeDiskCapacity?)? = nil,
+        leaseLifetime: TimeInterval = JobRunner.defaultLeaseLifetime,
         sleep: @escaping @Sendable (TimeInterval) async throws -> Void = { seconds in
             try await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
         }
@@ -477,6 +479,7 @@ public struct JobRunner: WorkExecutor {
         }
         self.ffmpeg = ffmpeg
         self.ffprobe = ffprobe
+        self.leaseLifetime = leaseLifetime
         self.runner = runner
         self.leadProbe = leadProbe
         self.scratchRoot = scratchRoot
@@ -687,6 +690,9 @@ public struct JobRunner: WorkExecutor {
         }
     }
 
+    /// How long the server holds a job for a worker that has gone quiet. Mirrors `WorkerLease.Duration`.
+    public static let defaultLeaseLifetime: TimeInterval = 5 * 60
+
     /// Runs a potentially long stage beside the lease heartbeat. Whichever finishes first stops
     /// the other: a completed stage no longer needs its renewal loop, while a refused renewal
     /// cancels the transfer or process immediately so this Mac does no more work under a dead
@@ -702,13 +708,12 @@ public struct JobRunner: WorkExecutor {
             group.addTask { .completed(try await operation()) }
             group.addTask {
                 let interval = min(15, max(5, Double(assignment.renewWithinSeconds) / 2))
-                // The lease is only really gone when the server says so, or when it has been out
-                // of touch for longer than the window the lease was granted for. A single failed
-                // renewal used to end this loop and take the job with it, so a restarted
-                // container — a deployment, which happens often — threw away every encode that
-                // was running at the time, minutes in.
-                let window = Double(assignment.renewWithinSeconds)
+                // The lease is only really gone when the server says so, or when it has lasted as
+                // long as it can without a renewal. `renewWithinSeconds` is only how often the
+                // server wants to hear from this Mac: giving up then threw away every encode that
+                // was running whenever the server took longer than that to restart.
                 var lastRenewed = Date()
+                var outOfTouch = false
                 while !Task.isCancelled {
                     try await sleep(interval)
                     do {
@@ -716,6 +721,8 @@ public struct JobRunner: WorkExecutor {
                             serverAddress: pairing.serverAddress, credential: pairing.credential,
                             leaseId: assignment.leaseId, progress: progress(), load: load.sample())
                         lastRenewed = Date()
+                        if outOfTouch { JobLog.say("connection", "Back in touch with the server") }
+                        outOfTouch = false
                         continue
                     } catch let problem as SidecarError where problem.endsTheLease {
                         // The server has said this job is not this worker's. Thrown rather than
@@ -726,12 +733,18 @@ public struct JobRunner: WorkExecutor {
                         // Every other reason is the same reason: a renewal that did not happen.
                         // What stopped it says nothing about whether the lease survives; only how
                         // long it has been since one landed does.
+                        if Task.isCancelled { break }
+                        if !outOfTouch {
+                            let reason = (error as? SidecarError).map(Self.describe) ?? error.localizedDescription
+                            JobLog.say("connection", "Lost touch with the server. Carrying on for up to \(Self.duration(leaseLifetime)): \(reason)", level: .warning)
+                        }
+                        outOfTouch = true
                     }
 
-                    guard Date().timeIntervalSince(lastRenewed) < window else {
+                    guard Date().timeIntervalSince(lastRenewed) < leaseLifetime else {
                         throw SidecarError.leaseLost(reason: """
-                            The lease could not be renewed for \(Int(window)) seconds, \
-                            which is as long as the server granted it for.
+                            The lease could not be renewed for \(Int(leaseLifetime)) seconds, \
+                            which is as long as the server holds a job for.
                             """)
                     }
                 }
@@ -1486,8 +1499,10 @@ public struct JobRunner: WorkExecutor {
 
     static func size(_ bytes: Int64) -> String { ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file) }
 
-    static func duration(since start: Date) -> String {
-        let seconds = Int(Date().timeIntervalSince(start).rounded())
+    static func duration(since start: Date) -> String { duration(Date().timeIntervalSince(start)) }
+
+    static func duration(_ interval: TimeInterval) -> String {
+        let seconds = Int(interval.rounded())
         if seconds < 60 { return "\(seconds) s" }
         if seconds < 3600 { return "\(seconds / 60) min \(seconds % 60) s" }
         return "\(seconds / 3600) h \(seconds % 3600 / 60) min"

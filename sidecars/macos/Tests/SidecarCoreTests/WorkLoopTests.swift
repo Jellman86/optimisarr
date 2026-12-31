@@ -234,6 +234,7 @@ private final class SuspendedSourceTransfer: Sendable {
 final class FakeWorkerServer: HTTPTransport, @unchecked Sendable {
     let sourceBytes: Data
     var renewStatus = 200
+    var renewBody = Data(#"{"error":"That lease has expired."}"#.utf8)
     var deliverStatus = 202
     var claimJSON: [String: Any]?
 
@@ -302,8 +303,7 @@ final class FakeWorkerServer: HTTPTransport, @unchecked Sendable {
             }
             if path.hasSuffix("/renew") {
                 renewals += 1
-                let body = renewStatus == 200 ? Data() : Data(#"{"error":"That lease has expired."}"#.utf8)
-                return (body, response(request, renewStatus))
+                return (renewStatus == 200 ? Data() : renewBody, response(request, renewStatus))
             }
             if path.hasSuffix("/release") {
                 released = true
@@ -1044,9 +1044,9 @@ struct JobRunnerTests {
             scratchRoot: scratch(),
             sleep: { _ in try await Task.sleep(nanoseconds: 50_000_000) })
 
-        // A ten-second window against a one-second encode: the server is unreachable throughout
-        // and the lease still has not been out of touch for long enough to be given up.
-        let outcome = await runner.execute(assignment(renewWithinSeconds: 10), pairing: pairing) { _ in }
+        // The server is unreachable throughout, for longer than it asked to hear from this Mac. That
+        // is only how often to renew: the server holds the job for minutes, so the work goes on.
+        let outcome = await runner.execute(assignment(renewWithinSeconds: 0), pairing: pairing) { _ in }
 
         #expect(server.renewals > 0, "the test proves nothing if no renewal was attempted")
         guard case .delivered = outcome else {
@@ -1055,13 +1055,32 @@ struct JobRunnerTests {
         }
     }
 
-    @Test("a server that stays away for longer than the lease window gives the job up")
-    func serverAwayTooLongEndsTheJob() async throws {
-        // The other end of the same rule. Tolerating a blink must not become encoding for an hour
-        // against a lease that lapsed in the first minute, so the tolerance is exactly the window
-        // the lease was granted for and not a second more.
+    @Test("a proxy's own not-found page while the server restarts does not end the job")
+    func proxyNotFoundKeepsTheJob() async throws {
         let server = FakeWorkerServer(sourceBytes: Data(repeating: 1, count: 64))
-        server.renewStatus = 503
+        server.renewStatus = 404
+        server.renewBody = Data("404 page not found".utf8)
+        let runner = JobRunner(
+            client: SidecarClient(transport: server),
+            ffmpeg: URL(fileURLWithPath: "/usr/bin/true"),
+            runner: FakeTranscodeRunner(delay: 1),
+            scratchRoot: scratch(),
+            sleep: { _ in try await Task.sleep(nanoseconds: 50_000_000) })
+
+        let outcome = await runner.execute(assignment(), pairing: pairing) { _ in }
+
+        #expect(server.renewals > 0, "the test proves nothing if no renewal was attempted")
+        guard case .delivered = outcome else {
+            Issue.record("expected the candidate to be delivered, got \(outcome)")
+            return
+        }
+    }
+
+    @Test("a job the server has removed ends at the next renewal")
+    func removedJobEndsAtOnce() async throws {
+        let server = FakeWorkerServer(sourceBytes: Data(repeating: 1, count: 64))
+        server.renewStatus = 404
+        server.renewBody = Data(#"{"error":"No lease with id 1.","code":"worker.lease.notFound"}"#.utf8)
         let runner = JobRunner(
             client: SidecarClient(transport: server),
             ffmpeg: URL(fileURLWithPath: "/usr/bin/true"),
@@ -1070,13 +1089,38 @@ struct JobRunnerTests {
             sleep: { _ in try await Task.sleep(nanoseconds: 50_000_000) })
 
         let started = Date()
-        let outcome = await runner.execute(assignment(renewWithinSeconds: 1), pairing: pairing) { _ in }
+        let outcome = await runner.execute(assignment(), pairing: pairing) { _ in }
+
+        guard case .leaseLost = outcome else {
+            Issue.record("expected the lease to be lost, got \(outcome)")
+            return
+        }
+        #expect(Date().timeIntervalSince(started) < 4)
+    }
+
+    @Test("a server that stays away for longer than it holds the job gives the job up")
+    func serverAwayTooLongEndsTheJob() async throws {
+        // The other end of the same rule. Tolerating a blink must not become encoding for an hour
+        // against a lease that lapsed in the first minutes, so the tolerance is exactly as long as
+        // the server holds the job and not a second more.
+        let server = FakeWorkerServer(sourceBytes: Data(repeating: 1, count: 64))
+        server.renewStatus = 503
+        let runner = JobRunner(
+            client: SidecarClient(transport: server),
+            ffmpeg: URL(fileURLWithPath: "/usr/bin/true"),
+            runner: FakeTranscodeRunner(delay: 5),
+            scratchRoot: scratch(),
+            leaseLifetime: 1,
+            sleep: { _ in try await Task.sleep(nanoseconds: 50_000_000) })
+
+        let started = Date()
+        let outcome = await runner.execute(assignment(), pairing: pairing) { _ in }
 
         guard case .leaseLost = outcome else {
             Issue.record("expected the lease to be given up, got \(outcome)")
             return
         }
-        // Given up on the window, not on the encode finishing.
+        // Given up on the lease, not on the encode finishing.
         #expect(Date().timeIntervalSince(started) < 4)
         #expect(server.deliveredFile == nil)
     }

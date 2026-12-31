@@ -460,6 +460,8 @@ public struct SidecarClient: Sendable {
             request.httpBody = try JSONSerialization.data(withJSONObject: body)
         }
         let (data, response) = try await perform(request)
+        // A proxy answers 404 while the container behind it restarts. Only the server's own code says the job is gone.
+        if response.statusCode == 404, !Self.saysLeaseWasRemoved(data) { throw SidecarError.unexpectedResponse(status: 404) }
         try Self.checkLease(response.statusCode, data)
         if let body = try? JSONSerialization.jsonObject(with: data) as? [String: Any], let level = body["logLevel"] as? String {
             log.serverWants(level)
@@ -867,6 +869,10 @@ public struct SidecarClient: Sendable {
         case let status:
             throw SidecarError.unexpectedResponse(status: status)
         }
+    }
+
+    private static func saysLeaseWasRemoved(_ data: Data) -> Bool {
+        (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["code"] as? String == "worker.lease.notFound"
     }
 
     private static func checkLease(_ status: Int, _ data: Data) throws {
