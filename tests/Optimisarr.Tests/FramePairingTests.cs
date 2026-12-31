@@ -147,6 +147,27 @@ public class FramePairingTests
         finally { Directory.Delete(root, true); }
     }
 
+    [PosixFact]
+    public async Task Intel_driver_start_up_messages_do_not_discard_a_hardware_count()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "optimisarr-frame-count-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            // libva prints these by default, whatever ffmpeg's own log level is.
+            var ffmpeg = Tool(root, "ffmpeg",
+                "import os, sys\n" +
+                "if int(os.environ.get('LIBVA_MESSAGING_LEVEL', '2')) >= 2:\n" +
+                "    sys.stderr.write('libva info: VA-API version 1.23.0\\nlibva info: va_openDriver() returns 0\\n')\n" +
+                "print('frame=42965\\nprogress=end')\n");
+            var ffprobe = Tool(root, "ffprobe", "print('34046')");
+            var count = await new TimestampIntegrityCheck(ffprobe, ffmpeg)
+                .CountCandidateDecodedFramesAsync("/work/a.mkv", VmafAcceleration.Qsv, CancellationToken.None);
+            Assert.Equal(42965, count);
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
     [PosixTheory]
     [InlineData("frame=0\\nprogress=end")]
     [InlineData("frame=42965\\nprogress=continue")]
