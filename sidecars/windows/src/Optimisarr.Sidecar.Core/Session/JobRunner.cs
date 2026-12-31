@@ -34,7 +34,7 @@ public sealed class JobRunner(
     string? measurementFfmpegPath = null, bool allowLinuxDevices = false,
     PerceptualJobRuntime? perceptual = null, Guid? accountedOwner = null,
     Action<bool, bool>? reportNativeRetirement = null, NativeScratchScope? accountingScope = null,
-    Action<int, byte[]>? publishArtwork = null, WorkerSuperResolution? superResolution = null, Func<long?>? freeScratchBytes = null)
+    Action<int, byte[]>? publishArtwork = null, WorkerSuperResolution? superResolution = null, Func<long?>? freeScratchBytes = null, TimeSpan? leaseLifetime = null)
 {
     /// <summary>How often new log lines go to the server, so a job can be followed as it runs.</summary>
     private static readonly TimeSpan LogInterval = TimeSpan.FromSeconds(3);
@@ -462,6 +462,7 @@ public sealed class JobRunner(
                 argument.Replace(Optimisarr.Core.Workers.WorkerProtocol.VideoPassPlaceholder, Path.Combine(workspace, "video"), StringComparison.Ordinal))];
 
         var encoded = 0d;
+        var upscaled = 0;
         var request = new SuperResolutionRunRequest(
             ffmpegPath, options.BinaryPath, Local(work.DecoderArguments), Local(work.EncoderArguments),
             (input, output) => options.Engine.BuildArguments(input, output, options.ModelsPath, options),
@@ -493,6 +494,7 @@ public sealed class JobRunner(
                     },
                     ReportBatchCompleted: (_, written, expected) =>
                     {
+                        upscaled = written;
                         // A film has hundreds of batches, so the log gets one line a minute at most.
                         if (Stopwatch.GetElapsedTime(lastSaid) < TimeSpan.FromMinutes(1)) return;
                         lastSaid = Stopwatch.GetTimestamp();
@@ -508,11 +510,14 @@ public sealed class JobRunner(
         if (result.ExitCode == 0) return null;
 
         var problem = result.Error ?? "Super-resolution failed.";
-        if (result.OutOfSpace)
+        if (result.OutOfSpace && upscaled == 0)
         {
             await client.ReleaseForCapacityAsync(pairing, assignment.LeaseId, CancellationToken.None);
             return new JobOutcome(assignment.JobId, false, problem, CapacityBlocked: true);
         }
+        // A capacity return is offered again without limit. A film that outgrew its estimate would then
+        // fetch the source and spend the same hours on the GPU every time, so this counts as a failure.
+        if (result.OutOfSpace) problem = $"The working space ran out after {upscaled} upscaled pictures. {problem}";
         await client.ReleaseAfterFailureAsync(pairing, assignment.LeaseId, $"{problem}\n{Tail(result.Log)}", CancellationToken.None);
         return new JobOutcome(assignment.JobId, false, problem);
     }
@@ -984,11 +989,11 @@ public sealed class JobRunner(
         // before the lease lapses, rarely enough not to be chatter.
         var interval = TimeSpan.FromSeconds(Math.Clamp(assignment.RenewWithinSeconds / 2.0, 5, 15));
 
-        // The lease is only really gone when the server says so, or when it has been out of touch
-        // for longer than the window the lease was granted for. A single failed renewal used to
-        // end the loop and take the job with it, so a restarted container — a deployment, which
-        // happens often — threw away every encode that was running at the time, minutes in.
-        var window = TimeSpan.FromSeconds(assignment.RenewWithinSeconds);
+        // The lease is only really gone when the server says so, or when it has lasted as long as it
+        // can without a renewal. RenewWithinSeconds is only how often the server wants to hear from
+        // this worker: giving up then threw away every job, an upscale's hours included, whenever the
+        // server took longer than that to restart.
+        var window = leaseLifetime ?? Optimisarr.Core.Workers.WorkerLease.Duration;
         var renewing = Task.Run(async () =>
         {
             var lastRenewed = DateTimeOffset.UtcNow;

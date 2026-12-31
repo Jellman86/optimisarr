@@ -74,6 +74,7 @@ public sealed class SuperResolutionCommandTests
     [InlineData("-c:a", "aac")]
     [InlineData("-metadata", "optimisarr=a\nb")]
     [InlineData("-metadata", "title=other")]
+    [InlineData("-metadata", "optimisarr={{input}}")]
     [InlineData("-movflags", "faststart")]
     [InlineData("-dump_attachment:t", "fonts")]
     [InlineData("-passlogfile", "x")]

@@ -90,6 +90,8 @@ public sealed class MigrationTests : IDisposable
             VALUES ('11111111-1111-1111-1111-111111111111', 1, 1, 0, '2026-12-30T00:00:00+00:00', '2026-12-31T00:00:00+00:00', 'Held');
             """);
 
+        // Rebuilding the table runs outside a transaction, so a server stopped halfway could not start again.
+        Assert.DoesNotContain("ef_temp", migrator.GenerateScript("20261229081704_DropDiagnosticCaptureTables", "20261231085848_AddWorkerSuperResolutionCapabilities"));
         await migrator.MigrateAsync();
         await migrator.MigrateAsync();
 

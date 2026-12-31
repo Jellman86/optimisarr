@@ -19,6 +19,7 @@ public sealed class SuperResolutionCapabilityProberTests : IDisposable
     private readonly string _root = Path.Combine(Path.GetTempPath(), "upscale-proof-" + Guid.NewGuid().ToString("N"));
     private readonly string _scratch;
     private readonly List<IReadOnlyList<string>> _runs = [];
+    private int _folderReads;
 
     public SuperResolutionCapabilityProberTests() => Directory.CreateDirectory(_scratch = Path.Combine(_root, "work"));
     public void Dispose() => Directory.Delete(_root, true);
@@ -191,6 +192,62 @@ public sealed class SuperResolutionCapabilityProberTests : IDisposable
         var proof = await new SuperResolutionCapabilityProber([missing, working]).ProbeAsync(_scratch, CancellationToken.None);
 
         Assert.Equal("realesrgan", proof?.Engines.Single().Engine);
+    }
+
+    [Fact]
+    public async Task A_picture_that_cannot_be_removed_yet_costs_no_proof()
+    {
+        var deletes = 0;
+        var prober = new SuperResolutionCapabilityProber([Engine(RealEsrganEngine.Instance)], Upscaling(OneGpu), delete: path =>
+        {
+            if (++deletes == 3) throw new IOException("in use by another process");
+            Directory.Delete(path, true);
+        });
+
+        var proof = await prober.ProbeAsync(_scratch, CancellationToken.None);
+
+        Assert.Equal(5, proof!.Engines.Single().Models.Count);
+        Assert.Empty(Directory.GetDirectories(_scratch, "upscale-*", SearchOption.AllDirectories));
+    }
+
+    [Fact]
+    public async Task What_was_proved_before_the_folder_failed_is_kept()
+    {
+        var working = Upscaling(OneGpu);
+        // The first run lists the devices, so the fourth is the third combination.
+        var prober = new SuperResolutionCapabilityProber([Engine(RealEsrganEngine.Instance)], (binary, arguments, token) =>
+            _runs.Count == 3 ? throw new IOException("the disk went away") : working(binary, arguments, token));
+
+        var proof = await prober.ProbeAsync(_scratch, CancellationToken.None);
+
+        Assert.Equal(2, proof!.Engines.Single().Models.Count);
+    }
+
+    [Fact]
+    public async Task An_engine_that_could_not_be_tried_is_tried_again_and_the_reason_is_said_once()
+    {
+        var (attempts, reports) = (0, new List<string>());
+        var worker = new WorkerSuperResolution([Engine(RealEsrganEngine.Instance)],
+            (_, _) => ++attempts == 1 ? throw new IOException("the disk is busy") : Task.FromResult<WorkerSuperResolutionCapabilities?>(SuperResolutionWork.Proof(0)),
+            () => ++_folderReads <= 2 ? null : _scratch, reports.Add, retryAfter: TimeSpan.FromMilliseconds(1));
+
+        await worker.ProveUntilSettledAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(30));
+
+        Assert.NotNull(worker.Proved);
+        Assert.Equal(["Super-resolution is not available: the work folder cannot be used safely.", "Super-resolution is not available: the disk is busy"], reports.SkipLast(1));
+        Assert.StartsWith("Super-resolution proved: ", reports[^1]);
+    }
+
+    [Fact]
+    public async Task Engines_that_ran_and_failed_are_not_tried_again()
+    {
+        var attempts = 0;
+        var worker = new WorkerSuperResolution([Engine(RealEsrganEngine.Instance)],
+            (_, _) => { attempts++; return Task.FromResult<WorkerSuperResolutionCapabilities?>(null); }, () => _scratch, retryAfter: TimeSpan.FromMilliseconds(1));
+
+        await worker.ProveUntilSettledAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(30));
+
+        Assert.Equal(1, attempts);
     }
 
     [Fact]

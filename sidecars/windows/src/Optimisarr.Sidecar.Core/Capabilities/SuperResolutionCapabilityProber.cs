@@ -27,12 +27,14 @@ public sealed class SuperResolutionCapabilityProber
     private readonly IReadOnlyList<SuperResolutionEngineLocation> _engines;
     private readonly RunEngine _run;
     private readonly TimeSpan _limit;
+    private readonly Action<string> _delete;
 
     public SuperResolutionCapabilityProber(IReadOnlyList<SuperResolutionEngineLocation> engines)
         : this(engines, (binary, arguments, token) => BoundedToolProcess.RunWithStandardErrorAsync(binary, arguments, token, RunLimit)) { }
 
-    internal SuperResolutionCapabilityProber(IReadOnlyList<SuperResolutionEngineLocation> engines, RunEngine run, TimeSpan? limit = null) =>
-        (_engines, _run, _limit) = (engines, run, limit ?? ProofLimit);
+    internal SuperResolutionCapabilityProber(
+        IReadOnlyList<SuperResolutionEngineLocation> engines, RunEngine run, TimeSpan? limit = null, Action<string>? delete = null) =>
+        (_engines, _run, _limit, _delete) = (engines, run, limit ?? ProofLimit, delete ?? (path => Directory.Delete(path, recursive: true)));
 
     /// <summary>
     /// What was proved, or null when no engine managed it. Throws the caller's own cancellation, and the
@@ -55,8 +57,7 @@ public sealed class SuperResolutionCapabilityProber
         }
         catch (OperationCanceledException) when (!token.IsCancellationRequested) { }
         // Whatever was proved before the folder failed was still really done.
-        catch (Exception error) when (proved.Count > 0 && error is IOException or UnauthorizedAccessException
-            or InvalidOperationException or PlatformNotSupportedException or System.ComponentModel.Win32Exception) { }
+        catch (Exception error) when (proved.Count > 0 && IsLocalProblem(error)) { }
         finally
         {
             if (workspace is not null) { workspace.Cleanup(); workspace.Dispose(); }
@@ -80,8 +81,8 @@ public sealed class SuperResolutionCapabilityProber
                 if ((await UpscaleAsync(location, combination, SampleSide, device.Index, scratch, token)).Succeeded)
                     proved.Add(combination);
         }
-        // Whatever finished before the time ran out was still really done.
-        catch (OperationCanceledException) when (proved.Count > 0) { }
+        // Whatever finished before the time ran out or the folder failed was still really done.
+        catch (Exception error) when (proved.Count > 0 && (error is OperationCanceledException || IsLocalProblem(error))) { }
 
         var models = proved
             .GroupBy(combination => (combination.Preset, combination.Scale))
@@ -149,8 +150,18 @@ public sealed class SuperResolutionCapabilityProber
             var expected = new PictureSize(side * combination.Scale, side * combination.Scale);
             return (result.ExitCode == 0 && await SizeOfAsync(Path.Combine(output, name), token) == expected, elapsed, result.Error);
         }
-        finally { Directory.Delete(attempt, recursive: true); }
+        finally
+        {
+            // A virus scanner may hold a picture for a moment. That says nothing about the engine, and the
+            // whole workspace is removed at the end.
+            try { _delete(attempt); }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+        }
     }
+
+    /// <summary>A failure of this machine's files or programs, which is no verdict on the GPU.</summary>
+    private static bool IsLocalProblem(Exception error) => error is IOException or UnauthorizedAccessException
+        or InvalidOperationException or PlatformNotSupportedException or System.ComponentModel.Win32Exception;
 
     private static async Task<PictureSize?> SizeOfAsync(string picture, CancellationToken token)
     {

@@ -20,6 +20,33 @@ public sealed class HostTests
         finally { Directory.Delete(root, true); }
     }
 
+    [Fact]
+    public async Task Two_jobs_that_fit_alone_but_not_together_do_not_run_side_by_side()
+    {
+        // Read from the real volume, as the host does.
+        var root = Directory.CreateTempSubdirectory("optimisarr-admission-").FullName;
+        try
+        {
+            var needed = Optimisarr.Core.Workers.NativeWorkingVolume.Read(root, () => null)!.Disk!.Value / 5 * 3;
+            var assignment = new Assignment(Guid.NewGuid(), 1, "Film", 1, "libx265", "Cpu", DateTimeOffset.UtcNow.AddMinutes(5), 30, [], ".mkv",
+                new QualityRequirement(false, "", 1, false, 0, 0, [])) { RequiredScratchBytes = needed };
+            var (handedBack, finish) = (new List<Guid>(), new TaskCompletionSource<JobOutcome>());
+            var run = ConcurrentScratchAdmission.ForConcurrency(2, root, (_, _, _) => finish.Task,
+                (_, lease, _) => { handedBack.Add(lease); return Task.CompletedTask; }, pool: new());
+            var pairing = new StoredPairing("https://server.example.com", "secret", 7);
+
+            var first = run(pairing, assignment, CancellationToken.None);
+            var second = await run(pairing, assignment with { LeaseId = Guid.NewGuid() }, CancellationToken.None);
+
+            Assert.False(first.IsCompleted);
+            Assert.True(second.CapacityBlocked);
+            Assert.Single(handedBack);
+            finish.SetResult(new JobOutcome(1, true, "Delivered"));
+            Assert.True((await first).Delivered);
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
     [Theory]
     [InlineData("hevc_qsv")]
     [InlineData("hevc_vaapi")]

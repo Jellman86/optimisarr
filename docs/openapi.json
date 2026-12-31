@@ -2836,6 +2836,10 @@
             "default": false,
             "type": "boolean"
           },
+          "waitingForUpscaler": {
+            "default": false,
+            "type": "boolean"
+          },
           "waitingForWorker": {
             "default": false,
             "type": "boolean"

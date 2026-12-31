@@ -329,19 +329,19 @@ public sealed class JobRunnerTests : IDisposable
     [Fact]
     public async Task A_server_that_blinks_does_not_throw_away_the_encode()
     {
-        // A deployment restarts the container, the proxy answers 503 for a few seconds, and every
-        // encode running at that moment used to be abandoned mid-way. The lease is only really
-        // gone when the server says so or when it has been out of touch for longer than the
-        // window it was granted for; a refused renewal on its own says neither.
+        // A deployment restarts the container, the proxy answers 503 for a while, and every encode
+        // running at that moment used to be abandoned mid-way. The lease is only really gone when the
+        // server says so or when it has lasted as long as it can unrenewed. That is minutes longer
+        // than how often the server wants to hear from a worker, which this server puts at a second.
         var source = Encoding.UTF8.GetBytes("source-bytes");
         var server = new FakeWorkerServer(source, Hash(source)) { RenewStatus = HttpStatusCode.ServiceUnavailable };
         var http = new HttpClient(server);
-        var assignment = Assignment() with { RenewWithinSeconds = 10 };
+        var assignment = Assignment() with { RenewWithinSeconds = 1 };
         var candidate = Path.Combine(_scratch, $"job-{assignment.JobId}", "candidate.mkv");
 
         var runner = new JobRunner(
             new SidecarClient(http), new JobTransfer(http),
-            // Long enough to outlast a renewal attempt, short enough to stay inside the window.
+            // Long enough to outlast a renewal attempt, short enough to stay inside the lease.
             new FakeMeasuringTranscoder(0, candidate) { EncodeTakes = TimeSpan.FromSeconds(7) },
             "ffmpeg.exe", _scratch, () => null);
 

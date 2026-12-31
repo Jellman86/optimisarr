@@ -10,17 +10,13 @@ namespace Optimisarr.Data.Migrations
         /// <inheritdoc />
         protected override void Up(MigrationBuilder migrationBuilder)
         {
-            migrationBuilder.AddColumn<string>(
-                name: "SuperResolutionCapabilitiesJson",
-                table: "Workers",
-                type: "TEXT",
-                maxLength: 16384,
-                nullable: true);
-
-            migrationBuilder.AddCheckConstraint(
-                name: "CK_Workers_SuperResolutionCapabilities",
-                table: "Workers",
-                sql: "\"SuperResolutionCapabilitiesJson\" IS NULL OR\n(length(\"SuperResolutionCapabilitiesJson\") <= 16384 AND json_valid(\"SuperResolutionCapabilitiesJson\"))");
+            // Added with its constraint in one statement. EF adds them apart, and SQLite then rebuilds the
+            // whole table outside a transaction: a server stopped halfway could not start again.
+            migrationBuilder.Sql("""
+                ALTER TABLE "Workers" ADD COLUMN "SuperResolutionCapabilitiesJson" TEXT NULL
+                CONSTRAINT "CK_Workers_SuperResolutionCapabilities" CHECK ("SuperResolutionCapabilitiesJson" IS NULL OR
+                (length("SuperResolutionCapabilitiesJson") <= 16384 AND json_valid("SuperResolutionCapabilitiesJson")));
+                """);
         }
 
         /// <inheritdoc />

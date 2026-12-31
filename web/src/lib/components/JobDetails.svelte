@@ -66,7 +66,7 @@
   const hasOutcome = $derived(job !== null && (
     isWorkingJob(job)
     || ['ReadyToReplace', 'Failed', 'AwaitingSizeReview'].includes(job.status)
-    || (job.status === 'Queued' && !!job.waitingForResources)
+    || (job.status === 'Queued' && (!!job.waitingForResources || !!job.waitingForUpscaler))
     || (job.status === 'Cancelled' && !!job.errorMessage)
     || (retryUnderWay && (job.retryReason === 'SoftwareDecode' || job.retryReason === 'AvoidIntelQsv'))
     || !!job.acceptedBelowTargetAt))
@@ -205,6 +205,12 @@
           <div class="callout tone-warn mb-4 p-4 last:mb-0" role="status">
             <p class="font-semibold">{i18n.m.queue.waiting_resources_title}</p>
             <p class="mt-1 text-xs leading-relaxed">{i18n.m.queue.waiting_resources_detail}</p>
+          </div>
+        {/if}
+        {#if job.status === 'Queued' && job.waitingForUpscaler}
+          <div class="callout tone-warn mb-4 p-4 last:mb-0" role="status">
+            <p class="font-semibold">{i18n.m.queue.waiting_upscaler_title}</p>
+            <p class="mt-1 text-xs leading-relaxed">{t(i18n.m.queue.waiting_upscaler_detail, { workers: i18n.m.settings.room_workers, placement: i18n.m.libraries.placement_label })}</p>
           </div>
         {/if}
         {#if job.retryReason === 'SoftwareDecode' && lastAttempt && retryUnderWay}

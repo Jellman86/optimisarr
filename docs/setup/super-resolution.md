@@ -128,7 +128,8 @@ every engine, model, scale and denoise level it has, and checks the size that co
 combinations that worked are reported. This usually takes a minute or so, during which it does its
 other work but is not offered upscales. Software Vulkan (`llvmpipe`) does not count, and workers never use
 Real-CUGAN's CPU mode. With more than one GPU, the worker times them and uses the fastest. What it proved, or that it
-proved nothing, is in its log under **Settings → Workers**.
+proved nothing, is in its log under **Settings → Workers**. If the test could not run at all, for
+example because the work folder was unavailable, the worker says so and tries again every ten minutes.
 
 **Which machine gets the job** follows the library's [placement](remote-workers.md#placement):
 
@@ -136,7 +137,7 @@ proved nothing, is in its log under **Settings → Workers**.
 |---|---|
 | **Here or on a worker** | The server or a worker that proved this engine, model and scale, whichever is free first. |
 | **Prefer a worker** | A worker that proved it goes first. The server takes the job after ten minutes, or straight away if no such worker is online. |
-| **Only on workers** | It waits for a worker that proved it. It never runs on the server and is never sent as an ordinary encode. |
+| **Only on workers** | It waits for a worker that proved it, and the queue says so if no connected worker has. It is never sent as an ordinary encode. The server only does it if remote workers are switched off, because every library then runs on the server. |
 | **Only on this server** | The server. |
 
 Before this release every upscale ran on the server, even in a library set to **Only on workers**. Those
@@ -146,15 +147,17 @@ that also deinterlaces or reduces noise still does all of its work on the server
 **Working space.** An upscaled file is far larger than its source, so the server estimates the source's size
 times the square of the scale, plus 64 MiB. A worker needs room for the source, that estimate (twice
 if the file carries attachments such as fonts) and one batch of pictures. The server needs room for
-the estimate too. A job that does not fit is not offered, or is handed back and tried again later.
+the estimate too. A job that does not fit is not offered, or is handed back and tried again later. If the
+space runs out after part of the film is upscaled, it counts as a failed attempt, so a film that
+outgrows the estimate cannot repeat forever.
 
 **Checks.** The worker only makes the file. The server measures and checks every upscale itself, even when
 **Verify entirely on the sidecar** is on, so allow for that work on the server. The original stays where
 it is until the result passes and you accept it.
 
 **If the worker stops.** Its programs are ended with it, and it clears the leftover pictures when it next
-starts. The server then offers the job again. If only the server restarts, the worker carries on and
-delivers when it is back.
+starts. The server then offers the job again. If only the server restarts, the worker carries on for up to
+five minutes and delivers once it is back. After that the job is offered again from the start.
 
 The engine paths, device and sample run in the settings below are for the server. A worker uses its
 own; `OPTIMISARR_REALCUGAN` and `OPTIMISARR_REALESRGAN` point it at a different copy.

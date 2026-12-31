@@ -862,6 +862,7 @@ export type Job = {
   remoteStage: string | null
   /** A queued job its library keeps off this server until a worker takes it. */
   waitingForWorker: boolean
+  waitingForUpscaler?: boolean
   waitingForResources?: boolean
   /** The current worker assignment completed the media checks; the container only validates evidence. */
   sidecarVerification?: boolean

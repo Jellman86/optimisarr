@@ -38,7 +38,16 @@ public sealed class WorkerSuperResolutionEndpointTests(AdminTokenAuthEndpointTes
     public async Task InitializeAsync()
     {
         Directory.CreateDirectory(_tools);
-        await SetServer(enabled: true);
+        try
+        {
+            await SetServer(enabled: true);
+        }
+        catch
+        {
+            // Every class in this collection shares the server, and xUnit cleans up only after a set-up that worked.
+            await SetServer(enabled: false);
+            throw;
+        }
     }
 
     public async Task DisposeAsync()
@@ -48,6 +57,10 @@ public sealed class WorkerSuperResolutionEndpointTests(AdminTokenAuthEndpointTes
         {
             var jobs = db.Jobs.Where(job => job.LibraryId != null && _libraries.Contains(job.LibraryId.Value)).Select(job => job.Id);
             db.JobLeases.RemoveRange(db.JobLeases.Where(lease => jobs.Contains(lease.JobId)));
+            var replacements = await db.Replacements.Where(replacement => jobs.Contains(replacement.JobId)).ToListAsync();
+            // A test host's Quarantine is in the source tree, so what was moved there goes with its test.
+            foreach (var replacement in replacements) Directory.Delete(Path.GetDirectoryName(replacement.QuarantinePath)!, recursive: true);
+            db.Replacements.RemoveRange(replacements);
             await db.SaveChangesAsync();
             db.Libraries.RemoveRange(db.Libraries.Where(library => _libraries.Contains(library.Id)));
             db.Workers.RemoveRange(db.Workers.Where(worker => _workers.Contains(worker.Id)));
@@ -68,7 +81,7 @@ public sealed class WorkerSuperResolutionEndpointTests(AdminTokenAuthEndpointTes
         Assert.Equal(HttpStatusCode.OK, claim.StatusCode);
         var body = await claim.Content.ReadAsStringAsync();
         Assert.DoesNotContain(api.LibraryDirectory, body);
-        Assert.DoesNotContain("/private-engine", body);
+        Assert.DoesNotContain("private-engine", body);
         var assignment = JsonDocument.Parse(body).RootElement;
         var contract = assignment.GetProperty("superResolution").Deserialize<RemoteSuperResolutionAssignment>(JsonSerializerOptions.Web)!;
         Assert.Null(contract.Refusal(SourceBytes.Length));
@@ -157,13 +170,17 @@ public sealed class WorkerSuperResolutionEndpointTests(AdminTokenAuthEndpointTes
         // Online and able to encode, but it cannot upscale.
         using var ordinaryWorker = await PairWorker(null);
 
-        async Task<bool> Waiting(int id) =>
-            (await Admin().GetFromJsonAsync<JsonElement>($"/api/jobs/{id}")).GetProperty("waitingForWorker").GetBoolean();
+        async Task<(bool ForWorker, bool ForUpscaler)> Waiting(int id)
+        {
+            var job = await Admin().GetFromJsonAsync<JsonElement>($"/api/jobs/{id}");
+            return (job.GetProperty("waitingForWorker").GetBoolean(), job.GetProperty("waitingForUpscaler").GetBoolean());
+        }
 
-        Assert.True(await Waiting(waits));
-        Assert.False(await Waiting(preferred));
+        Assert.Equal((true, true), await Waiting(waits));
+        Assert.Equal((false, false), await Waiting(preferred));
         using var provedWorker = await PairWorker(Proof());
-        Assert.True(await Waiting(preferred));
+        Assert.Equal((true, false), await Waiting(waits));
+        Assert.Equal((true, false), await Waiting(preferred));
     }
 
     [Fact]
@@ -259,23 +276,57 @@ public sealed class WorkerSuperResolutionEndpointTests(AdminTokenAuthEndpointTes
     [InlineData(1920, 1080, false)]
     public async Task A_delivered_upscale_is_verified_here_and_always_waits_for_a_person(int width, int height, bool accepted)
     {
-        var (jobId, attempt, source) = await DeliverUpscale("film.mkv");
+        var (jobId, attempt, source) = await Deliver("film.mkv");
         using var dispatcher = Dispatcher(width, height);
 
-        await dispatcher.VerifyDeliveredAsync(jobId, attempt, CancellationToken.None);
+        await ReplacingForReal(async () =>
+        {
+            await dispatcher.VerifyDeliveredAsync(jobId, attempt, CancellationToken.None);
+            // The sweep that replaces whatever was left ready must pass it by as well.
+            await dispatcher.ReconcileAutoReplaceAsync(CancellationToken.None);
+        });
 
         var job = await Job(jobId);
         Assert.Equal(accepted, job.VerificationPassed);
         if (!accepted) Assert.Contains("3840", job.VerificationReportJson);
-        // The library replaces automatically, which an upscale never does.
         Assert.Equal(accepted ? JobStatus.ReadyToReplace : JobStatus.Failed, job.Status);
         Assert.Equal(SourceBytes, await File.ReadAllBytesAsync(source));
     }
 
     [PosixFact]
+    public async Task The_same_library_does_replace_an_ordinary_file_by_itself()
+    {
+        // Without this, the test above would pass wherever nothing is ever replaced.
+        await SetServer(enabled: true, verifyOnWorkers: false);
+        var (jobId, attempt, source) = await Deliver("film.mkv", upscale: false);
+        using var dispatcher = Dispatcher(1920, 1080);
+
+        await ReplacingForReal(() => dispatcher.VerifyDeliveredAsync(jobId, attempt, CancellationToken.None));
+
+        var job = await Job(jobId);
+        Assert.True(job.Status == JobStatus.Completed, $"{job.Status}: {job.ErrorMessage} {job.VerificationReportJson}");
+        Assert.NotEqual(SourceBytes, await File.ReadAllBytesAsync(source));
+    }
+
+    /// <summary>A new server starts in dry-run mode, where nothing is ever replaced.</summary>
+    private async Task ReplacingForReal(Func<Task> work)
+    {
+        async Task SetDryRun(bool on)
+        {
+            await using var scope = api.Services.CreateAsyncScope();
+            var settings = scope.ServiceProvider.GetRequiredService<SettingsStore>();
+            await settings.SetQueueSettingsAsync(await settings.GetQueueSettingsAsync(CancellationToken.None) with { DryRunMode = on }, CancellationToken.None);
+        }
+
+        await SetDryRun(false);
+        try { await work(); }
+        finally { await SetDryRun(true); }
+    }
+
+    [PosixFact]
     public async Task A_delivered_upscale_without_the_sources_fonts_is_refused()
     {
-        var (jobId, attempt, source) = await DeliverUpscale("fonts.mkv");
+        var (jobId, attempt, source) = await Deliver("fonts.mkv");
         using var dispatcher = Dispatcher(3840, 2160);
 
         await dispatcher.VerifyDeliveredAsync(jobId, attempt, CancellationToken.None);
@@ -287,9 +338,9 @@ public sealed class WorkerSuperResolutionEndpointTests(AdminTokenAuthEndpointTes
     }
 
     /// <summary>Claims a job for real, then records the lease as the upload route leaves it once a candidate is in.</summary>
-    private async Task<(int JobId, int Attempt, string Source)> DeliverUpscale(string fileName)
+    private async Task<(int JobId, int Attempt, string Source)> Deliver(string fileName, bool upscale = true)
     {
-        var jobId = await QueueJob(WorkPlacement.WorkerOnly, fileName);
+        var jobId = await QueueJob(WorkPlacement.WorkerOnly, fileName, upscale);
         using var worker = await PairWorker(Proof());
         using var claim = await worker.PostAsJsonAsync("/api/workers/claim", new { });
         claim.EnsureSuccessStatusCode();
@@ -373,7 +424,7 @@ public sealed class WorkerSuperResolutionEndpointTests(AdminTokenAuthEndpointTes
         return job!;
     }
 
-    private async Task SetServer(bool enabled)
+    private async Task SetServer(bool enabled, bool verifyOnWorkers = true)
     {
         await using var scope = api.Services.CreateAsyncScope();
         var settings = scope.ServiceProvider.GetRequiredService<SettingsStore>();
@@ -382,13 +433,13 @@ public sealed class WorkerSuperResolutionEndpointTests(AdminTokenAuthEndpointTes
             Enabled = enabled,
             // This server's own device and paths, which must neither reach a worker nor rule one out.
             Device = enabled ? "cpu" : "auto",
-            BinaryPath = enabled ? "/private-engine/realcugan" : string.Empty,
+            BinaryPath = enabled ? Path.Combine(_tools, "private-engine", "realcugan") : string.Empty,
         }, CancellationToken.None);
         var admin = Admin();
         var saved = (await admin.GetFromJsonAsync<Dictionary<string, JsonElement>>("/api/settings"))!
             .ToDictionary(pair => pair.Key, pair => (object?)pair.Value);
         saved["remoteWorkersEnabled"] = true;
-        saved["workerVerificationRequired"] = enabled;
+        saved["workerVerificationRequired"] = enabled && verifyOnWorkers;
         (await admin.PutAsJsonAsync("/api/settings", saved)).EnsureSuccessStatusCode();
     }
 

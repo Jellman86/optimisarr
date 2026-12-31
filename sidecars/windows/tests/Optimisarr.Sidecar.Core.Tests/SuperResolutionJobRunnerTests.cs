@@ -32,16 +32,23 @@ public sealed class SuperResolutionJobRunnerTests : IDisposable
 
     private async Task<(JobOutcome Outcome, FakeWorkerServer Server)> RunAsync(
         string source = "20 64 48", string engine = "", Func<Assignment, Assignment>? change = null, WorkerSuperResolution? superResolution = null,
-        Func<long?>? free = null, CancellationToken token = default, int attachments = 0, FakeWorkerServer? server = null)
+        Func<long?>? free = null, TimeSpan? leaseLifetime = null, CancellationToken token = default, int attachments = 0, FakeWorkerServer? server = null)
     {
         var bytes = Encoding.UTF8.GetBytes(source);
         server ??= new FakeWorkerServer(bytes, Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes)).ToLowerInvariant());
         using var http = new HttpClient(server);
         var runner = new JobRunner(new SidecarClient(http), new JobTransfer(http, retryPause: TimeSpan.FromMilliseconds(10)), new FakeMeasuringTranscoder(), FixtureEngine.Executable, _scratch, () => null,
-            report: line => { lock (_said) _said.Add(line); }, freeScratchBytes: free,
+            report: line => { lock (_said) _said.Add(line); }, freeScratchBytes: free, leaseLifetime: leaseLifetime,
             superResolution: superResolution ?? await Proved(FixtureEngine.Install(Path.Combine(_root, "engine"), RealEsrganEngine.Instance, engine)));
         var assignment = SuperResolutionWork.Assignment(SuperResolutionWork.Plan(sourceBytes: bytes.Length, frames: 20, attachments: attachments), sourceBytes: bytes.Length);
         return (await runner.RunAsync(Pairing(), change?.Invoke(assignment) ?? assignment, token), server);
+    }
+
+    private static Assignment EightPicturesAtATime(Assignment assignment)
+    {
+        var work = assignment.SuperResolution! with { FramesPerBatch = 8, WorstCaseBatchBytes = 8 * SuperResolutionBatchPlan.WorstCaseBytesPerFrame(new(64, 48), 2) };
+        work = work with { RequiredScratchBytes = WorkerScratchBudget.RequiredSuperResolutionBytes(assignment.SourceBytes, 2, work.WorstCaseBatchBytes, false)!.Value };
+        return assignment with { SuperResolution = work, RequiredScratchBytes = work.RequiredScratchBytes };
     }
 
     private static string? Failure(FakeWorkerServer server) =>
@@ -52,13 +59,8 @@ public sealed class SuperResolutionJobRunnerTests : IDisposable
     [Fact]
     public async Task Every_picture_is_upscaled_encoded_and_delivered_and_nothing_is_left_behind()
     {
-        // Eight pictures at a time, so this is two full batches and a part of one.
-        var (outcome, server) = await RunAsync(change: assignment =>
-        {
-            var work = assignment.SuperResolution! with { FramesPerBatch = 8, WorstCaseBatchBytes = 8 * SuperResolutionBatchPlan.WorstCaseBytesPerFrame(new(64, 48), 2) };
-            work = work with { RequiredScratchBytes = WorkerScratchBudget.RequiredSuperResolutionBytes(assignment.SourceBytes, 2, work.WorstCaseBatchBytes, false)!.Value };
-            return assignment with { SuperResolution = work, RequiredScratchBytes = work.RequiredScratchBytes };
-        });
+        // Two full batches and a part of one.
+        var (outcome, server) = await RunAsync(change: EightPicturesAtATime);
 
         Assert.True(outcome.Delivered, outcome.Detail);
         Assert.Equal("20 pictures at 128x96", Encoding.UTF8.GetString(server.Delivered));
@@ -120,6 +122,20 @@ public sealed class SuperResolutionJobRunnerTests : IDisposable
     }
 
     [Fact]
+    public async Task Running_out_of_space_after_pictures_were_made_counts_as_a_failure_so_it_cannot_repeat_forever()
+    {
+        var asked = 0;
+        var (outcome, server) = await RunAsync(change: EightPicturesAtATime,
+            free: () => ++asked == 1 ? long.MaxValue : WorkerScratchBudget.WorkerSuperResolutionReserveBytes + 1);
+
+        Assert.False(outcome.Delivered);
+        Assert.False(outcome.CapacityBlocked);
+        Assert.StartsWith("The working space ran out after 8 upscaled pictures. ", Failure(server));
+        Assert.DoesNotContain(server.Calls, call => call.EndsWith("/capacity-unavailable", StringComparison.Ordinal));
+        AssertNothingLeft();
+    }
+
+    [Fact]
     public async Task An_engine_removed_after_it_was_proved_hands_the_job_back()
     {
         var gone = FixtureEngine.Install(Path.Combine(_root, "engine"), RealEsrganEngine.Instance, binary: Path.Combine(_root, "removed"));
@@ -131,7 +147,7 @@ public sealed class SuperResolutionJobRunnerTests : IDisposable
         AssertNothingLeft();
     }
 
-    public static TheoryData<string> Unproved() => new("no engines", "another gpu", "another model", "a changed command");
+    public static TheoryData<string> Unproved() => new("no engines", "another gpu", "another model", "a changed command", "no decoder", "no encoder");
 
     [Theory]
     [MemberData(nameof(Unproved))]
@@ -150,6 +166,8 @@ public sealed class SuperResolutionJobRunnerTests : IDisposable
                 SuperResolution = kind switch
                 {
                     "another model" => assignment.SuperResolution! with { Engine = "realcugan", Model = "nose" },
+                    "no decoder" => assignment.SuperResolution! with { DecoderArguments = null! },
+                    "no encoder" => assignment.SuperResolution! with { EncoderArguments = null! },
                     "a changed command" => assignment.SuperResolution! with { DecoderArguments = ["-i", "/etc/passwd", "-f", "image2pipe", "-"] },
                     _ => assignment.SuperResolution,
                 },
@@ -189,6 +207,19 @@ public sealed class SuperResolutionJobRunnerTests : IDisposable
 
         // Renewed every five seconds, the shortest interval the worker uses.
         var (outcome, _) = await RunAsync(engine: "hang", server: server, change: assignment => assignment with { RenewWithinSeconds = 10 });
+
+        Assert.False(outcome.Delivered);
+        Assert.Contains("lease lapsed", outcome.Detail);
+        AssertNothingLeft();
+    }
+
+    [Fact]
+    public async Task A_server_that_stays_away_for_as_long_as_a_lease_lasts_stops_the_upscale()
+    {
+        var bytes = Encoding.UTF8.GetBytes("20 64 48");
+        var server = new FakeWorkerServer(bytes, Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes)).ToLowerInvariant()) { RenewStatus = HttpStatusCode.ServiceUnavailable };
+
+        var (outcome, _) = await RunAsync(engine: "hang", server: server, leaseLifetime: TimeSpan.FromSeconds(1), change: assignment => assignment with { RenewWithinSeconds = 10 });
 
         Assert.False(outcome.Delivered);
         Assert.Contains("lease lapsed", outcome.Detail);

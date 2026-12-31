@@ -33,7 +33,8 @@ public static partial class SuperResolutionCommand
     private static partial Regex Preset();
     [GeneratedRegex(@"\A[a-z0-9-]{1,32}\z")]
     private static partial Regex ColourTag();
-    [GeneratedRegex(@"\Aoptimisarr=[ -~]{1,200}\z")]
+    // No braces: a placeholder here would write this machine's own path into the file.
+    [GeneratedRegex(@"\Aoptimisarr=[ -z|~]{1,200}\z")]
     private static partial Regex Marker();
 
     /// <summary>Every option the encoder stage may carry after its fixed opening, and the values it may take.</summary>

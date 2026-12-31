@@ -181,7 +181,7 @@ public sealed class SidecarSession(
         // Beside the check-ins, never before them: proving every model takes far longer than the ordinary
         // probe, and a graphics driver that hangs must not keep the worker from its other jobs.
         using var proving = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        var proof = superResolution is null ? Task.CompletedTask : Task.Run(() => superResolution.ProveAsync(proving.Token), CancellationToken.None);
+        var proof = superResolution is null ? Task.CompletedTask : Task.Run(() => superResolution.ProveUntilSettledAsync(proving.Token), CancellationToken.None);
         try
         {
             await CheckInAsync(pairing, capabilities, cancellationToken);

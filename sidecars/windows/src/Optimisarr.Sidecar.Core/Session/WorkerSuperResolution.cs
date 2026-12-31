@@ -11,38 +11,75 @@ namespace Optimisarr.Sidecar.Core.Session;
 /// it finishes the worker reports no super-resolution and is offered none.
 /// </summary>
 /// <param name="workFolder">Where the proof may write, or null while there is nowhere sound.</param>
+/// <param name="retryAfter">How long to wait before trying again when the engines could not be tried.</param>
 public sealed class WorkerSuperResolution(
     IReadOnlyList<SuperResolutionEngineLocation> engines,
     Func<string, CancellationToken, Task<WorkerSuperResolutionCapabilities?>> probe,
     Func<string?> workFolder,
-    Action<string>? report = null)
+    Action<string>? report = null,
+    TimeSpan? retryAfter = null)
 {
+    private static readonly TimeSpan RetryAfter = TimeSpan.FromMinutes(10);
+
     /// <summary>Holds an attempt's pictures inside its job's folder, and so marks that folder as an upscale's.</summary>
     internal const string JobFolder = "super-resolution";
 
     private WorkerSuperResolutionCapabilities? _proved;
+    private string? _lastReport;
 
     public WorkerSuperResolution(IReadOnlyList<SuperResolutionEngineLocation> engines, Func<string?> workFolder, Action<string>? report = null)
         : this(engines, new SuperResolutionCapabilityProber(engines).ProbeAsync, workFolder, report) { }
 
     public WorkerSuperResolutionCapabilities? Proved => Volatile.Read(ref _proved);
 
-    /// <summary>Proves the engines once. A proof already held is kept, and only cancellation ends it early.</summary>
-    public async Task ProveAsync(CancellationToken token)
+    /// <summary>
+    /// Proves the engines, and tries again later while something other than the engines is in the way. A
+    /// machine whose engines ran and failed is not tried again until the worker restarts.
+    /// </summary>
+    public async Task ProveUntilSettledAsync(CancellationToken token)
     {
-        if (engines.Count == 0 || Proved is not null) return;
         try
         {
-            if (workFolder() is not { } scratch) return;
+            while (!await ProveAsync(token)) await Task.Delay(retryAfter ?? RetryAfter, token);
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+    }
+
+    /// <summary>
+    /// Proves the engines once, and says whether that settled it. A proof already held is kept, and only
+    /// cancellation ends it early.
+    /// </summary>
+    public async Task<bool> ProveAsync(CancellationToken token)
+    {
+        if (engines.Count == 0 || Proved is not null) return true;
+        try
+        {
+            if (workFolder() is not { } scratch)
+            {
+                Report("Super-resolution is not available: the work folder cannot be used safely.");
+                return false;
+            }
             var proved = await probe(scratch, token);
             Volatile.Write(ref _proved, proved);
-            report?.Invoke(proved is null
+            Report(proved is null
                 ? $"Super-resolution is not available: {string.Join(" and ", engines.Select(engine => engine.Engine.Name))} could not upscale a test picture on a Vulkan GPU."
                 : "Super-resolution proved: " + string.Join("; ", proved.Engines.Select(engine =>
                     $"{engine.Engine} on {engine.Device.Name} (GPU {engine.Device.Index}) with {string.Join(", ", engine.Models.Select(model => $"{model.Model} {model.Scale}x"))}")) + ".");
+            return true;
         }
-        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
-        catch (Exception error) { report?.Invoke($"Super-resolution is not available: {error.Message}"); }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { return true; }
+        catch (Exception error)
+        {
+            Report($"Super-resolution is not available: {error.Message}");
+            return false;
+        }
+    }
+
+    // A problem that stays for hours is said once, not at every attempt.
+    private void Report(string text)
+    {
+        if (text != _lastReport) report?.Invoke(text);
+        _lastReport = text;
     }
 
     /// <summary>

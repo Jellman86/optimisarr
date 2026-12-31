@@ -304,11 +304,12 @@ test('a remote job says where it is, and a job kept for a worker says it is wait
   }
   const returned = { ...job(8, 'AwaitingVerification', null), relativePath: 'Slow Horses S05E01.mkv', workerName: 'MacBook Air' }
   const held = { ...job(9, 'Queued', null), relativePath: 'Severance S03E04.mkv', waitingForWorker: true }
+  const upscale = { ...job(10, 'Queued', null), relativePath: 'Old Film.mkv', waitingForWorker: true, waitingForUpscaler: true }
   await page.route('**/api/**', async (route: Route) => {
     const path = new URL(route.request().url()).pathname
     if (path === '/api/auth/status') return json(route, { required: false })
     if (path === '/api/setup') return json(route, { version: 1, completedStep: 5, currentStep: 5, stepCount: 5, completed: true })
-    if (path === '/api/jobs') return json(route, [remote, returned, held])
+    if (path === '/api/jobs') return json(route, [remote, returned, held, upscale])
     if (path === '/api/queue/status') return json(route, {
       canStart: true, blockedReason: null, manuallyPaused: false, manualPauseMode: 'inactive',
       runningEncodesSuspended: false, suspendedEncodeCount: 0, pauseFailedEncodeCount: 0, runningJobs: 1,
@@ -328,7 +329,12 @@ test('a remote job says where it is, and a job kept for a worker says it is wait
   const rows = page.locator('tbody tr')
   await expect(rows.filter({ hasText: 'Chicago Fire' })).toHaveCount(0)
   await expect(rows.filter({ hasText: 'Severance' })).toContainText('waiting for a worker')
+  await expect(rows.filter({ hasText: 'Old Film' })).toContainText('no connected worker can do this upscale')
   await expect(rows.filter({ hasText: 'Severance' }).locator('.badge').filter({ hasText: 'Queued' })).not.toHaveClass(/tone-warn/)
+
+  await page.locator('#queue-job-10').click()
+  await expect(page.locator('[data-job-outcome]')).toContainText(
+    'under Settings → Remote workers, says what it proved. To upscale on this server instead, change “Where this library\'s work may run” in the library.')
 })
 
 test('a job a worker failed on QSV says so, shows what FFmpeg said and is retried without QSV', async ({ page }) => {

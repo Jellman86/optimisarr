@@ -89,6 +89,8 @@ var runner = new JobRunner(client, new JobTransfer(bulk), new ProcessTranscoder(
     }, measurementFfmpegPath: options.MeasurementFfmpeg,
     allowLinuxDevices: true, observe: dashboard.Observe,
     wantsPreview: () => dashboard.WantsPreview, publishPreview: dashboard.Preview, superResolution: superResolution);
+// Jobs side by side each hold their working space, so two that fit alone cannot together fill the disk.
+var runJob = ConcurrentScratchAdmission.ForConcurrency(options.Concurrency, options.Scratch, RunJobAsync, client.ReleaseForCapacityAsync);
 var healthGate = new object();
 SidecarSession? session = null;
 SessionStatus? lastLoggedStatus = null;
@@ -120,25 +122,7 @@ session = new SidecarSession(client, store, Probe, metrics.Load, Task.Delay,
             else File.Delete(health);
         }
     },
-    runJob: async (pairing, assignment, ct) =>
-    {
-        var required = assignment.RequiredScratchBytes ?? (assignment.SourceBytes is > 0 and <= long.MaxValue / 2 ? assignment.SourceBytes * 2 : long.MaxValue);
-        if (assignment.SourceBytes <= 0 || required <= 0 || FreeBytes() < required)
-        {
-            await client.ReleaseAsync(pairing, assignment.LeaseId, ct);
-            return new JobOutcome(assignment.JobId, false, "Insufficient scratch capacity or invalid source size.", CapacityBlocked: true);
-        }
-        dashboard.Start(assignment);
-        _ = ShowArtworkAsync(pairing, assignment, ct);
-        var succeeded = false;
-        try
-        {
-            var outcome = await runner.RunAsync(pairing, assignment, ct);
-            succeeded = outcome.Delivered;
-            return outcome;
-        }
-        finally { dashboard.Finish(assignment.JobId, succeeded); }
-    }, availableScratchBytes: FreeBytes, refreshCapabilities: cap => NativeWorkerResources.Refresh(cap, options.Scratch),
+    runJob: runJob, availableScratchBytes: FreeBytes, refreshCapabilities: cap => NativeWorkerResources.Refresh(cap, options.Scratch),
     superResolution: superResolution);
 try
 {
@@ -195,6 +179,26 @@ finally
     await metricsTask;
     File.Delete(health);
     if (web is not null) await web.StopAsync(CancellationToken.None);
+}
+
+async Task<JobOutcome> RunJobAsync(StoredPairing pairing, Assignment assignment, CancellationToken ct)
+{
+    var required = assignment.RequiredScratchBytes ?? (assignment.SourceBytes is > 0 and <= long.MaxValue / 2 ? assignment.SourceBytes * 2 : long.MaxValue);
+    if (assignment.SourceBytes <= 0 || required <= 0 || FreeBytes() < required)
+    {
+        await client.ReleaseAsync(pairing, assignment.LeaseId, ct);
+        return new JobOutcome(assignment.JobId, false, "Insufficient scratch capacity or invalid source size.", CapacityBlocked: true);
+    }
+    dashboard.Start(assignment);
+    _ = ShowArtworkAsync(pairing, assignment, ct);
+    var succeeded = false;
+    try
+    {
+        var outcome = await runner.RunAsync(pairing, assignment, ct);
+        succeeded = outcome.Delivered;
+        return outcome;
+    }
+    finally { dashboard.Finish(assignment.JobId, succeeded); }
 }
 
 // A recognition aid only: any failure leaves the plain placeholder and costs the job nothing.

@@ -233,7 +233,7 @@ public sealed partial class QueueDispatcher(
     // left ready by a transient replace failure). ReplaceAutomaticallyAsync still quarantines the original and
     // records a rollback first, so the safety model is unchanged; a failure leaves the job ready
     // for the next cycle to retry.
-    private async Task ReconcileAutoReplaceAsync(CancellationToken cancellationToken)
+    internal async Task ReconcileAutoReplaceAsync(CancellationToken cancellationToken)
     {
         List<int> jobIds;
         await using (var scope = scopeFactory.CreateAsyncScope())
