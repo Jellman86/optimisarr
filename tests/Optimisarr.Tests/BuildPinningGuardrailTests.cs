@@ -91,12 +91,17 @@ public sealed class BuildPinningGuardrailTests
     [InlineData("- uses: >-\n    actions/checkout@v7")]
     [InlineData("- run: |\n    echo hello\n  uses: actions/checkout@v7")]
     [InlineData("- uses: docker://alpine:3.21")]
+    [InlineData("- uses: Docker://alpine:3.21")]
+    [InlineData("- uses: ./checked-out-elsewhere/setup")]
     public void A_step_that_can_change_under_us_is_rejected(string step) =>
         Assert.Single(CheckSteps(step));
 
     [Theory]
     [InlineData("- uses: actions/checkout@" + Sha + " # v7.0.1")]
     [InlineData("- { uses: actions/checkout@" + Sha + " } # v7")]
+    [InlineData("- { uses: actions/checkout@" + Sha + ", with: { ref: dev } } # v7.0.1")]
+    [InlineData("- uses: actions/checkout@" + Sha + " # 0.33.1")]
+    [InlineData("- uses: ./.github/workflows/reusable.yml")]
     [InlineData("- uses: docker://alpine:3.21@" + Digest)]
     [InlineData("- run: |2-\n    uses: actions/checkout@v7")]
     [InlineData("- run: \"echo\n    uses: actions/checkout@v7\"")]
@@ -118,6 +123,7 @@ public sealed class BuildPinningGuardrailTests
     [InlineData("container:\n      image: node:26")]
     [InlineData("container: ${{ matrix.image }}")]
     [InlineData("services:\n      db:\n        image: postgres:18")]
+    [InlineData("services: ${{ fromJSON(inputs.services) }}")]
     [InlineData("uses: some/repo/.github/workflows/build.yml@v1")]
     public void A_job_that_can_change_under_us_is_rejected(string property) =>
         Assert.Single(BuildPinning.CheckWorkflow("sample.yml", $"jobs:\n  test:\n    {property}\n", _ => null));
@@ -125,6 +131,8 @@ public sealed class BuildPinningGuardrailTests
     [Theory]
     [InlineData("runs:\n  using: composite\n  steps:\n    - uses: actions/checkout@v7")]
     [InlineData("runs:\n  using: docker\n  image: docker://alpine:3.21")]
+    [InlineData("runs:\n  using: docker\n  image: Docker://alpine:3.21")]
+    [InlineData("runs:\n  using: composite\n  steps:\n    - uses: ./tools/helper\n    - uses: actions/checkout@v7")]
     public void A_local_action_is_checked_too(string definition)
     {
         var workflow = "jobs:\n  test:\n    steps:\n      - uses: ./tools/helper\n";
@@ -147,6 +155,11 @@ public sealed class BuildPinningGuardrailTests
     [InlineData("FROM scratch\nRUN --mount=type=bind,from=alpine:3.21,target=/x true")]
     [InlineData("# syntax=docker/dockerfile:1.7\nFROM scratch")]
     [InlineData("FROM scratch\nRUN echo $((1 <<SHIFT))\nFROM alpine:3.21")]
+    [InlineData("FROM scratch\nRUN --mount=type=bind,FROM=alpine:3.21,target=/x true")]
+    [InlineData("FROM scratch\nRUN --mount=type=bind,\"from=alpine:3.21\",target=/x true")]
+    [InlineData("FROM scratch\nONBUILD COPY --from=nginx:latest /a /b")]
+    [InlineData("FROM scratch\nENV NOTE=<<EOT\nFROM alpine:3.21\nRUN <<EOT\ntrue\nEOT")]
+    [InlineData("# escape=`\nFROM scratch")]
     public void A_dockerfile_image_that_can_change_under_us_is_rejected(string dockerfile) =>
         Assert.Single(BuildPinning.CheckDockerfile("Dockerfile", dockerfile));
 
@@ -155,7 +168,9 @@ public sealed class BuildPinningGuardrailTests
     [InlineData("# syntax=docker/dockerfile:1.7@" + Digest + "\nFROM scratch")]
     [InlineData("FROM scratch AS base\nRUN --mount=type=bind,from=base,target=/x true")]
     [InlineData("FROM scratch\nRUN <<EOT\nFROM alpine:3.21\nEOT")]
+    [InlineData("FROM scratch\nRUN <<EOT\n  EOT\nFROM alpine:3.21\nEOT")]
     [InlineData("FROM scratch\n# FROM alpine:3.21")]
+    [InlineData("# An ordinary comment ends the directives.\n# syntax=docker/dockerfile:1.7\nFROM scratch")]
     public void A_pinned_dockerfile_is_accepted(string dockerfile) =>
         Assert.Empty(BuildPinning.CheckDockerfile("Dockerfile", dockerfile));
 

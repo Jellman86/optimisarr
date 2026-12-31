@@ -15,7 +15,11 @@ internal static partial class BuildPinning
         [".git", "node_modules", "bin", "obj", ".build", "vendor"];
 
     /// <param name="readLocalAction">Returns the definition behind a <c>./path</c> reference, if it is an action.</param>
-    public static IEnumerable<string> CheckWorkflow(string label, string yaml, Func<string, string?> readLocalAction)
+    public static IEnumerable<string> CheckWorkflow(string label, string yaml, Func<string, string?> readLocalAction) =>
+        CheckWorkflow(label, yaml, readLocalAction, visited: []);
+
+    private static IEnumerable<string> CheckWorkflow(
+        string label, string yaml, Func<string, string?> readLocalAction, HashSet<string> visited)
     {
         var lines = yaml.Split('\n');
         foreach (var input in ReadInputs(yaml))
@@ -29,8 +33,16 @@ internal static partial class BuildPinning
             else if (input.Reference.StartsWith("./", StringComparison.Ordinal))
             {
                 // A reusable workflow is not an action, and is checked with the other workflow files.
-                if (readLocalAction(input.Reference) is not { } definition) continue;
-                foreach (var violation in CheckWorkflow(input.Reference, definition, readLocalAction))
+                if (Path.GetExtension(input.Reference) is ".yml" or ".yaml") continue;
+                if (!visited.Add(input.Reference)) continue;
+                if (readLocalAction(input.Reference) is not { } definition)
+                {
+                    // It comes from another repository checked out during the job, at whatever version.
+                    yield return $"{place} action '{input.Reference}' is not in this repository, so its version is unknown.";
+                    continue;
+                }
+
+                foreach (var violation in CheckWorkflow(input.Reference, definition, readLocalAction, visited))
                     yield return violation;
             }
             else if (!PinnedAction().IsMatch(input.Reference))
@@ -63,16 +75,19 @@ internal static partial class BuildPinning
         var lines = content.ReplaceLineEndings("\n").Split('\n');
         var stages = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "scratch" };
 
-        // BuildKit downloads this image and lets it interpret the rest of the file.
-        for (var i = 0; i < lines.Length && lines[i].StartsWith('#'); i++)
+        for (var i = 0; i < lines.Length && Directive().Match(lines[i]) is { Success: true } directive; i++)
         {
-            var syntax = SyntaxDirective().Match(lines[i]);
-            if (syntax.Success && !IsPinnedImage(syntax.Groups[1].Value)) yield return Unpinned(i + 1, syntax.Groups[1].Value);
+            var (name, value) = (directive.Groups[1].Value.ToLowerInvariant(), directive.Groups[2].Value);
+            // BuildKit downloads this image and lets it interpret the rest of the file.
+            if (name == "syntax" && !IsPinnedImage(value)) yield return Unpinned(i + 1, value);
+            // It would change where instructions end, which is read here with the usual backslash.
+            if (name == "escape" && value != "\\") yield return $"{label}:{i + 1}: escape '{value}' cannot be checked.";
         }
 
         foreach (var (line, instruction) in ReadInstructions(lines))
         {
-            var words = instruction.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+            var words = OnBuild().Replace(instruction, "").Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+            if (words.Length == 0) continue;
             var flags = words.Skip(1).TakeWhile(word => word.StartsWith("--", StringComparison.Ordinal)).ToList();
             var arguments = words.Skip(1 + flags.Count).ToList();
             switch (words[0].ToUpperInvariant())
@@ -85,7 +100,8 @@ internal static partial class BuildPinning
                 case "COPY" or "RUN":
                     var sources = flags
                         .SelectMany(flag => flag.StartsWith("--mount=", StringComparison.Ordinal) ? flag["--mount=".Length..].Split(',') : [flag[2..]])
-                        .Where(option => option.StartsWith("from=", StringComparison.Ordinal))
+                        .Select(option => option.Trim('"', '\''))
+                        .Where(option => option.StartsWith("from=", StringComparison.OrdinalIgnoreCase))
                         .Select(option => option["from=".Length..]);
                     foreach (var source in sources)
                     {
@@ -115,14 +131,17 @@ internal static partial class BuildPinning
         {
             AddAction(job);
             AddImage(Child(job, "container"));
-            foreach (var service in Values(Child(job, "services"))) AddImage(service);
+            var services = Child(job, "services");
+            foreach (var service in Values(services)) AddImage(service);
+            // An expression, which could name anything.
+            if (services is YamlScalarNode) AddImage(services);
             AddSteps(job);
         }
 
         var runs = Child(root, "runs");
         AddSteps(runs);
         // Any other value here is the action's own Dockerfile.
-        if (Child(runs, "image") is YamlScalarNode { Value: { } image } && image.StartsWith("docker://", StringComparison.Ordinal))
+        if (Child(runs, "image") is YamlScalarNode { Value: { } image } && IsDockerReference(image))
             AddImage(Child(runs, "image"));
         return inputs;
 
@@ -140,9 +159,12 @@ internal static partial class BuildPinning
         {
             if (node is not YamlScalarNode { Value: { Length: > 0 } reference }) return;
             inputs.Add(new Input((int)node.Start.Line, reference,
-                isImage || reference.StartsWith("docker://", StringComparison.Ordinal)));
+                isImage || IsDockerReference(reference)));
         }
     }
+
+    private static bool IsDockerReference(string reference) =>
+        reference.StartsWith("docker://", StringComparison.OrdinalIgnoreCase);
 
     private static YamlNode? Child(YamlNode? node, string key) =>
         (node as YamlMappingNode)?.Children.FirstOrDefault(pair => pair.Key is YamlScalarNode scalar && scalar.Value == key).Value;
@@ -169,10 +191,13 @@ internal static partial class BuildPinning
 
             yield return (start + 1, instruction.ToString());
 
+            if (!TakesHeredoc().IsMatch(instruction.ToString())) continue;
             foreach (Match heredoc in Heredoc().Matches(instruction.ToString()))
             {
                 // Shell arithmetic looks the same, but nothing closes it.
-                var end = Array.FindIndex(lines, Math.Min(i + 1, lines.Length), line => line.Trim() == heredoc.Groups[2].Value);
+                var indented = heredoc.Groups[1].Length > 0;
+                var end = Array.FindIndex(lines, Math.Min(i + 1, lines.Length),
+                    line => (indented ? line.TrimStart('\t') : line) == heredoc.Groups[3].Value);
                 if (end >= 0) i = end;
             }
         }
@@ -194,15 +219,21 @@ internal static partial class BuildPinning
     [GeneratedRegex(@"^[^@$]+@sha256:[0-9a-f]{64}$")]
     private static partial Regex PinnedImage();
 
-    [GeneratedRegex(@"^['""]?[\s}]*\s#\s*v\d")]
+    [GeneratedRegex(@"^[^#]*\s#\s*v?\d")]
     private static partial Regex VersionComment();
 
-    [GeneratedRegex(@"^#\s*syntax\s*=\s*(\S+)", RegexOptions.IgnoreCase)]
-    private static partial Regex SyntaxDirective();
+    [GeneratedRegex(@"^#\s*([A-Za-z]+)\s*=\s*(\S+)")]
+    private static partial Regex Directive();
+
+    [GeneratedRegex(@"^\s*ONBUILD\s+", RegexOptions.IgnoreCase)]
+    private static partial Regex OnBuild();
+
+    [GeneratedRegex(@"^\s*(ONBUILD\s+)?(RUN|COPY|ADD)\s", RegexOptions.IgnoreCase)]
+    private static partial Regex TakesHeredoc();
 
     [GeneratedRegex(@"^(Dockerfile|Containerfile)(\..+)?$|\.Dockerfile$", RegexOptions.IgnoreCase)]
     private static partial Regex DockerfileName();
 
-    [GeneratedRegex(@"<<-?(['""]?)([A-Za-z_]\w*)\1")]
+    [GeneratedRegex(@"<<(-?)(['""]?)([A-Za-z_]\w*)\2")]
     private static partial Regex Heredoc();
 }
