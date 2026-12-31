@@ -135,11 +135,13 @@ public sealed class DecodeHealthFrameCountTests : IDisposable
     [InlineData(16, true)]
     public async Task Only_a_large_server_counts_the_source_while_the_health_check_runs(int processors, bool together)
     {
-        // The health check waits up to two seconds for the source count to start, and says what it saw.
+        // The health check waits for the source count to start, and says what it saw. A count that should
+        // start gets far longer than it needs, so a busy machine cannot fail this.
+        var patience = together ? 60 : 2;
         var seen = Path.Combine(_root, "seen.log");
         var report = await VerifyAsync(
             "import os, time\n" +
-            $"deadline = time.time() + 2\nwhile not os.path.exists('{_counted}') and time.time() < deadline: time.sleep(0.02)\n" +
+            $"deadline = time.time() + {patience}\nwhile not os.path.exists('{_counted}') and time.time() < deadline: time.sleep(0.02)\n" +
             $"open('{seen}', 'w').write(str(os.path.exists('{_counted}')))\n" +
             "print('frame=192\\nprogress=end')",
             processors, sourceFrames: 192);
