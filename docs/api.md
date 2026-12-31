@@ -675,7 +675,7 @@ delivered, the job; null for local work), `remoteStage` (`Claimed`, `FetchingSou
 or `Delivering` while leased, otherwise null), and `waitingForWorker` (a queued job its library's
 placement keeps off this server until a worker takes it, judged by the same rule the dispatcher
 applies). `waitingForUpscaler` is true as well when that job is an upscale whose engine, model and scale
-no connected worker has proved. `sidecarVerification` identifies an assignment whose media checks ran on the worker;
+no available worker (connected and not draining) has proved. `sidecarVerification` identifies an assignment whose media checks ran on the worker;
 `finalizing` is true only while this server is safely moving the verified output into place.
 
 ## Exclusions

@@ -128,8 +128,9 @@ every engine, model, scale and denoise level it has, and checks the size that co
 combinations that worked are reported. This usually takes a minute or so, during which it does its
 other work but is not offered upscales. Software Vulkan (`llvmpipe`) does not count, and workers never use
 Real-CUGAN's CPU mode. With more than one GPU, the worker times them and uses the fastest. What it proved, or that it
-proved nothing, is in its log under **Settings → Workers**. If the test could not run at all, for
+proved nothing, is in its log under **Settings → Remote workers**. If the test could not run at all, for
 example because the work folder was unavailable, the worker says so and tries again every ten minutes.
+An engine that failed the test or could not be started is not tried again until the worker restarts.
 
 **Which machine gets the job** follows the library's [placement](remote-workers.md#placement):
 
@@ -137,7 +138,7 @@ example because the work folder was unavailable, the worker says so and tries ag
 |---|---|
 | **Here or on a worker** | The server or a worker that proved this engine, model and scale, whichever is free first. |
 | **Prefer a worker** | A worker that proved it goes first. The server takes the job after ten minutes, or straight away if no such worker is online. |
-| **Only on workers** | It waits for a worker that proved it, and the queue says so if no connected worker has. It is never sent as an ordinary encode. The server only does it if remote workers are switched off, because every library then runs on the server. |
+| **Only on workers** | It waits for a worker that proved it, and the queue says so if no available worker has. It is never sent as an ordinary encode. The server only does it if remote workers are switched off, because every library then runs on the server. |
 | **Only on this server** | The server. |
 
 Before this release every upscale ran on the server, even in a library set to **Only on workers**. Those
@@ -148,8 +149,11 @@ that also deinterlaces or reduces noise still does all of its work on the server
 times the square of the scale, plus 64 MiB. A worker needs room for the source, that estimate (twice
 if the file carries attachments such as fonts) and one batch of pictures. The server needs room for
 the estimate too. A job that does not fit is not offered, or is handed back and tried again later. If the
-space runs out after part of the film is upscaled, it counts as a failed attempt, so a film that
-outgrows the estimate cannot repeat forever.
+space runs out after part of the film is upscaled, it counts as a failed attempt. The same worker then
+waits before it is offered the film again, from ten minutes up to six hours, and after three different
+workers have failed it no worker is offered it. With only one or two workers it keeps being tried, and each
+try uses the GPU for as long as the last. If the job's earlier attempts keep saying the working space ran
+out, give the worker more room or remove the job.
 
 **Checks.** The worker only makes the file. The server measures and checks every upscale itself, even when
 **Verify entirely on the sidecar** is on, so allow for that work on the server. The original stays where
@@ -254,6 +258,6 @@ Audio and subtitles are copied untouched; the library's audio re-encode rules do
   Remove the debug setting after collecting the output.
 - **Not enough working space:** free space on the work volume, or lower the queue's free-space
   reserve.
-- **An upscale keeps waiting for a worker:** open the worker's log under **Settings → Workers**. It
+- **An upscale keeps waiting for a worker:** open the worker's log under **Settings → Remote workers**. It
   names the models it proved, or says that no engine could upscale a picture on a Vulkan GPU. After
   fixing the driver or the container's GPU access, restart the worker so it tries again.

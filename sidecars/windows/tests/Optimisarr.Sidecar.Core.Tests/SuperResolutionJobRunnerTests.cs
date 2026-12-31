@@ -32,11 +32,11 @@ public sealed class SuperResolutionJobRunnerTests : IDisposable
 
     private async Task<(JobOutcome Outcome, FakeWorkerServer Server)> RunAsync(
         string source = "20 64 48", string engine = "", Func<Assignment, Assignment>? change = null, WorkerSuperResolution? superResolution = null,
-        Func<long?>? free = null, TimeSpan? leaseLifetime = null, CancellationToken token = default, int attachments = 0, FakeWorkerServer? server = null)
+        Func<long?>? free = null, TimeSpan? leaseLifetime = null, CancellationToken token = default, int attachments = 0, FakeWorkerServer? server = null, TimeSpan? requestLimit = null)
     {
         var bytes = Encoding.UTF8.GetBytes(source);
         server ??= new FakeWorkerServer(bytes, Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes)).ToLowerInvariant());
-        using var http = new HttpClient(server);
+        using var http = new HttpClient(server) { Timeout = requestLimit ?? TimeSpan.FromSeconds(100) };
         var runner = new JobRunner(new SidecarClient(http), new JobTransfer(http, retryPause: TimeSpan.FromMilliseconds(10)), new FakeMeasuringTranscoder(), FixtureEngine.Executable, _scratch, () => null,
             report: line => { lock (_said) _said.Add(line); }, freeScratchBytes: free, leaseLifetime: leaseLifetime,
             superResolution: superResolution ?? await Proved(FixtureEngine.Install(Path.Combine(_root, "engine"), RealEsrganEngine.Instance, engine)));
@@ -122,7 +122,7 @@ public sealed class SuperResolutionJobRunnerTests : IDisposable
     }
 
     [Fact]
-    public async Task Running_out_of_space_after_pictures_were_made_counts_as_a_failure_so_it_cannot_repeat_forever()
+    public async Task Running_out_of_space_after_pictures_were_made_counts_as_a_failure_so_each_retry_waits_longer()
     {
         var asked = 0;
         var (outcome, server) = await RunAsync(change: EightPicturesAtATime,
@@ -213,13 +213,16 @@ public sealed class SuperResolutionJobRunnerTests : IDisposable
         AssertNothingLeft();
     }
 
-    [Fact]
-    public async Task A_server_that_stays_away_for_as_long_as_a_lease_lasts_stops_the_upscale()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_server_that_stays_away_for_as_long_as_a_lease_lasts_stops_the_upscale(bool neverAnswers)
     {
         var bytes = Encoding.UTF8.GetBytes("20 64 48");
-        var server = new FakeWorkerServer(bytes, Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes)).ToLowerInvariant()) { RenewStatus = HttpStatusCode.ServiceUnavailable };
+        var server = new FakeWorkerServer(bytes, Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes)).ToLowerInvariant()) { RenewStatus = HttpStatusCode.ServiceUnavailable, UnansweredRenewals = neverAnswers ? int.MaxValue : 0 };
+        using var testLimit = new CancellationTokenSource(TimeSpan.FromSeconds(30));
 
-        var (outcome, _) = await RunAsync(engine: "hang", server: server, leaseLifetime: TimeSpan.FromSeconds(1), change: assignment => assignment with { RenewWithinSeconds = 10 });
+        var (outcome, _) = await RunAsync(engine: "hang", server: server, leaseLifetime: TimeSpan.FromSeconds(1), requestLimit: TimeSpan.FromSeconds(1), token: testLimit.Token, change: assignment => assignment with { RenewWithinSeconds = 10 });
 
         Assert.False(outcome.Delivered);
         Assert.Contains("lease lapsed", outcome.Detail);

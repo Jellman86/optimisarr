@@ -167,6 +167,10 @@ public sealed class WorkerSuperResolutionEndpointTests(AdminTokenAuthEndpointTes
     {
         var waits = await QueueJob(WorkPlacement.WorkerOnly);
         var preferred = await QueueJob(WorkPlacement.PreferWorker);
+        var ordinary = await QueueJob(WorkPlacement.WorkerOnly, upscale: false);
+        // With no worker at all, only the upscale is waiting for one that can upscale.
+        Assert.Equal((true, true), await Waiting(waits));
+        Assert.Equal((true, false), await Waiting(ordinary));
         // Online and able to encode, but it cannot upscale.
         using var ordinaryWorker = await PairWorker(null);
 

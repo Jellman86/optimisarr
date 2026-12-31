@@ -145,6 +145,25 @@ public sealed class SidecarSessionTests
     }
 
     [Fact]
+    public async Task An_engine_that_can_only_be_tried_later_is_reported_then()
+    {
+        var handler = new QueuedHandler((HttpStatusCode.OK, Beat));
+        var attempts = 0;
+        var engine = new SuperResolutionEngineLocation(Optimisarr.Core.SuperResolution.RealEsrganEngine.Instance, "engine", "models");
+        var superResolution = new WorkerSuperResolution([engine],
+            (_, _) => ++attempts == 1 ? throw new IOException("the disk is busy")
+                : Task.FromResult<Optimisarr.Core.Workers.WorkerSuperResolutionCapabilities?>(SuperResolutionWork.Proof(gpu: 2)),
+            () => "work", retryAfter: TimeSpan.FromMilliseconds(1));
+
+        await Upscaler(handler, superResolution, async _ =>
+        {
+            for (var waited = 0; superResolution.Proved is null && waited < 1000; waited++) await Task.Delay(5);
+        }, beats: 2).RunAsync(CancellationToken.None);
+
+        Assert.NotNull(handler.SuperResolution[1]);
+    }
+
+    [Fact]
     public async Task Stopping_the_worker_ends_a_proof_that_is_still_running()
     {
         var handler = new QueuedHandler((HttpStatusCode.OK, Beat));

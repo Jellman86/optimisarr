@@ -71,7 +71,7 @@ public sealed record JobDto(
     BelowTargetDto? BelowTarget = null,
     /// <summary>True on single-job detail when a completed save-elsewhere output still exists in its target folder and can be compared against the original.</summary>
     bool SavedElsewhereOutput = false,
-    /// <summary>With <see cref="WaitingForWorker"/>: an upscale whose engine, model and scale no connected worker has proved.</summary>
+    /// <summary>With <see cref="WaitingForWorker"/>: an upscale whose engine, model and scale no available worker has proved.</summary>
     bool WaitingForUpscaler = false);
 
 /// <summary>
@@ -370,7 +370,7 @@ public static class JobQueries
     /// <summary>
     /// The queued jobs this server is holding back for a worker, judged by the same rule the
     /// dispatcher applies, so a row never says "waiting" for a job the dispatcher would start. Each
-    /// is true when it is an upscale that no connected worker has proved it can do.
+    /// is true when it is an upscale that no available worker has proved it can do.
     /// </summary>
     private static async Task<Dictionary<int, bool>> WaitingForWorkerAsync(
         OptimisarrDbContext db,

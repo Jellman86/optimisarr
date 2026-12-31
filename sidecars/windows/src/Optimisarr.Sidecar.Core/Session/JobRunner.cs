@@ -515,8 +515,9 @@ public sealed class JobRunner(
             await client.ReleaseForCapacityAsync(pairing, assignment.LeaseId, CancellationToken.None);
             return new JobOutcome(assignment.JobId, false, problem, CapacityBlocked: true);
         }
-        // A capacity return is offered again without limit. A film that outgrew its estimate would then
-        // fetch the source and spend the same hours on the GPU every time, so this counts as a failure.
+        // A capacity return is offered again every ten minutes. A film that outgrew its estimate would then
+        // fetch the source and spend the same hours on the GPU each time, so this counts as a failure: the
+        // wait grows with every one, and three workers failing it ends the offers.
         if (result.OutOfSpace) problem = $"The working space ran out after {upscaled} upscaled pictures. {problem}";
         await client.ReleaseAfterFailureAsync(pairing, assignment.LeaseId, $"{problem}\n{Tail(result.Log)}", CancellationToken.None);
         return new JobOutcome(assignment.JobId, false, problem);
@@ -1012,7 +1013,9 @@ public sealed class JobRunner(
                     outOfTouch = false;
                     continue;
                 }
-                catch (OperationCanceledException)
+                // Only the end of the stage. A renewal that timed out is cancelled too, and it is one that
+                // did not happen, like any other.
+                catch (OperationCanceledException) when (stageCancelled.IsCancellationRequested)
                 {
                     return;
                 }

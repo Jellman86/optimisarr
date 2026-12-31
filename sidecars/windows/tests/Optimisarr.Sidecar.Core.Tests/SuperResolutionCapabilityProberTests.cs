@@ -224,6 +224,16 @@ public sealed class SuperResolutionCapabilityProberTests : IDisposable
     }
 
     [Fact]
+    public async Task An_engine_proved_before_the_folder_failed_for_the_next_one_is_kept()
+    {
+        var working = Upscaling(OneGpu);
+        var proof = await Probe((binary, arguments, token) => Path.GetFileName(binary) == RealCuganEngine.Instance.Name
+            ? throw new IOException("the disk went away") : working(binary, arguments, token), RealEsrganEngine.Instance, RealCuganEngine.Instance);
+
+        Assert.Equal("realesrgan", proof?.Engines.Single().Engine);
+    }
+
+    [Fact]
     public async Task An_engine_that_could_not_be_tried_is_tried_again_and_the_reason_is_said_once()
     {
         var (attempts, reports) = (0, new List<string>());

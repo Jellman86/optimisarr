@@ -28,6 +28,8 @@ internal sealed class FakeWorkerServer(byte[] source, string sourceHash) : HttpM
     public bool DeclareSourceHash = true;
     /// <summary>What the server answers a lease renewal with. 503 is a restarting container.</summary>
     public HttpStatusCode RenewStatus = HttpStatusCode.OK;
+    /// <summary>Leave this many renewals unanswered, as a rebooting host does, until the caller gives up.</summary>
+    public int UnansweredRenewals;
     /// <summary>Answer this many delivery-related calls with 502 before behaving, as a restart does.</summary>
     public int DeliveryFailuresRemaining;
     /// <summary>How many delivery-related calls were refused that way.</summary>
@@ -36,6 +38,12 @@ internal sealed class FakeWorkerServer(byte[] source, string sourceHash) : HttpM
     public int RenewCalls;
     /// <summary>The body of the last hand-back, if it had one.</summary>
     public string? ReleaseBody;
+
+    private async Task<HttpResponseMessage> AnswerRenewalAsync(bool answers, CancellationToken cancellationToken)
+    {
+        if (!answers) await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+        return new HttpResponseMessage(RenewStatus);
+    }
 
     protected override Task<HttpResponseMessage> SendAsync(
         HttpRequestMessage request, CancellationToken cancellationToken)
@@ -49,8 +57,7 @@ internal sealed class FakeWorkerServer(byte[] source, string sourceHash) : HttpM
 
         if (path.EndsWith("/renew", StringComparison.Ordinal))
         {
-            Interlocked.Increment(ref RenewCalls);
-            return Task.FromResult(new HttpResponseMessage(RenewStatus));
+            return AnswerRenewalAsync(Interlocked.Increment(ref RenewCalls) > UnansweredRenewals, cancellationToken);
         }
 
         if (path.EndsWith("/source", StringComparison.Ordinal))

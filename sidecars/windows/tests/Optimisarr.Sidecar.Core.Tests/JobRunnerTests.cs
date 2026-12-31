@@ -353,6 +353,29 @@ public sealed class JobRunnerTests : IDisposable
     }
 
     [Fact]
+    public async Task A_renewal_that_is_never_answered_is_tried_again()
+    {
+        // A host that reboots drops the request instead of refusing it, so the worker's own time limit
+        // ends it. That is one renewal that did not happen, not a sign that the stage is over.
+        var source = Encoding.UTF8.GetBytes("source-bytes");
+        var server = new FakeWorkerServer(source, Hash(source)) { UnansweredRenewals = 1 };
+        using var http = new HttpClient(server) { Timeout = TimeSpan.FromSeconds(1) };
+        var assignment = Assignment() with { RenewWithinSeconds = 1 };
+        var candidate = Path.Combine(_scratch, $"job-{assignment.JobId}", "candidate.mkv");
+
+        var runner = new JobRunner(
+            new SidecarClient(http), new JobTransfer(http),
+            // The first renewal is due after five seconds and the next about six seconds later.
+            new FakeMeasuringTranscoder(0, candidate) { EncodeTakes = TimeSpan.FromSeconds(13) },
+            "ffmpeg.exe", _scratch, () => null);
+
+        var outcome = await runner.RunAsync(Pairing(), assignment, CancellationToken.None);
+
+        Assert.True(server.RenewCalls >= 2, $"the worker asked {server.RenewCalls} time(s)");
+        Assert.True(outcome.Delivered, outcome.Detail);
+    }
+
+    [Fact]
     public async Task A_lease_the_server_says_is_gone_stops_the_encode_at_once()
     {
         // The other half of the same rule, and the one that must not be softened by it: a 409 is
