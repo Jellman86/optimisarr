@@ -19,6 +19,7 @@ public sealed class SidecarSessionTests
         public int Calls { get; private set; }
         public List<int> HeartbeatCapacities { get; } = [];
         public List<long> ScratchCapacities { get; } = [];
+        public List<string?> SuperResolution { get; } = [];
 
         protected override async Task<HttpResponseMessage> SendAsync(
             HttpRequestMessage request, CancellationToken cancellationToken)
@@ -30,6 +31,8 @@ public sealed class SidecarSessionTests
                     await request.Content!.ReadAsStringAsync(cancellationToken));
                 HeartbeatCapacities.Add(document.RootElement.GetProperty("maxConcurrency").GetInt32());
                 ScratchCapacities.Add(document.RootElement.GetProperty("freeScratchBytes").GetInt64());
+                var upscaling = document.RootElement.GetProperty("superResolution");
+                SuperResolution.Add(upscaling.ValueKind == System.Text.Json.JsonValueKind.Null ? null : upscaling.GetRawText());
             }
             var (status, json) = replies[Math.Min(_index++, replies.Length - 1)];
             return new HttpResponseMessage(status)
@@ -91,6 +94,92 @@ public sealed class SidecarSessionTests
             availableScratchBytes: bytes.Dequeue);
         await session.RunAsync(CancellationToken.None);
         Assert.Equal([100L, 0L], handler.ScratchCapacities);
+    }
+
+    private static SidecarSession Upscaler(QueuedHandler handler, WorkerSuperResolution superResolution, Func<int, Task> beforeBeat, int beats) =>
+        new(new SidecarClient(new HttpClient(handler)), new InMemoryCredentialStore(new StoredPairing("https://example.com", "secret", 7)),
+            _ => Task.FromResult(Capabilities()), () => null,
+            async (_, _) =>
+            {
+                if (handler.SuperResolution.Count >= beats) throw new OperationCanceledException();
+                await beforeBeat(handler.SuperResolution.Count + 1);
+            }, superResolution: superResolution);
+
+    [Fact]
+    public async Task Super_resolution_is_reported_from_the_first_check_in_after_it_is_proved()
+    {
+        var handler = new QueuedHandler((HttpStatusCode.OK, Beat));
+        var proof = new TaskCompletionSource<Optimisarr.Core.Workers.WorkerSuperResolutionCapabilities?>();
+        var engine = new SuperResolutionEngineLocation(Optimisarr.Core.SuperResolution.RealEsrganEngine.Instance, "engine", "models");
+        var superResolution = new WorkerSuperResolution([engine], (_, _) => proof.Task, () => "work");
+
+        // The first two check-ins happen while the engine is still being tried.
+        await Upscaler(handler, superResolution, async beat =>
+        {
+            if (beat < 3) return;
+            proof.TrySetResult(SuperResolutionWork.Proof(gpu: 2));
+            while (superResolution.Proved is null) await Task.Delay(5);
+        }, beats: 3).RunAsync(CancellationToken.None);
+
+        Assert.Equal([null, null], handler.SuperResolution.Take(2));
+        // Read back exactly as the server reads it.
+        var received = System.Text.Json.JsonSerializer.Deserialize<Optimisarr.Core.Workers.WorkerSuperResolutionCapabilities>(
+            handler.SuperResolution[2]!, new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web));
+        Assert.True(received!.Valid());
+        Assert.Equal(2, received.ProofFor(new("realcugan", "mixed", 2, -1))!.Device.Index);
+    }
+
+    [Fact]
+    public async Task An_engine_that_cannot_be_tried_changes_nothing_else_the_worker_reports()
+    {
+        var handler = new QueuedHandler((HttpStatusCode.OK, Beat));
+        var said = new List<string>();
+        var engine = new SuperResolutionEngineLocation(Optimisarr.Core.SuperResolution.RealEsrganEngine.Instance, "engine", "models");
+        var superResolution = new WorkerSuperResolution([engine], (_, _) => throw new InvalidOperationException("driver"), () => "work", said.Add);
+
+        await Upscaler(handler, superResolution, _ => Task.CompletedTask, beats: 2).RunAsync(CancellationToken.None);
+
+        Assert.Equal([null, null], handler.SuperResolution);
+        Assert.Equal([1, 1], handler.HeartbeatCapacities);
+        Assert.Equal("Super-resolution is not available: driver", Assert.Single(said));
+    }
+
+    [Fact]
+    public async Task An_engine_that_can_only_be_tried_later_is_reported_then()
+    {
+        var handler = new QueuedHandler((HttpStatusCode.OK, Beat));
+        var attempts = 0;
+        var engine = new SuperResolutionEngineLocation(Optimisarr.Core.SuperResolution.RealEsrganEngine.Instance, "engine", "models");
+        var superResolution = new WorkerSuperResolution([engine],
+            (_, _) => ++attempts == 1 ? throw new IOException("the disk is busy")
+                : Task.FromResult<Optimisarr.Core.Workers.WorkerSuperResolutionCapabilities?>(SuperResolutionWork.Proof(gpu: 2)),
+            () => "work", retryAfter: TimeSpan.FromMilliseconds(1));
+
+        await Upscaler(handler, superResolution, async _ =>
+        {
+            for (var waited = 0; superResolution.Proved is null && waited < 1000; waited++) await Task.Delay(5);
+        }, beats: 2).RunAsync(CancellationToken.None);
+
+        Assert.NotNull(handler.SuperResolution[1]);
+    }
+
+    [Fact]
+    public async Task Stopping_the_worker_ends_a_proof_that_is_still_running()
+    {
+        var handler = new QueuedHandler((HttpStatusCode.OK, Beat));
+        var ended = false;
+        var engine = new SuperResolutionEngineLocation(Optimisarr.Core.SuperResolution.RealEsrganEngine.Instance, "engine", "models");
+        var superResolution = new WorkerSuperResolution([engine], async (_, token) =>
+        {
+            try { await Task.Delay(Timeout.InfiniteTimeSpan, token); }
+            finally { ended = true; }
+            return null;
+        }, () => "work");
+
+        await Upscaler(handler, superResolution, _ => Task.CompletedTask, beats: 1).RunAsync(CancellationToken.None);
+
+        Assert.True(ended);
+        Assert.Null(superResolution.Proved);
     }
 
     [Fact]
@@ -405,6 +494,19 @@ public sealed class ConcurrentSidecarSessionTests
 
         Assert.False(ran);
         Assert.Equal(1, handler.Releases);
+        Assert.True(session.HasUnacknowledgedResult);
+        Assert.False(session.ShutdownReady);
+    }
+
+    [Fact]
+    public async Task A_hand_back_that_is_never_answered_is_a_fault_and_not_a_job_that_was_stopped()
+    {
+        var handler = new Handler((HttpStatusCode.OK, Beat), (HttpStatusCode.OK, Assignment(1)), (HttpStatusCode.OK, Beat));
+        // What HttpClient throws when its own time limit ends a request.
+        var session = Session(handler, 1, (_, _, _) => throw new TaskCanceledException("no answer in 30 seconds"), 1);
+
+        await session.RunAsync(CancellationToken.None);
+
         Assert.True(session.HasUnacknowledgedResult);
         Assert.False(session.ShutdownReady);
     }

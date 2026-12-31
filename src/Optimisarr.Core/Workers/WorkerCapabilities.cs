@@ -31,7 +31,8 @@ public sealed record WorkerCapabilities(
     int MaxConcurrency,
     string? SidecarVersion = null,
     int ProtocolVersion = 1,
-    WorkerPerceptualCapabilities? Perceptual = null);
+    WorkerPerceptualCapabilities? Perceptual = null,
+    WorkerSuperResolutionCapabilities? SuperResolution = null);
 
 /// <summary>Native tool and still-encoder proof collected on the worker, never inferred from its platform.</summary>
 public sealed record WorkerPerceptualCapabilities(IReadOnlyList<string>? ImageEncoders = null,
@@ -58,7 +59,8 @@ public sealed record JobRequirements(
     long ScratchBytes,
     MediaKind Kind = MediaKind.Video,
     string? ImageEncoder = null,
-    bool PerceptualSearch = false);
+    bool PerceptualSearch = false,
+    SuperResolutionRequirement? SuperResolution = null);
 
 /// <summary>The decision, with every unmet requirement named rather than only the first.</summary>
 public sealed record CapabilityMatch(bool Accepted, IReadOnlyList<string> Reasons);
@@ -88,6 +90,28 @@ public static class WorkerCapabilityMatcher
         if (required.PerceptualSearch && required.Kind != MediaKind.Image
             && worker.Perceptual?.AudioMetricRevision != AudioQualityResultParser.Revision)
             reasons.Add("Quality-first requires the worker's proved, pinned native audio metric.");
+
+        if (required.SuperResolution is { } sr)
+        {
+            if (required.Kind != MediaKind.Video)
+            {
+                reasons.Add("Super-resolution applies to video jobs only.");
+            }
+            if (worker.ProtocolVersion < WorkerProtocol.SuperResolutionVersion)
+            {
+                reasons.Add($"Super-resolution requires sidecar protocol {WorkerProtocol.SuperResolutionVersion}.");
+            }
+            if (worker.SuperResolution?.Supports(sr) != true)
+            {
+                reasons.Add(
+                    $"The worker has not proved super-resolution engine '{sr.Engine}' with model '{sr.Model}' at {sr.Scale}x on a Vulkan GPU.");
+            }
+            if (!WorkerEncoderCatalogue.IsSuperResolutionEncoder(required.VideoEncoder))
+            {
+                reasons.Add(
+                    $"The video encoder '{required.VideoEncoder ?? "unspecified"}' is not supported for super-resolution reassembly.");
+            }
+        }
 
         if (required.Kind == MediaKind.Image)
         {

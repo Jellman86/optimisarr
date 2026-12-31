@@ -62,6 +62,8 @@ builder.Services.AddSingleton<Optimisarr.Api.Workers.WorkerPairingService>();
 var mediaProbe = new MediaProbeService(ffprobe, vmafFfprobe);
 builder.Services.AddSingleton(mediaProbe);
 builder.Services.AddSingleton<IMediaProbeService>(mediaProbe);
+builder.Services.AddSingleton<Optimisarr.Core.SuperResolution.ISuperResolutionSourceProbe>(
+    new Optimisarr.Core.SuperResolution.SuperResolutionSourceProbe(ffprobe));
 builder.Services.AddSingleton(new SubtitleTimelineProbe(ffprobe));
 builder.Services.AddSingleton<SubtitleTimelineVerdicts>();
 builder.Services.AddSingleton(new InputTimestampOffset(ffprobe));

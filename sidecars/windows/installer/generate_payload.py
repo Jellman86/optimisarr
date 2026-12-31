@@ -9,6 +9,27 @@ NS = 'http://wixtoolset.org/schemas/v4/wxs'
 IDENTITY = uuid.UUID('f13e0c18-610c-4595-bb64-64e1815bd584')
 ET.register_namespace('', NS)
 
+# Every model a job can ask for. One left out would only show as an engine this worker never proves.
+MODELS = {
+    'realcugan/models-se': ['up2x-conservative', 'up2x-no-denoise', 'up2x-denoise1x', 'up2x-denoise2x', 'up2x-denoise3x',
+                            'up3x-conservative', 'up3x-no-denoise', 'up3x-denoise3x',
+                            'up4x-conservative', 'up4x-no-denoise', 'up4x-denoise3x'],
+    'realcugan/models-pro': ['up2x-conservative', 'up2x-no-denoise', 'up2x-denoise3x',
+                             'up3x-conservative', 'up3x-no-denoise', 'up3x-denoise3x'],
+    'realcugan/models-nose': ['up2x-no-denoise'],
+    'realesrgan/models': ['realesr-animevideov3-x2', 'realesr-animevideov3-x3', 'realesr-animevideov3-x4',
+                          'realesrgan-x4plus', 'realesrgan-x4plus-anime'],
+}
+UPSCALERS = [
+    'realcugan/realcugan-ncnn-vulkan.exe', 'realcugan/vcomp140.dll',
+    'realesrgan/realesrgan-ncnn-vulkan.exe', 'realesrgan/vcomp140.dll',
+    *(f'{folder}/{model}.{kind}' for folder, models in MODELS.items() for model in models for kind in ('param', 'bin')),
+    *('licenses/realcugan/' + name for name in ['realcugan-ncnn-vulkan-LICENSE', 'Real-CUGAN-models-LICENSE', 'ncnn-LICENSE', 'libwebp-COPYING']),
+    *('licenses/realesrgan/' + name for name in ['realesrgan-ncnn-vulkan-LICENSE', 'Real-ESRGAN-LICENSE', 'ncnn-LICENSE', 'libwebp-COPYING']),
+]
+# Microsoft's debug OpenMP runtime comes in the Real-ESRGAN archive and may not be redistributed.
+FORBIDDEN = {'vcomp140d.dll'}
+
 
 def element(parent, name, **attributes):
     return ET.SubElement(parent, '{' + NS + '}' + name, attributes)
@@ -35,6 +56,8 @@ def generate(payload):
         if relative.lower() in seen:
             raise ValueError('Duplicate Windows path: ' + relative)
         seen.add(relative.lower())
+        if file.name.lower() in FORBIDDEN:
+            raise ValueError('Not redistributable: ' + relative.lower())
         if relative == 'runtime/dotnet.exe':
             continue  # The service host has explicit authoring in Package.wxs.
         parent = ''
@@ -51,6 +74,7 @@ def generate(payload):
         element(component, 'File', Id=identifier('F', relative),
                 Source='$(var.Payload)\\' + relative.replace('/', '\\'), KeyPath='yes')
     required = {'runtime/dotnet.exe', 'optimisarr.sidecar.service.dll', 'optimisarr.sidecar.tray.exe', 'optimisarr.sidecar.tray.dll', 'ffmpeg.exe', 'ffprobe.exe', 'update-sidecar.ps1', 'installationhealth.psm1'}
+    required.update(name.lower() for name in UPSCALERS)
     if not required.issubset(seen):
         raise ValueError('Incomplete installer payload: ' + ', '.join(sorted(required - seen)))
     ET.indent(root)

@@ -1,9 +1,13 @@
-using System.Diagnostics;
+using System.Text.Json;
+using Microsoft.EntityFrameworkCore;
+using Optimisarr.Api.Workers;
 using Optimisarr.Core.Domain;
 using Optimisarr.Core.Tools;
 using Optimisarr.Core.Queue;
 using Optimisarr.Core.SuperResolution;
 using Optimisarr.Core.Rules;
+using Optimisarr.Core.Verification;
+using Optimisarr.Core.Workers;
 
 namespace Optimisarr.Api.Queue;
 
@@ -17,10 +21,6 @@ namespace Optimisarr.Api.Queue;
 /// </summary>
 public sealed partial class QueueDispatcher
 {
-    /// <summary>Nothing — no picture decoded, upscaled or encoded — for this long means the
-    /// attempt is never going to finish. A paused queue does not count.</summary>
-    internal static readonly TimeSpan SuperResolutionStallLimit = TimeSpan.FromMinutes(10);
-
     /// <summary>The engine options and quality check frozen before this attempt is planned.</summary>
     internal sealed record SuperResolutionChoice(SuperResolutionOptions Options, SuperResolutionQualityCheck QualityCheck);
 
@@ -57,14 +57,24 @@ public sealed partial class QueueDispatcher
         && SuperResolutionRouting.Applies(options.Enabled, libraryOptedIn, work.Spec.Kind, replaceBound: true);
 
     /// <summary>
-    /// The placement a job effectively runs under. Super-resolution work runs on this server only:
-    /// the engine works on the server's frames, while a worker lease carries only ffmpeg arguments,
-    /// so a worker-delivered candidate would arrive source-sized and silently pass verification —
-    /// a replacement without the upscaling that was asked for. Everything else keeps the
-    /// operator's placement.
+    /// The placement a job effectively runs under. Work a worker cannot be asked to do, such as
+    /// deinterlacing, stays on this server whatever the library says. Super-resolution is not such
+    /// work: it keeps the operator's placement and is matched to workers by <see cref="SuperResolutionNeed"/>.
     /// </summary>
-    internal static WorkPlacement EffectivePlacement(WorkPlacement placement, bool superResolution) =>
-        superResolution ? WorkPlacement.LocalOnly : placement;
+    internal static WorkPlacement EffectivePlacement(WorkPlacement placement, bool keepOnServer) =>
+        keepOnServer ? WorkPlacement.LocalOnly : placement;
+
+    /// <summary>
+    /// The engine run a library's job needs from a worker, or null for an ordinary encode. One rule for
+    /// the dispatcher, the queue page and the claim route, so they cannot disagree about who may take it.
+    /// </summary>
+    internal static SuperResolutionRequirement? SuperResolutionNeed(
+        SuperResolutionOptions server, bool libraryOptedIn, string? engine, string? model, int? scale,
+        MediaKind kind, bool replaceBound) =>
+        SuperResolutionRouting.Applies(server.Enabled, libraryOptedIn, kind, replaceBound)
+            // Where the engine is installed on this server says nothing about a worker.
+            ? SuperResolutionRequirement.For(server.ForEngine(SuperResolutionEnginePaths.Bundled, engine, model, scale))
+            : null;
 
     /// <summary>
     /// The work an upscaled attempt is judged as: the candidate is expected at the upscaled size,
@@ -175,7 +185,7 @@ public sealed partial class QueueDispatcher
             frames,
             frames * SuperResolutionBatchPlan.WorstCaseBytesPerFrame(sourcePicture, options.Scale),
             queue.MinFreeDiskBytes,
-            SuperResolutionStallLimit)
+            SuperResolutionPipeline.StallLimit)
         {
             Finish = videoPass is null ? null : new SuperResolutionFinish(
                 SuperResolutionCommandBuilder.BuildAttachmentRemux(videoPass, work.Spec.InputPath, work.Spec.OutputPath),
@@ -220,23 +230,17 @@ public sealed partial class QueueDispatcher
                         jobId, batch, written);
                 }
             });
-        var run = await SuperResolutionPipeline.RunAsync(request, hooks, cancellationToken);
+        var pipelineRun = await SuperResolutionPipeline.RunAsync(request, hooks, cancellationToken);
+        var run = new FfmpegRun(pipelineRun.ExitCode, pipelineRun.Error, pipelineRun.Log);
         if (run.ExitCode != 0 || source.AttachmentCount == 0 || IsMp4Family(work.Spec.OutputPath))
         {
             return run;
         }
 
-        // Verification does not compare attachments, so the subtitle fonts and other attachments
-        // this pipeline promises to keep are checked here, before the candidate is judged.
         var candidate = await ProbeSuperResolutionSourceAsync(work.Spec.OutputPath, cancellationToken);
-        return candidate.AttachmentCount >= source.AttachmentCount
-            ? run
-            : run with
-            {
-                ExitCode = -1,
-                Error = $"The candidate kept {candidate.AttachmentCount} of the source's {source.AttachmentCount} attachments, " +
-                    "such as subtitle fonts; it was not accepted.",
-            };
+        return MissingAttachments(source, candidate, work.Spec.OutputPath) is { } missing
+            ? run with { ExitCode = -1, Error = missing }
+            : run;
 
         IDisposable TrackProcess(int processId, bool hardwareEncoder)
         {
@@ -246,51 +250,120 @@ public sealed partial class QueueDispatcher
         }
     }
 
+    /// <summary>
+    /// Freezes a super-resolution job for a worker that proved its engine run, or says why it cannot be
+    /// offered. The worker only encodes: it is asked for no measurement and no verification evidence,
+    /// even where the server asks that of ordinary jobs, so every gate runs here on what it delivers.
+    /// </summary>
+    private async Task<RemoteWorkPlan> PrepareRemoteSuperResolutionAsync(
+        int jobId, JobWork loaded, SuperResolutionChoice saved, WorkerCapabilities worker, CancellationToken cancellationToken)
+    {
+        if (!WorkPlacementPolicy.MayRunOnWorker(loaded.Placement))
+        {
+            return RemoteWorkPlan.Refused("The library keeps its work on this server.");
+        }
+
+        // The saved device and engine paths describe this server. A worker uses its own.
+        var options = saved.Options with { Device = "auto", BinaryPath = string.Empty, ModelsPath = string.Empty };
+        JobWork work;
+        try
+        {
+            RefuseUnsuitableSource(loaded, options);
+            work = PrepareSuperResolutionWork(
+                loaded with { SuperResolution = saved with { Options = options } }, options, saved.QualityCheck);
+        }
+        catch (InvalidOperationException unsuitable)
+        {
+            await FailQueuedJobAsync(jobId, unsuitable.Message, cancellationToken);
+            return RemoteWorkPlan.Refused(unsuitable.Message);
+        }
+
+        var picture = work.SourcePicture!;
+        // Settled before the source is probed, because an unsuitable worker asks again every few seconds.
+        if (worker.ProtocolVersion < WorkerProtocol.SuperResolutionVersion
+            || worker.SuperResolution?.Supports(SuperResolutionRequirement.For(options)) != true)
+        {
+            return RemoteWorkPlan.Refused($"The worker has not proved {options.RunDescription} on a Vulkan GPU.");
+        }
+        if (WorkerScratchBudget.PlanSuperResolution(
+            work.Original.SizeBytes, picture, options.Scale, hasAttachments: false, worker.FreeScratchBytes) is null)
+        {
+            return RemoteWorkPlan.Refused("The worker does not have enough working space for the source, the upscaled file and one batch of pictures.");
+        }
+
+        SuperResolutionSource source;
+        try
+        {
+            source = await ProbeSuperResolutionSourceAsync(work.Original.Path, cancellationToken);
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception or JsonException
+            || ex is OperationCanceledException && !cancellationToken.IsCancellationRequested)
+        {
+            return RemoteWorkPlan.Refused($"The source could not be read for super-resolution: {ex.Message}");
+        }
+
+        if ((source.FrameRate ?? work.VideoFrameRate) is not { } frameRate)
+        {
+            const string noFrameRate = "Super-resolution needs the source's frame rate, which the probe does not report. Re-probe the file and retry.";
+            await FailQueuedJobAsync(jobId, noFrameRate, cancellationToken);
+            return RemoteWorkPlan.Refused(noFrameRate);
+        }
+
+        var plan = RemoteSuperResolutionPlanner.Plan(
+            options, worker.SuperResolution, work.Spec, work.VideoEncoder!, source, picture, frameRate,
+            SuperResolutionBatchPlan.EstimateExpectedFrames(work.FrameCount, work.DurationSeconds, frameRate),
+            work.Original.SizeBytes, worker.FreeScratchBytes, OptimisedMarkerValue);
+        if (plan.Assignment is not { } assignment)
+        {
+            if (plan.SourceUnsuitable)
+            {
+                await FailQueuedJobAsync(jobId, plan.Reason!, cancellationToken);
+            }
+            return RemoteWorkPlan.Refused(plan.Reason!);
+        }
+
+        // The encoder stage stands for the job wherever one command is shown or recorded.
+        work = work with
+        {
+            Arguments = assignment.EncoderArguments,
+            SoftwareFallbackArguments = null,
+            UsedHardwareDecode = false,
+            UsedHardwareToneMap = false,
+        };
+        return RemoteWorkPlan.For(new RemoteAssignment(
+            work.VideoEncoder,
+            work.Arguments,
+            Path.GetExtension(work.Spec.OutputPath).TrimStart('.'),
+            work.VerificationPolicy,
+            work.Original.VmafModel ?? QualityScoreCommandBuilder.ModelVersionFor(
+                picture.Width, picture.Height, referenceFrameRate: frameRate),
+            VerificationWorkJson: JsonSerializer.Serialize(work, ReportJsonOptions),
+            RequestedVideoQuality: work.VideoQuality?.Requested,
+            EffectiveVideoQuality: work.VideoQuality?.Effective,
+            VideoQualityMode: work.VideoQuality?.Mode,
+            // The size the working space was planned for, so the two cannot disagree after a rescan.
+            SourceBytes: work.Original.SizeBytes,
+            SuperResolution: assignment));
+    }
+
+    /// <summary>
+    /// Why a candidate lost attachments, or null. Verification does not compare attachments, so the
+    /// subtitle fonts this pipeline promises to keep are checked wherever the file was encoded.
+    /// </summary>
+    internal static string? MissingAttachments(SuperResolutionSource source, SuperResolutionSource candidate, string candidatePath) =>
+        IsMp4Family(candidatePath) || candidate.AttachmentCount >= source.AttachmentCount
+            ? null
+            : $"The candidate kept {candidate.AttachmentCount} of the source's {source.AttachmentCount} attachments, " +
+                "such as subtitle fonts; it was not accepted.";
+
     private static bool IsMp4Family(string path) =>
         Path.GetExtension(path).ToLowerInvariant() is ".mp4" or ".m4v" or ".mov";
 
     /// <summary>One ffprobe of a file's streams, read by <see cref="SuperResolutionSource"/>.</summary>
     private async Task<SuperResolutionSource> ProbeSuperResolutionSourceAsync(string path, CancellationToken cancellationToken, bool deinterlaced = false)
     {
-        var ffprobe = MediaToolCommands.ResolveFfprobe(Environment.GetEnvironmentVariable("OPTIMISARR_FFPROBE"), transcodeOptions.Ffmpeg);
-        using var process = new Process
-        {
-            StartInfo = new ProcessStartInfo(ffprobe)
-            {
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                UseShellExecute = false,
-                CreateNoWindow = true,
-            },
-        };
-        foreach (var argument in new[] { "-v", "error", "-show_streams", "-show_format", "-of", "json", path })
-        {
-            process.StartInfo.ArgumentList.Add(argument);
-        }
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        timeout.CancelAfter(TimeSpan.FromMinutes(2));
-        using var trace = ToolTrace.Start(process.StartInfo);
-        process.Start();
-        try
-        {
-            var output = process.StandardOutput.ReadToEndAsync(timeout.Token);
-            var error = process.StandardError.ReadToEndAsync(timeout.Token);
-            await process.WaitForExitAsync(timeout.Token);
-            trace.Completed(process.ExitCode, await error, await output);
-            if (process.ExitCode != 0)
-            {
-                throw new InvalidOperationException($"Probing {Path.GetFileName(path)} for super-resolution failed: {(await error).Trim()}");
-            }
-            return SuperResolutionSource.Parse(await output, deinterlaced);
-        }
-        finally
-        {
-            if (!process.HasExited)
-            {
-                process.Kill(entireProcessTree: true);
-                await process.WaitForExitAsync(CancellationToken.None);
-            }
-        }
+        await using var scope = scopeFactory.CreateAsyncScope();
+        return await scope.ServiceProvider.GetRequiredService<ISuperResolutionSourceProbe>().ProbeAsync(path, deinterlaced, cancellationToken);
     }
 
     /// <summary>A source the pipeline cannot faithfully upscale is refused with a clear reason
@@ -312,6 +385,12 @@ public sealed partial class QueueDispatcher
             throw new InvalidOperationException(
                 "Super-resolution needs the source's picture dimensions, which the probe does not report. " +
                 "Re-probe the file and retry.");
+        }
+        if (SuperResolutionBatchPlan.FramesPerBatch(sourcePicture, options.Scale, long.MaxValue, 0) is null)
+        {
+            throw new InvalidOperationException(
+                $"Pictures of {sourcePicture.Width}x{sourcePicture.Height} are too large to upscale {options.Scale}x within the " +
+                "pipeline's working-space limit. Choose a smaller scale or leave the file to the normal pipeline.");
         }
         if (work.Original.IsHdr)
         {

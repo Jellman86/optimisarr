@@ -1,14 +1,20 @@
-using Optimisarr.Core.Tools;
 using System.Diagnostics;
 using System.Globalization;
 using System.Text;
 using Optimisarr.Core.Queue;
-using Optimisarr.Core.SuperResolution;
+using Optimisarr.Core.Tools;
 
-namespace Optimisarr.Api.Queue;
+namespace Optimisarr.Core.SuperResolution;
+
+/// <summary>Outcome of a bounded super-resolution pipeline execution.</summary>
+public sealed record SuperResolutionRunResult(int ExitCode, string? Error, string? Log)
+{
+    /// <summary>The attempt failed with its working space used up, which says nothing about the source.</summary>
+    public bool OutOfSpace { get; init; }
+}
 
 /// <summary>Everything one super-resolution attempt runs, fixed before the first process starts.</summary>
-internal sealed record SuperResolutionRunRequest(
+public sealed record SuperResolutionRunRequest(
     string FfmpegPath,
     string EnginePath,
     IReadOnlyList<string> DecoderArguments,
@@ -31,7 +37,7 @@ internal sealed record SuperResolutionRunRequest(
 /// audio: the source's attachments. FFmpeg reads the whole source before it writes the candidate,
 /// so the copy may run silent for <see cref="ReadAllowance"/> on top of the stall limit.
 /// </summary>
-internal sealed record SuperResolutionFinish(IReadOnlyList<string> Arguments, string CandidatePath, TimeSpan ReadAllowance)
+public sealed record SuperResolutionFinish(IReadOnlyList<string> Arguments, string CandidatePath, TimeSpan ReadAllowance)
 {
     /// <summary>A pessimistic read rate for a busy pool, a USB disk or a network share.</summary>
     public const long SlowReadBytesPerSecond = 20L * 1024 * 1024;
@@ -39,33 +45,41 @@ internal sealed record SuperResolutionFinish(IReadOnlyList<string> Arguments, st
     public static TimeSpan AllowanceFor(long sourceBytes) => TimeSpan.FromSeconds((double)Math.Max(0, sourceBytes) / SlowReadBytesPerSecond);
 }
 
-/// <summary>The queue's hooks: free space, pause state, process registration and progress.</summary>
-internal sealed record SuperResolutionRunHooks(
+/// <summary>Host hooks: free space, pause state, process registration, progress and cleanup.</summary>
+public sealed record SuperResolutionRunHooks(
     Func<long?> FreeBytes,
     Func<bool> IsPaused,
     Func<int, IDisposable?> TrackProcess,
     Func<double, Task> ReportProgress,
     Func<int, IDisposable?>? TrackEncoder = null,
     Func<string, bool>? TryReportEngineOutput = null,
-    Action<int, int, int?>? ReportBatchCompleted = null);
+    Action<int, int, int?>? ReportBatchCompleted = null,
+    Action<string>? DeleteDirectory = null);
 
 /// <summary>
-/// The super-resolution pipeline as a bounded stream. The decoder writes PNG pictures to a pipe
-/// that is read one batch at a time; the engine upscales that batch directory to directory; the
-/// upscaled pictures are written in order to a single encoder's stdin; then the batch is deleted.
-/// Only one batch of source and upscaled pictures is ever on disk, whatever the video's length.
-/// Every process is owned: it is killed and awaited before scratch is removed, its log is
-/// bounded, and one pause-aware watchdog stops the attempt when nothing advances.
+/// The super-resolution pipeline as a bounded stream, shared by the server and Windows/Linux
+/// sidecar workers. The decoder writes PNG pictures to a pipe that is read one batch at a time;
+/// the engine upscales that batch directory to directory; the upscaled pictures are written in
+/// order to a single encoder's stdin; then the batch is deleted. Only one batch of source and
+/// upscaled pictures is ever on disk, whatever the video's length. Every process is owned: it is
+/// killed and awaited before scratch is removed, its log is bounded, and one pause-aware watchdog
+/// stops the attempt when nothing advances.
 /// </summary>
-internal static class SuperResolutionPipeline
+public static class SuperResolutionPipeline
 {
+    /// <summary>
+    /// How long an attempt may go without a new picture or a growing file before it is stopped. The
+    /// slowest supported GPU still finishes a picture well inside it.
+    /// </summary>
+    public static readonly TimeSpan StallLimit = TimeSpan.FromMinutes(10);
+
     private static readonly TimeSpan WatchdogInterval = TimeSpan.FromSeconds(1);
 
-    public static async Task<QueueDispatcher.FfmpegRun> RunAsync(
+    public static async Task<SuperResolutionRunResult> RunAsync(
         SuperResolutionRunRequest request, SuperResolutionRunHooks hooks, CancellationToken cancellationToken)
     {
         if (SuperResolutionScratch.PrepareAttempt(request.Workspace) is { } refusal)
-            return new QueueDispatcher.FfmpegRun(-1, refusal, null);
+            return new SuperResolutionRunResult(-1, refusal, null);
         using var stalled = new CancellationTokenSource();
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, stalled.Token);
         var token = linked.Token;
@@ -89,7 +103,7 @@ internal static class SuperResolutionPipeline
                 if (hooks.FreeBytes() is { } free && free - request.WorstCaseBatchBytes < request.ReserveBytes)
                 {
                     return Failed($"Super-resolution stopped: the next batch needs up to {Gib(request.WorstCaseBatchBytes)} GiB " +
-                        $"of working space above the {Gib(request.ReserveBytes)} GiB reserve, and only {Gib(free)} GiB is free.", processes);
+                        $"of working space above the {Gib(request.ReserveBytes)} GiB reserve, and only {Gib(free)} GiB is free.") with { OutOfSpace = true };
                 }
 
                 var input = Path.Combine(request.Workspace, $"in-{batch:D6}");
@@ -110,7 +124,7 @@ internal static class SuperResolutionPipeline
                 var engine = await RunEngineAsync(request, hooks, processes, input, output, written, reportDevice: batch == 0, clock, token);
                 if (engine is not null)
                 {
-                    return engine;
+                    return engine with { OutOfSpace = SpaceIsUsedUp() };
                 }
 
                 for (var index = 0; index < frames; index++)
@@ -118,21 +132,21 @@ internal static class SuperResolutionPipeline
                     var path = Path.Combine(output, FrameName(index));
                     if (!File.Exists(path))
                     {
-                        return Failed($"The engine did not produce picture {written + index + 1}; reassembling would drop a frame.", processes);
+                        return Failed($"The engine did not produce picture {written + index + 1}; reassembling would drop a frame.");
                     }
                     var upscaled = await File.ReadAllBytesAsync(path, token);
                     var size = PngStreamReader.Dimensions(upscaled);
                     if (size != request.ExpectedUpscaled)
                     {
                         return Failed($"The engine produced a {size.Width}x{size.Height} picture where " +
-                            $"{request.ExpectedUpscaled.Width}x{request.ExpectedUpscaled.Height} was expected.", processes);
+                            $"{request.ExpectedUpscaled.Width}x{request.ExpectedUpscaled.Height} was expected.");
                     }
                     await encoder.Stdin!.WriteAsync(upscaled, token);
                     clock.Touch();
                 }
                 written += frames;
-                DeleteQuietly(input);
-                DeleteQuietly(output);
+                DeleteQuietly(input, hooks.DeleteDirectory);
+                DeleteQuietly(output, hooks.DeleteDirectory);
                 hooks.ReportBatchCompleted?.Invoke(batch + 1, written, request.ExpectedFrames);
                 if (request.ExpectedFrames is > 0 and var expected)
                 {
@@ -145,12 +159,12 @@ internal static class SuperResolutionPipeline
             await decoder.WaitAsync(token);
             if (decoder.ExitCode != 0)
             {
-                return Failed($"Frame decoding failed with exit code {decoder.ExitCode}.", processes);
+                return Failed($"Frame decoding failed with exit code {decoder.ExitCode}.");
             }
             await encoder.WaitAsync(token);
             if (encoder.ExitCode != 0)
             {
-                return Failed($"Encoding the upscaled pictures failed with exit code {encoder.ExitCode}.", processes);
+                return Failed($"Encoding the upscaled pictures failed with exit code {encoder.ExitCode}.");
             }
             if (request.Finish is { } finish)
             {
@@ -163,23 +177,23 @@ internal static class SuperResolutionPipeline
                 if (copy.ExitCode != 0)
                 {
                     TryDeleteFile(finish.CandidatePath);
-                    return Failed($"Adding the source's attachments, such as subtitle fonts, failed with exit code {copy.ExitCode}.", processes);
+                    return Failed($"Adding the source's attachments, such as subtitle fonts, failed with exit code {copy.ExitCode}.");
                 }
             }
-            return new QueueDispatcher.FfmpegRun(0, null, Logs(processes));
+            return new SuperResolutionRunResult(0, null, Logs(processes));
         }
         catch (OperationCanceledException) when (stalled.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
         {
-            return Failed(stallReason ?? "Super-resolution stopped making progress.", processes);
+            return Failed(stallReason ?? "Super-resolution stopped making progress.");
         }
         catch (InvalidDataException error)
         {
-            return Failed(error.Message, processes);
+            return Failed(error.Message);
         }
         catch (IOException error) when (!token.IsCancellationRequested)
         {
             // A pipe closed under us: one of the processes ended early. Its own log says why.
-            return Failed($"A super-resolution process ended unexpectedly: {error.Message}", processes);
+            return Failed($"A super-resolution process ended unexpectedly: {error.Message}");
         }
         finally
         {
@@ -190,13 +204,18 @@ internal static class SuperResolutionPipeline
             }
             try { await watchdog; } catch (OperationCanceledException) { }
             if (SuperResolutionScratch.MayRemoveAttempt(request.Workspace))
-                DeleteQuietly(request.Workspace);
+                DeleteQuietly(request.Workspace, hooks.DeleteDirectory);
         }
+
+        SuperResolutionRunResult Failed(string error) => new(-1, error, Logs(processes)) { OutOfSpace = SpaceIsUsedUp() };
+
+        // Asked before the workspace is removed: a process that failed on a full disk rarely says so.
+        bool SpaceIsUsedUp() => hooks.FreeBytes() is { } left && left < request.ReserveBytes;
     }
 
-    internal static string FrameName(int index) => "f" + index.ToString("D8", CultureInfo.InvariantCulture) + ".png";
+    public static string FrameName(int index) => "f" + index.ToString("D8", CultureInfo.InvariantCulture) + ".png";
 
-    private static async Task<QueueDispatcher.FfmpegRun?> RunEngineAsync(
+    private static async Task<SuperResolutionRunResult?> RunEngineAsync(
         SuperResolutionRunRequest request, SuperResolutionRunHooks hooks, List<OwnedProcess> processes,
         string input, string output, int writtenBefore, bool reportDevice, ProgressClock clock, CancellationToken token)
     {
@@ -231,7 +250,7 @@ internal static class SuperResolutionPipeline
             hooks.TryReportEngineOutput!.Invoke(engine.Log);
         }
         return engine.ExitCode == 0 ? null
-            : new QueueDispatcher.FfmpegRun(engine.ExitCode, $"The super-resolution engine exited with code {engine.ExitCode}.", engine.Log);
+            : new SuperResolutionRunResult(engine.ExitCode, $"The super-resolution engine exited with code {engine.ExitCode}.", engine.Log);
     }
 
     /// <summary>
@@ -279,7 +298,7 @@ internal static class SuperResolutionPipeline
             await Task.Delay(WatchdogInterval, token);
             if (isPaused())
             {
-                // A paused queue suspends these processes on purpose; silence is not a stall.
+                // A paused queue or worker suspends progress on purpose; silence is not a stall.
                 clock.Touch();
             }
             else if (clock.Idle > limit)
@@ -290,18 +309,20 @@ internal static class SuperResolutionPipeline
         }
     }
 
-    private static QueueDispatcher.FfmpegRun Failed(string error, List<OwnedProcess> processes) => new(-1, error, Logs(processes));
-
     private static string Logs(List<OwnedProcess> processes) =>
         string.Join(Environment.NewLine, processes.Select(process => process.Log).Where(log => log.Length > 0));
 
     private static string Gib(long bytes) => (bytes / (1024.0 * 1024 * 1024)).ToString("0.#", CultureInfo.InvariantCulture);
 
-    private static void DeleteQuietly(string directory)
+    private static void DeleteQuietly(string directory, Action<string>? customDelete)
     {
         try
         {
-            if (Directory.Exists(directory))
+            if (customDelete is not null)
+            {
+                customDelete(directory);
+            }
+            else if (Directory.Exists(directory))
             {
                 Directory.Delete(directory, recursive: true);
             }
@@ -421,17 +442,18 @@ internal sealed class OwnedProcess : IAsyncDisposable
         if (_disposed) return;
         _disposed = true;
         var stopped = false;
-        try
+        // A stop that failed is asked for again: scratch must never be removed under a live process.
+        while (!_process.HasExited)
         {
-            if (!_process.HasExited)
+            stopped = true;
+            try { _process.Kill(entireProcessTree: true); }
+            catch (Exception error) when (error is InvalidOperationException or System.ComponentModel.Win32Exception or AggregateException)
             {
-                stopped = true;
-                _process.Kill(entireProcessTree: true);
+                // It ended meanwhile, or Windows refused because it is already ending.
             }
-        }
-        catch (InvalidOperationException)
-        {
-            // Already gone.
+            using var grace = new CancellationTokenSource(TimeSpan.FromSeconds(1));
+            try { await _process.WaitForExitAsync(grace.Token); }
+            catch (OperationCanceledException) { }
         }
         await _process.WaitForExitAsync(CancellationToken.None);
         _exitCode = _process.ExitCode;

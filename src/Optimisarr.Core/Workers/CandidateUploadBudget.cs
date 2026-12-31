@@ -29,7 +29,8 @@ public sealed record CandidateUploadContract(
     double? DurationSeconds = null,
     int? Width = null,
     int? Height = null,
-    double? FrameRate = null);
+    double? FrameRate = null,
+    int? SuperResolutionScale = null);
 
 /// <summary>
 /// Outcome of checking whether the staging volume has enough free space for incoming bytes
@@ -180,9 +181,26 @@ public sealed record CandidateUploadBudget(
             timeout);
     }
 
+    /// <summary>
+    /// Estimates a conservative upper size for an upscaled candidate (<c>scale² × sourceBytes + 64 MiB</c>),
+    /// clamped to <see cref="AbsoluteCeilingBytes"/>. Used for both upload budgets and claim-time
+    /// staging headroom checks.
+    /// </summary>
+    public static long EstimatedSuperResolutionCandidateBytes(long sourceBytes, int scale)
+    {
+        var effectiveScale = Math.Max(1, scale);
+        var multiplier = (long)effectiveScale * effectiveScale;
+        return MultiplyAddClamped(Math.Max(0L, sourceBytes), multiplier, ExpandingHeadroomBytes);
+    }
+
     private static long ComputeUnconstrainedMaxBytes(CandidateUploadContract contract)
     {
         var sourceFloor = MultiplyAddClamped(contract.SourceBytes, 2, ExpandingHeadroomBytes);
+        var srScale = contract.SuperResolutionScale is > 1 and var scale ? scale : 1;
+        if (srScale > 1)
+        {
+            sourceFloor = Math.Max(sourceFloor, EstimatedSuperResolutionCandidateBytes(contract.SourceBytes, srScale));
+        }
 
         if (contract.Kind == MediaKind.Image)
         {
@@ -219,7 +237,7 @@ public sealed record CandidateUploadBudget(
         double videoBytesPerSecond;
         if (contract.Width is > 0 && contract.Height is > 0)
         {
-            var pixelScale = ((double)contract.Width.Value * contract.Height.Value) / Reference1080pPixels;
+            var pixelScale = ((double)contract.Width.Value * srScale * contract.Height.Value * srScale) / Reference1080pPixels;
             videoBytesPerSecond = Math.Clamp(
                 pixelScale * frameRateScale * Video1080pCeilingBytesPerSecond,
                 MinVideoCeilingBytesPerSecond,
@@ -228,7 +246,7 @@ public sealed record CandidateUploadBudget(
         else
         {
             videoBytesPerSecond = Math.Clamp(
-                frameRateScale * UnknownResolutionVideoCeilingBytesPerSecond,
+                frameRateScale * srScale * srScale * UnknownResolutionVideoCeilingBytesPerSecond,
                 MinVideoCeilingBytesPerSecond,
                 MaxVideoCeilingBytesPerSecond);
         }

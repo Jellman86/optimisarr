@@ -110,7 +110,7 @@ Install NVIDIA Container Toolkit and configure `NVIDIA_VISIBLE_DEVICES=all` and
 `NVIDIA_DRIVER_CAPABILITIES=compute,video,utility`. The `video` capability is
 required for NVENC and NVDEC. If you also enable experimental AI super-resolution,
 add `graphics` (`compute,video,utility,graphics`) so Vulkan sees the NVIDIA GPU
-instead of falling back to CPU rendering (`llvmpipe`). Use the [NVIDIA Compose example](../../compose.nvidia.example.yml)
+instead of falling back to CPU rendering (`llvmpipe`). The same applies to a Linux worker. Use the [NVIDIA Compose example](../../compose.nvidia.example.yml)
 and select a hardware mode only after Tools reports success.
 
 ### Install the driver on a Debian or Ubuntu host

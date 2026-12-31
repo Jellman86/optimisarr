@@ -136,6 +136,64 @@ public sealed class WorkerHeartbeatEndpointTests
         Assert.Equal(before.ProtocolVersion, after.ProtocolVersion);
     }
 
+    private static WorkerSuperResolutionCapabilities UpscalingProof(string model = "mixed", string device = "Test GPU") =>
+        new([new WorkerSuperResolutionEngineCapability("realcugan",
+            [new WorkerSuperResolutionModelCapability(model, 2, [0])], new WorkerSuperResolutionVulkanDevice(0, device))]);
+
+    [Fact]
+    public async Task Super_resolution_proof_is_stored_refreshed_cleared_when_omitted_and_refused_when_malformed()
+    {
+        await EnableRemoteWorkers();
+        // A PIN buys one pairing attempt, so each attempt needs its own.
+        async Task<object> Pairing(WorkerSuperResolutionCapabilities proof) => new
+        {
+            code = (await (await Admin().PostAsync("/api/workers/pairing-code", null)).Content.ReadFromJsonAsync<JsonElement>())
+                .GetProperty("code").GetString(),
+            name = "Upscaler", operatingSystem = "linux", architecture = "x64",
+            protocolMinimum = 1, protocolMaximum = WorkerProtocol.Current, videoEncoders = new[] { "libx265" },
+            vmaf = "Cpu", freeScratchBytes = 1024, maxConcurrency = 1, superResolution = proof
+        };
+        using var malformed = await _api.CreateClient().PostAsJsonAsync("/api/workers/pair", await Pairing(UpscalingProof("../models")));
+        Assert.Equal(HttpStatusCode.BadRequest, malformed.StatusCode);
+        Assert.Contains("worker.superResolution.invalid", await malformed.Content.ReadAsStringAsync());
+
+        using var paired = await _api.CreateClient().PostAsJsonAsync("/api/workers/pair", await Pairing(UpscalingProof()));
+        paired.EnsureSuccessStatusCode();
+        var pair = await paired.Content.ReadFromJsonAsync<JsonElement>();
+        var id = pair.GetProperty("workerId").GetInt32();
+        using var client = _api.CreateClient();
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", pair.GetProperty("credential").GetString());
+        async Task<Worker> Stored()
+        {
+            await using var scope = _api.Services.CreateAsyncScope();
+            return await scope.ServiceProvider.GetRequiredService<OptimisarrDbContext>().Workers.AsNoTracking().SingleAsync(w => w.Id == id);
+        }
+        Assert.Equal("mixed", Assert.Single(Assert.Single((await Stored()).ToCapabilities().SuperResolution!.Engines).Models).Model);
+
+        object CheckIn(WorkerSuperResolutionCapabilities proof) => new
+        {
+            freeScratchBytes = 4096, maxConcurrency = 2, protocolMinimum = 1, protocolMaximum = WorkerProtocol.Current, superResolution = proof
+        };
+        using var refreshed = await client.PostAsJsonAsync("/api/workers/heartbeat", CheckIn(UpscalingProof("pro")));
+        refreshed.EnsureSuccessStatusCode();
+        var before = await Stored();
+        Assert.Contains("pro", before.SuperResolutionCapabilitiesJson);
+
+        using var refused = await client.PostAsJsonAsync("/api/workers/heartbeat", new
+        {
+            freeScratchBytes = 9000, maxConcurrency = 3, protocolMinimum = 1, protocolMaximum = WorkerProtocol.Current,
+            superResolution = UpscalingProof(device: "GPU\n")
+        });
+        Assert.Equal(HttpStatusCode.BadRequest, refused.StatusCode);
+        var after = await Stored();
+        Assert.Equal(before.SuperResolutionCapabilitiesJson, after.SuperResolutionCapabilitiesJson);
+        Assert.Equal(before.FreeScratchBytes, after.FreeScratchBytes);
+
+        using var omitted = await client.PostAsJsonAsync("/api/workers/heartbeat", Beat());
+        omitted.EnsureSuccessStatusCode();
+        Assert.Null((await Stored()).SuperResolutionCapabilitiesJson);
+    }
+
     [Fact]
     public async Task A_paired_worker_can_check_in_until_it_is_revoked()
     {

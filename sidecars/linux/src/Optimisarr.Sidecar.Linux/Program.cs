@@ -23,6 +23,12 @@ var prober = new CapabilityProber(new ProcessCommandRunner(), platform: "linux",
 long FreeBytes() => new DriveInfo(Path.GetFullPath(options.Scratch)).AvailableFreeSpace;
 var metrics = new LinuxWorkerMetrics();
 var deviceLog = new DeviceLogSpool(args.Contains("--discover") ? null : Path.Combine(options.Config, "device-logs"));
+// This process holds the work folder's lock, so an upscale's folder found now has no owner left.
+WorkerSuperResolution.ClearAbandoned(options.Scratch);
+var superResolution = new WorkerSuperResolution(
+    SuperResolutionEngineLocation.FindAll(AppContext.BaseDirectory, Environment.GetEnvironmentVariable, SuperResolutionEngineLocation.LinuxContainerRoot),
+    () => options.Scratch,
+    line => deviceLog.Write(JobLogLevel.Info, "capability", "sidecar.capabilities", line));
 var dashboard = new WorkerDashboard(options.Name, options.Server ?? new FileCredentialStore(options.Config).Load()?.ServerAddress, options.Scratch, options.Concurrency, () => metrics.Current);
 // One probe shared by pairing, the session and the eager start below, so an early pairing from
 // the page never runs a second set of real encodes beside the first. A failed probe is retried.
@@ -53,7 +59,9 @@ async Task<SidecarCapabilities> Probe(CancellationToken ct)
 }
 if (args.Contains("--discover"))
 {
-    Console.WriteLine(JsonSerializer.Serialize(await Probe(token), new JsonSerializerOptions(JsonSerializerDefaults.Web)));
+    var discovered = await Probe(token);
+    await superResolution.ProveAsync(token);
+    Console.WriteLine(JsonSerializer.Serialize(discovered with { SuperResolution = superResolution.Proved }, new JsonSerializerOptions(JsonSerializerDefaults.Web)));
     return 0;
 }
 deviceLog.Write(JobLogLevel.Info, "startup", "sidecar.start",
@@ -80,7 +88,9 @@ var runner = new JobRunner(client, new JobTransfer(bulk), new ProcessTranscoder(
         deviceLog.Write(JobLogLevel.Info, "job", "sidecar.job", line);
     }, measurementFfmpegPath: options.MeasurementFfmpeg,
     allowLinuxDevices: true, observe: dashboard.Observe,
-    wantsPreview: () => dashboard.WantsPreview, publishPreview: dashboard.Preview);
+    wantsPreview: () => dashboard.WantsPreview, publishPreview: dashboard.Preview, superResolution: superResolution);
+// Jobs side by side each hold their working space, so two that fit alone cannot together fill the disk.
+var runJob = ConcurrentScratchAdmission.ForConcurrency(options.Concurrency, options.Scratch, RunJobAsync, client.ReleaseForCapacityAsync);
 var healthGate = new object();
 SidecarSession? session = null;
 SessionStatus? lastLoggedStatus = null;
@@ -112,25 +122,8 @@ session = new SidecarSession(client, store, Probe, metrics.Load, Task.Delay,
             else File.Delete(health);
         }
     },
-    runJob: async (pairing, assignment, ct) =>
-    {
-        var required = assignment.RequiredScratchBytes ?? (assignment.SourceBytes is > 0 and <= long.MaxValue / 2 ? assignment.SourceBytes * 2 : long.MaxValue);
-        if (assignment.SourceBytes <= 0 || required <= 0 || FreeBytes() < required)
-        {
-            await client.ReleaseAsync(pairing, assignment.LeaseId, ct);
-            return new JobOutcome(assignment.JobId, false, "Insufficient scratch capacity or invalid source size.", CapacityBlocked: true);
-        }
-        dashboard.Start(assignment);
-        _ = ShowArtworkAsync(pairing, assignment, ct);
-        var succeeded = false;
-        try
-        {
-            var outcome = await runner.RunAsync(pairing, assignment, ct);
-            succeeded = outcome.Delivered;
-            return outcome;
-        }
-        finally { dashboard.Finish(assignment.JobId, succeeded); }
-    }, availableScratchBytes: FreeBytes, refreshCapabilities: cap => NativeWorkerResources.Refresh(cap, options.Scratch));
+    runJob: runJob, availableScratchBytes: FreeBytes, refreshCapabilities: cap => NativeWorkerResources.Refresh(cap, options.Scratch),
+    superResolution: superResolution);
 try
 {
     // A code from the environment is one-time, so it is tried once per process at most.
@@ -186,6 +179,26 @@ finally
     await metricsTask;
     File.Delete(health);
     if (web is not null) await web.StopAsync(CancellationToken.None);
+}
+
+async Task<JobOutcome> RunJobAsync(StoredPairing pairing, Assignment assignment, CancellationToken ct)
+{
+    var required = assignment.RequiredScratchBytes ?? (assignment.SourceBytes is > 0 and <= long.MaxValue / 2 ? assignment.SourceBytes * 2 : long.MaxValue);
+    if (assignment.SourceBytes <= 0 || required <= 0 || FreeBytes() < required)
+    {
+        await client.ReleaseAsync(pairing, assignment.LeaseId, ct);
+        return new JobOutcome(assignment.JobId, false, "Insufficient scratch capacity or invalid source size.", CapacityBlocked: true);
+    }
+    dashboard.Start(assignment);
+    _ = ShowArtworkAsync(pairing, assignment, ct);
+    var succeeded = false;
+    try
+    {
+        var outcome = await runner.RunAsync(pairing, assignment, ct);
+        succeeded = outcome.Delivered;
+        return outcome;
+    }
+    finally { dashboard.Finish(assignment.JobId, succeeded); }
 }
 
 // A recognition aid only: any failure leaves the plain placeholder and costs the job nothing.

@@ -158,6 +158,7 @@ public sealed class SidecarClient(HttpClient http, JobLogSpool? log = null, Devi
             ["maxConcurrency"] = capabilities.MaxConcurrency,
             ["sidecarVersion"] = SidecarBuild.Version,
             ["perceptual"] = capabilities.Perceptual,
+            ["superResolution"] = capabilities.SuperResolution,
         };
 
         using var response = await http.PostAsJsonAsync(
@@ -222,6 +223,7 @@ public sealed class SidecarClient(HttpClient http, JobLogSpool? log = null, Devi
             ["protocolMinimum"] = WorkerProtocol.Minimum,
             ["protocolMaximum"] = WorkerProtocol.Maximum,
             ["perceptual"] = capabilities.Perceptual,
+            ["superResolution"] = capabilities.SuperResolution,
         };
 
         // Only what was actually measured. A machine whose counters could not be read sends
@@ -349,19 +351,21 @@ public sealed class SidecarClient(HttpClient http, JobLogSpool? log = null, Devi
             return;
         }
 
+        var removed = await LeaseWasRemovedAsync(response, cancellationToken);
         throw new SidecarException(
             response.StatusCode switch
             {
                 HttpStatusCode.Conflict => "That lease has lapsed and the job may have been reassigned.",
                 HttpStatusCode.Forbidden => "That lease belongs to another worker.",
                 HttpStatusCode.Unauthorized => "This worker's credential was rejected.",
+                _ when removed => "The job was removed on the server.",
                 _ => $"Renewing the lease failed (HTTP {(int)response.StatusCode}).",
             },
             // Only the answers that say the lease is no longer this worker's are final: the work
             // is void and carrying on would only burn electricity. Everything else is the server
             // having a moment — a 502 from the proxy while the container restarts is the common
             // one, and it used to throw away whatever encode was running at the time.
-            recoverable: response.StatusCode is not (
+            recoverable: !removed && response.StatusCode is not (
                 HttpStatusCode.Conflict or HttpStatusCode.Forbidden or HttpStatusCode.Unauthorized));
     }
 
@@ -458,15 +462,6 @@ public sealed class SidecarClient(HttpClient http, JobLogSpool? log = null, Devi
             recoverable: false);
     }
 
-    /// <summary>
-    /// Offers the server this machine's measurement of the finished candidate, bound to both
-    /// hashes so it can only ever be read as evidence about these exact bytes.
-    ///
-    /// <para>An offer, not a claim. A refusal is not a job failure: the server simply measures for
-    /// itself, which is what it did before any worker could measure at all. So this reports the
-    /// outcome rather than throwing — a candidate that encoded perfectly well must not be handed
-    /// back because the server would not take a score for it.</para>
-    /// </summary>
     public async Task ReportVerificationAsync(
         StoredPairing pairing, Guid leaseId, Optimisarr.Core.Workers.RemoteVerificationEvidence evidence,
         CancellationToken cancellationToken)
@@ -482,6 +477,15 @@ public sealed class SidecarClient(HttpClient http, JobLogSpool? log = null, Devi
             throw new SidecarException($"Full verification evidence was refused (HTTP {(int)response.StatusCode}).", recoverable: false);
     }
 
+    /// <summary>
+    /// Offers the server this machine's measurement of the finished candidate, bound to both
+    /// hashes so it can only ever be read as evidence about these exact bytes.
+    ///
+    /// <para>An offer, not a claim. A refusal is not a job failure: the server simply measures for
+    /// itself, which is what it did before any worker could measure at all. So this reports the
+    /// outcome rather than throwing — a candidate that encoded perfectly well must not be handed
+    /// back because the server would not take a score for it.</para>
+    /// </summary>
     public async Task<bool> ReportQualityAsync(
         StoredPairing pairing,
         Guid leaseId,
@@ -497,8 +501,16 @@ public sealed class SidecarClient(HttpClient http, JobLogSpool? log = null, Devi
         };
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", pairing.Credential);
 
-        using var response = await http.SendAsync(request, cancellationToken);
-        return response.StatusCode == HttpStatusCode.OK;
+        try
+        {
+            using var response = await http.SendAsync(request, cancellationToken);
+            return response.StatusCode == HttpStatusCode.OK;
+        }
+        // An offer the server never heard is one it did not accept.
+        catch (Exception error) when (error is HttpRequestException or OperationCanceledException && !cancellationToken.IsCancellationRequested)
+        {
+            return false;
+        }
     }
 
     /// <summary>Gives a job back, so it returns to the queue at once rather than waiting to lapse.</summary>
@@ -530,6 +542,8 @@ public sealed class SidecarClient(HttpClient http, JobLogSpool? log = null, Devi
         }
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", pairing.Credential);
         using var response = await http.SendAsync(request, cancellationToken);
+        // Nothing is left to hand back once the job was removed on the server.
+        if (await LeaseWasRemovedAsync(response, cancellationToken)) return;
         // A shutdown request must distinguish an acknowledged hand-back from a lease that may
         // still be held. The runner preserves its original failure reason in the returned outcome.
         response.EnsureSuccessStatusCode();
@@ -652,6 +666,13 @@ public sealed class SidecarClient(HttpClient http, JobLogSpool? log = null, Devi
         catch (Exception error) when (error is HttpRequestException or OperationCanceledException or IOException or SidecarException) { }
         finally { _sendingDeviceLog.Release(); }
     }
+
+    /// <summary>
+    /// Whether the server no longer has this lease, because its job was removed. A 404 says so only with
+    /// the server's own code: a proxy answers the same while the container behind it restarts.
+    /// </summary>
+    private static async Task<bool> LeaseWasRemovedAsync(HttpResponseMessage response, CancellationToken cancellationToken) =>
+        response.StatusCode == HttpStatusCode.NotFound && await CodeAsync(response, cancellationToken) == "worker.lease.notFound";
 
     private static async Task<string?> CodeAsync(HttpResponseMessage response, CancellationToken cancellationToken)
     {

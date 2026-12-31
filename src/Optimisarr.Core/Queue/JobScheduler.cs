@@ -1,4 +1,5 @@
 using Optimisarr.Core.Domain;
+using Optimisarr.Core.Workers;
 
 namespace Optimisarr.Core.Queue;
 
@@ -18,7 +19,9 @@ public sealed record QueuedJob(
     /// </summary>
     bool QualityChosen = true,
     MediaKind Kind = MediaKind.Unknown,
-    bool WorkerRequired = false);
+    bool WorkerRequired = false,
+    /// <summary>The engine run this job needs, which only a worker that proved it can take. Null for ordinary work.</summary>
+    SuperResolutionRequirement? SuperResolution = null);
 
 public enum WorkloadLane { Video, NonVideo, Evidence }
 public sealed record ScheduledJob(int Id, WorkloadLane Lane);

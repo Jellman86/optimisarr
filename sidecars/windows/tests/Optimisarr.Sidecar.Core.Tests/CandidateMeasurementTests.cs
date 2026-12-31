@@ -61,10 +61,10 @@ public sealed class CandidateMeasurementTests : IDisposable
 
     private (FakeWorkerServer Server, JobRunner Runner, FakeMeasuringTranscoder Transcoder) Build(
         string? probeOutput = LeadProbe, bool writeLogs = true, HttpStatusCode quality = HttpStatusCode.OK,
-        string? measurementFfmpeg = null)
+        string? measurementFfmpeg = null, TimeSpan? answerLimit = null)
     {
         var server = new FakeWorkerServer(SourceBytes, Sha256(SourceBytes)) { QualityStatus = quality };
-        var http = new HttpClient(server);
+        var http = new HttpClient(server) { Timeout = answerLimit ?? TimeSpan.FromSeconds(100) };
         var transcoder = new FakeMeasuringTranscoder()
         {
             ProbeOutput = probeOutput,
@@ -323,6 +323,18 @@ public sealed class CandidateMeasurementTests : IDisposable
 
         Assert.True(outcome.Delivered);
         Assert.True(server.Completed);
+        Assert.NotNull(server.QualityBody);
+    }
+
+    [Fact]
+    public async Task A_server_that_never_answers_the_evidence_still_gets_its_candidate()
+    {
+        var (server, runner, _) = Build(answerLimit: TimeSpan.FromSeconds(1));
+        server.QualityUnanswered = true;
+
+        var outcome = await runner.RunAsync(Pairing(), Measured(), CancellationToken.None);
+
+        Assert.True(outcome.Delivered, outcome.Detail);
         Assert.NotNull(server.QualityBody);
     }
 
