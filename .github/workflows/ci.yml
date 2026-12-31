@@ -65,7 +65,7 @@ jobs:
       - run: dotnet build Optimisarr.slnx --configuration Release --no-restore -warnaserror
       - run: python3 scripts/check_openapi.py --configuration Release --no-build
       - run: dotnet test Optimisarr.slnx --configuration Release --no-build
-      - name: Verify exact VMAF window seek alignment against pinned FFmpeg 9.1
+      - name: Verify VMAF window seeking and filter paths against pinned FFmpeg 9.1
         run: |
           set -euo pipefail
           vmaf_bin="$RUNNER_TEMP/ffmpeg-vmaf"
@@ -80,7 +80,7 @@ jobs:
           PATH="$vmaf_bin:$PATH" OPTIMISARR_REQUIRE_FFMPEG_VMAF_TESTS=1 \
             dotnet test tests/Optimisarr.Tests/Optimisarr.Tests.csproj \
             --configuration Release --no-build \
-            --filter "FullyQualifiedName~VmafExactWindowSeekFfmpegIntegrationTests" \
+            --filter "FullyQualifiedName~VmafExactWindowSeekFfmpegIntegrationTests|FullyQualifiedName~FfmpegFilterOptionPathIntegrationTests" \
             --logger "trx;LogFileName=vmaf-exact-seek.trx" \
             --results-directory "$RUNNER_TEMP/vmaf-seek-results"
           python3 - "$RUNNER_TEMP/vmaf-seek-results/vmaf-exact-seek.trx" <<'PY'
@@ -92,7 +92,7 @@ jobs:
           failed = int(counters.attrib['failed'])
           executed = int(counters.attrib['executed'])
           skipped = total - executed
-          print(f'VMAF exact-seek integration tests: total={total} passed={passed} failed={failed} skipped={skipped}')
+          print(f'Real FFmpeg tests: total={total} passed={passed} failed={failed} skipped={skipped}')
           if total == 0 or failed != 0 or skipped != 0 or passed != total:
               sys.exit(1)
           PY

@@ -4,6 +4,9 @@ namespace Optimisarr.Tests;
 
 public class FramePairingTests
 {
+    // Long enough for a busy machine to start Python, and shorter than the steady count takes in all.
+    private static readonly TimeSpan StallTimeout = TimeSpan.FromSeconds(2);
+
     [Fact]
     public void Frames_are_paired_by_number_only_when_both_files_hold_the_same_number()
     {
@@ -188,15 +191,17 @@ public class FramePairingTests
         try
         {
             var pidFile = Path.Combine(root, "ffmpeg.pid");
+            var finishedFile = Path.Combine(root, "ffmpeg.finished");
             var ffmpeg = Tool(root, "ffmpeg",
                 "import os, sys, time\n" +
                 $"with open({PyStr(pidFile)}, 'w') as f:\n" +
                 "    f.write(str(os.getpid()))\n" +
                 "sys.stdout.write('frame=0\\nprogress=continue\\n')\n" +
                 "sys.stdout.flush()\n" +
-                "time.sleep(30)\n");
+                "time.sleep(10)\n" +
+                $"open({PyStr(finishedFile)}, 'w').close()\n");
             var ffprobe = Tool(root, "ffprobe", "print('34046')");
-            var check = new TimestampIntegrityCheck(ffprobe, ffmpeg, TimeSpan.FromMilliseconds(600));
+            var check = new TimestampIntegrityCheck(ffprobe, ffmpeg, StallTimeout);
 
             var count = await check.CountCandidateDecodedFramesAsync("/work/a.mkv", VmafAcceleration.Qsv, CancellationToken.None);
 
@@ -204,6 +209,7 @@ public class FramePairingTests
             Assert.True(File.Exists(pidFile));
             var pid = int.Parse(File.ReadAllText(pidFile).Trim());
             Assert.False(IsProcessAlive(pid), $"Stalled ffmpeg process {pid} should have been killed and reaped.");
+            Assert.False(File.Exists(finishedFile), "The stalled ffmpeg ran to its own end instead of being killed.");
         }
         finally { Directory.Delete(root, true); }
     }
@@ -220,11 +226,11 @@ public class FramePairingTests
                 "for frame in (100, 200, 300, 400, 500):\n" +
                 "    sys.stdout.write(f'frame={frame}\\nprogress=continue\\n')\n" +
                 "    sys.stdout.flush()\n" +
-                "    time.sleep(0.20)\n" +
+                "    time.sleep(0.5)\n" +
                 "sys.stdout.write('frame=500\\nprogress=end\\n')\n" +
                 "sys.stdout.flush()\n");
             var ffprobe = Tool(root, "ffprobe", "import sys; sys.exit(1)");
-            var check = new TimestampIntegrityCheck(ffprobe, ffmpeg, TimeSpan.FromMilliseconds(600));
+            var check = new TimestampIntegrityCheck(ffprobe, ffmpeg, StallTimeout);
 
             var count = await check.CountCandidateDecodedFramesAsync("/work/a.mkv", VmafAcceleration.Qsv, CancellationToken.None);
 
