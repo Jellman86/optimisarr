@@ -14,6 +14,18 @@ public sealed record WorkerAvailability(bool RemoteWorkersOn, bool AWorkerCouldT
 {
     public static readonly WorkerAvailability Off = new(false, false);
 
+    /// <summary>The engine proof of each worker that could take work and speaks the super-resolution protocol.</summary>
+    public IReadOnlyList<WorkerSuperResolutionCapabilities> SuperResolution { get; init; } = [];
+
+    /// <summary>
+    /// Whether some worker could take this job. An upscaling job needs one that proved its exact
+    /// engine run; any other worker being online is no reason to hold the job for it.
+    /// </summary>
+    public bool CouldTake(SuperResolutionRequirement? superResolution) =>
+        superResolution is null
+            ? AWorkerCouldTakeWork
+            : SuperResolution.Any(worker => worker.Supports(superResolution));
+
     /// <summary>
     /// A worker "could take work" when it is paired, not revoked, not draining, reports a
     /// concurrency above zero, and has checked in inside the offline threshold.
@@ -33,14 +45,21 @@ public sealed record WorkerAvailability(bool RemoteWorkersOn, bool AWorkerCouldT
         // The liveness comparison runs in memory: SQLite cannot compare a DateTimeOffset column,
         // the same constraint every date filter in the queue works around. Paired workers are
         // few, so the candidate list is cheap to pull.
-        var lastSeen = await db.Workers
+        var candidates = await db.Workers
             .AsNoTracking()
             .Where(worker => worker.RevokedAt == null
                 && worker.DrainRequestedAt == null
                 && worker.MaxConcurrency > 0
                 && worker.LastSeenAt != null)
-            .Select(worker => worker.LastSeenAt)
+            .Select(worker => new { worker.LastSeenAt, worker.ProtocolVersion, worker.SuperResolutionCapabilitiesJson })
             .ToListAsync(cancellationToken);
-        return new WorkerAvailability(true, lastSeen.Any(seen => WorkerLiveness.IsOnline(seen, nowUtc)));
+        var online = candidates.Where(worker => WorkerLiveness.IsOnline(worker.LastSeenAt, nowUtc)).ToList();
+        return new WorkerAvailability(true, online.Count > 0)
+        {
+            SuperResolution = [.. online
+                .Where(worker => worker.ProtocolVersion >= WorkerProtocol.SuperResolutionVersion)
+                .Select(worker => WorkerCapabilityMapping.ReadSuperResolution(worker.SuperResolutionCapabilitiesJson))
+                .OfType<WorkerSuperResolutionCapabilities>()],
+        };
     }
 }

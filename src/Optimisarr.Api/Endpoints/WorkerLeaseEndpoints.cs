@@ -57,7 +57,9 @@ internal sealed record AssignmentDto(
     string? AudioEncoder = null,
     RemotePerceptualSearchStep? PerceptualSearch = null,
     string? ImageEncoder = null,
-    long? RequiredScratchBytes = null);
+    long? RequiredScratchBytes = null,
+    /// <summary>The engine run and its FFmpeg stages, from protocol 18. Null for every other job.</summary>
+    RemoteSuperResolutionAssignment? SuperResolution = null);
 
 internal sealed record SizeBudgetExceededRequest(long ObservedBytes);
 internal sealed record SizeBudgetUndershotRequest(long ObservedBytes);
@@ -288,10 +290,7 @@ internal static class WorkerLeaseEndpoints
                 }
                 recordedOtherProblemThisPoll = true;
             }
-            // Super-resolution work never leaves this server; one read per claim poll is enough
-            // to keep it that way for every candidate below.
-            var superResolutionEngineEnabled =
-                (await settings.GetSuperResolutionOptionsAsync(cancellationToken)).Enabled;
+            var serverSuperResolution = await settings.GetSuperResolutionOptionsAsync(cancellationToken);
 
             // Keep the queue projection light, and scan bounded batches until an assignment is
             // found. A batch is a loading limit, never a visibility limit: cleanup, incompatible
@@ -421,7 +420,8 @@ internal static class WorkerLeaseEndpoints
                     // preparation would refuse anyway from what is already loaded, so a queue of
                     // local-only or remux jobs does not cost an ffprobe per candidate per poll.
                     // Preparation repeats these refusals itself; this is only the cheap first pass.
-                    if (!PlausiblyOfferable(job, capabilities, encoderMode, superResolutionEngineEnabled))
+                    var superResolution = SuperResolutionNeed(job, serverSuperResolution);
+                    if (!PlausiblyOfferable(job, capabilities, encoderMode, superResolution))
                     {
                         skipped++;
                         lastReason = "Queued work includes jobs this worker cannot encode or that must run on this server.";
@@ -465,7 +465,12 @@ internal static class WorkerLeaseEndpoints
                     if (effectiveAvailableStagingBytes is { } preAvailableStaging)
                     {
                         long preRequiredStagingBytes;
-                        if (job.Type == JobType.Normal)
+                        if (superResolution is not null)
+                        {
+                            preRequiredStagingBytes = CandidateUploadBudget.EstimatedSuperResolutionCandidateBytes(
+                                job.MediaFile.SizeBytes, superResolution.Scale);
+                        }
+                        else if (job.Type == JobType.Normal)
                         {
                             var preMax = SizeBudget.MaxCandidateBytes(
                                 job.MediaFile.SizeBytes,
@@ -531,11 +536,14 @@ internal static class WorkerLeaseEndpoints
 
                     var requiredProtocol = WorkerProtocol.MinimumForAssignment(assignment.Arguments, assignment.Kind, assignment.VmafModel,
                         assignment.Quality is not null || assignment.Search is not null, assignment.FullVerification?.SoundtrackQuality is not null, assignment.FullVerification?.CountVideoFrames == true, assignment.PerceptualSearch is not null,
-                        assignment.FullVerification?.SoundtrackQuality?.DownmixToStereo == true);
+                        assignment.FullVerification?.SoundtrackQuality?.DownmixToStereo == true,
+                        superResolution: assignment.SuperResolution is not null);
                     if (worker.ProtocolVersion < requiredProtocol)
                     {
                         skipped++;
-                        lastReason = requiredProtocol == WorkerProtocol.AmfConstantQualityVersion
+                        lastReason = requiredProtocol == WorkerProtocol.SuperResolutionVersion
+                            ? "Super-resolution requires an updated sidecar (protocol 18)."
+                            : requiredProtocol == WorkerProtocol.AmfConstantQualityVersion
                             ? "AMD AMF encoding requires an updated sidecar (protocol 16)."
                             : requiredProtocol == WorkerProtocol.KeyframeIntervalVersion
                             ? "This library's keyframe interval requires an updated sidecar (protocol 15)."
@@ -573,7 +581,9 @@ internal static class WorkerLeaseEndpoints
                     var maximumOutputBytes = SizeBudget.MaxCandidateBytes(assignment.SourceBytes ?? job.MediaFile.SizeBytes,
                         assignment.Verification.RequireSizeReduction, job.Type is JobType.Preview or JobType.Calibration,
                         assignment.Verification.MinimumSizeSavingPercent);
-                    var requiredStagingBytes = Math.Max(1L, maximumOutputBytes ?? assignment.SourceBytes ?? job.MediaFile.SizeBytes);
+                    var requiredStagingBytes = assignment.SuperResolution is { } upscale
+                        ? CandidateUploadBudget.EstimatedSuperResolutionCandidateBytes(assignment.SourceBytes ?? job.MediaFile.SizeBytes, upscale.Scale)
+                        : Math.Max(1L, maximumOutputBytes ?? assignment.SourceBytes ?? job.MediaFile.SizeBytes);
                     if (effectiveAvailableStagingBytes is { } availableStaging)
                     {
                         var stagingDecision = CandidateUploadBudget.CheckFreeSpace(
@@ -595,12 +605,16 @@ internal static class WorkerLeaseEndpoints
                         }
                     }
 
-                    var scratchBytes = WorkerScratchBudget.RequiredBytes(assignment.SourceBytes ?? job.MediaFile.SizeBytes, maximumOutputBytes, assignment.PerceptualSearch?.Contract);
+                    var scratchBytes = assignment.SuperResolution?.RequiredScratchBytes
+                        ?? WorkerScratchBudget.RequiredBytes(assignment.SourceBytes ?? job.MediaFile.SizeBytes, maximumOutputBytes, assignment.PerceptualSearch?.Contract);
                     if (scratchBytes is null)
                     {
                         skipped++; lastReason = "A bounded working-space requirement could not be calculated for this job.";
                         continue;
                     }
+                    // The server measures an upscaled candidate itself, so its worker needs no VMAF.
+                    var workerMeasuresVmaf = assignment.SuperResolution is null
+                        && assignment.Verification.RequiresVmaf(assignment.Kind, true);
                     var requirements = new JobRequirements(
                         VideoEncoder: assignment.VideoEncoder,
                         // Null when the audio is copied. When the command names one it has to be
@@ -610,10 +624,11 @@ internal static class WorkerLeaseEndpoints
                         // Named only when the command actually uses one, and then it must be proved.
                         HardwareDecoder: assignment.HardwareDecoder,
                         // Only a job whose policy will judge VMAF needs a worker that can score it.
-                        Vmaf: assignment.Verification.RequiresVmaf(assignment.Kind, true) ? VmafCapability.Cpu : VmafCapability.None,
+                        Vmaf: workerMeasuresVmaf ? VmafCapability.Cpu : VmafCapability.None,
                         ScratchBytes: scratchBytes.Value,
                         Kind: assignment.Kind, ImageEncoder: assignment.ImageEncoder,
-                        PerceptualSearch: assignment.PerceptualSearch is not null);
+                        PerceptualSearch: assignment.PerceptualSearch is not null,
+                        SuperResolution: assignment.SuperResolution?.Requirement);
 
                     var match = WorkerCapabilityMatcher.Match(capabilities, requirements);
                     if (!match.Accepted)
@@ -750,6 +765,10 @@ internal static class WorkerLeaseEndpoints
                             job.EffectiveVideoQuality = assignment.EffectiveVideoQuality;
                             job.VideoQualityMode = assignment.VideoQualityMode;
                             job.VmafModel = assignment.VmafModel;
+                            // Set on every claim, so an ordinary attempt is not held for review as an
+                            // upscale because of the attempt before it.
+                            job.SuperResolutionApplied = assignment.SuperResolution is not null;
+                            job.SuperResolutionRun = assignment.SuperResolution?.OptionsFor(string.Empty, string.Empty).RunDescription;
 
                             if (WorkerProblems.IsStagingStorageProblem(worker.LastProblem))
                             {
@@ -798,7 +817,7 @@ internal static class WorkerLeaseEndpoints
                                 assignment.Arguments,
                                 assignment.OutputExtension,
                                 new QualityRequirementDto(
-                                    policy.RequiresVmaf(assignment.Kind, true),
+                                    workerMeasuresVmaf,
                                     assignment.VmafModel,
                                     policy.VmafFrameSubsample,
                                     policy.ClipVmafEnabled,
@@ -814,7 +833,8 @@ internal static class WorkerLeaseEndpoints
                                 new WorkerMediaInfo(job.MediaFile.VideoCodec, job.MediaFile.Width, job.MediaFile.Height,
                                     assignment.SourceDurationSeconds ?? job.MediaFile.DurationSeconds, job.MediaFile.Container, job.MediaFile.AudioCodecs,
                                     job.MediaFile.PixelFormat), assignment.Kind, assignment.AudioEncoder, assignment.PerceptualSearch, assignment.ImageEncoder,
-                                assignment.PerceptualSearch is null ? null : scratchBytes));
+                                assignment.PerceptualSearch is null && assignment.SuperResolution is null ? null : scratchBytes,
+                                assignment.SuperResolution));
                         }, cancellationToken);
                     }
                     finally
@@ -1686,19 +1706,21 @@ internal static class WorkerLeaseEndpoints
     /// which remains the authority.
     /// </summary>
     private static bool PlausiblyOfferable(
-        Job job, WorkerCapabilities capabilities, EncoderMode encoderMode, bool superResolutionEngineEnabled)
+        Job job, WorkerCapabilities capabilities, EncoderMode encoderMode, SuperResolutionRequirement? superResolution)
     {
         var media = job.MediaFile!;
         var library = media.Library;
         if (job.Type != JobType.Normal && media.MediaKind != MediaKind.Video) return false;
-        // Super-resolution work is server-only even under an "anywhere" placement: the engine
-        // works on the server's frames and a worker lease carries only ffmpeg arguments, so an
-        // offered job would come back as an ordinary source-sized encode that silently replaces
-        // the original without the upscaling that was asked for.
+        // A worker without the matching proof must never see an upscaling job: at best it would hand
+        // back an ordinary source-sized encode.
+        if (superResolution is not null
+            && (capabilities.ProtocolVersion < WorkerProtocol.SuperResolutionVersion
+                || capabilities.SuperResolution?.Supports(superResolution) != true))
+        {
+            return false;
+        }
         if (library is not null
             && (!WorkPlacementPolicy.MayRunOnWorker(library.WorkPlacement)
-                || SuperResolutionRouting.Applies(superResolutionEngineEnabled, library.SuperResolutionEnabled,
-                    media.MediaKind, replaceBound: job.Type == JobType.Normal)
                 || VideoFieldOrder.Deinterlaces(library.DeinterlaceVideo, media.FieldOrder)
                 || NoiseReductionFilter.KeepsOnServer(library.NoiseReduction, media.MediaKind)
                 || AudioTarget.KeepsOnServer(library.AudioTargetCodec, media.MediaKind)))
@@ -1724,13 +1746,22 @@ internal static class WorkerLeaseEndpoints
                 AudioTarget.Resolve(rules.TargetAudioCodec).Encoder, StringComparer.OrdinalIgnoreCase);
         var targetCodec = rules.TargetVideoCodec;
         return targetCodec is not null
-            && WorkerEncoderCatalogue.Select(
-                targetCodec,
-                encoderMode,
-                capabilities.VideoEncoders,
-                capabilities.ProtocolVersion,
-                avoidIntelQsv: job.AvoidIntelQsv).Succeeded;
+            && (superResolution is not null
+                ? WorkerEncoderCatalogue.SelectForSuperResolution(
+                    targetCodec, encoderMode, capabilities.VideoEncoders, capabilities.ProtocolVersion)
+                : WorkerEncoderCatalogue.Select(
+                    targetCodec,
+                    encoderMode,
+                    capabilities.VideoEncoders,
+                    capabilities.ProtocolVersion,
+                    avoidIntelQsv: job.AvoidIntelQsv)).Succeeded;
     }
+
+    private static SuperResolutionRequirement? SuperResolutionNeed(Job job, SuperResolutionOptions server) =>
+        job.MediaFile is { Library: { } library } media
+            ? QueueDispatcher.SuperResolutionNeed(server, library.SuperResolutionEnabled, library.SuperResolutionEngine,
+                library.SuperResolutionModel, library.SuperResolutionScale, media.MediaKind, replaceBound: job.Type == JobType.Normal)
+            : null;
 
     private static async Task<long> ComputeCommittedStagingBytesAsync(
         OptimisarrDbContext db,
@@ -1742,6 +1773,8 @@ internal static class WorkerLeaseEndpoints
             .Select(lease => new
             {
                 lease.MaxCandidateBytes,
+                // Only an upscaling lease needs its frozen plan read back, for the scale.
+                UpscalingWorkJson = lease.Job != null && lease.Job.SuperResolutionApplied ? lease.VerificationWorkJson : null,
                 JobSourceBytes = lease.Job != null ? lease.Job.SourceSizeBytes : null,
                 MediaSizeBytes = lease.Job != null && lease.Job.MediaFile != null ? lease.Job.MediaFile.SizeBytes : 0L,
                 lease.ResultUploadPath,
@@ -1753,7 +1786,9 @@ internal static class WorkerLeaseEndpoints
         foreach (var lease in heldLeases)
         {
             var sourceBytes = lease.JobSourceBytes is > 0 ? lease.JobSourceBytes.Value : lease.MediaSizeBytes;
-            var estimatedTotal = lease.MaxCandidateBytes ?? sourceBytes;
+            var estimatedTotal = lease.UpscalingWorkJson is { } work && WorkerResultEndpoints.SuperResolutionScale(work) is { } scale
+                ? CandidateUploadBudget.EstimatedSuperResolutionCandidateBytes(sourceBytes, scale)
+                : lease.MaxCandidateBytes ?? sourceBytes;
             if (estimatedTotal <= 0) continue;
             var alreadyStaged = lease.ResultUploadSealedBytes ?? WorkerResultEndpoints.SafeStagedBytes(lease.ResultUploadPath);
             var remaining = Math.Max(0L, estimatedTotal - Math.Max(0L, alreadyStaged));

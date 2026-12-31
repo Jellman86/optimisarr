@@ -79,6 +79,19 @@ internal static partial class WorkerResultEndpoints
     internal static CandidateUploadBudget? ResolveBudget(Job job, JobLease lease) =>
         CandidateUploadBudget.Compute(BuildUploadContract(job, lease));
 
+    /// <summary>The scale a lease's frozen work upscales by, or null for ordinary work.</summary>
+    internal static int? SuperResolutionScale(string verificationWorkJson)
+    {
+        try
+        {
+            return JsonSerializer.Deserialize<QueueDispatcher.JobWork?>(verificationWorkJson, WorkJsonOptions)?.SuperResolution?.Options.Scale;
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
     private static CandidateUploadContract BuildUploadContract(Job job, JobLease lease)
     {
         var fallbackSourceBytes = ResolveFallbackSourceBytes(job);
@@ -107,7 +120,8 @@ internal static partial class WorkerResultEndpoints
                         DurationSeconds: frozen.DurationSeconds ?? frozen.Original.DurationSeconds ?? job.MediaFile?.DurationSeconds,
                         Width: frozen.SourcePicture?.Width ?? job.MediaFile?.Width,
                         Height: frozen.SourcePicture?.Height ?? job.MediaFile?.Height,
-                        FrameRate: frozen.VideoFrameRate ?? DeriveFallbackFrameRate(job.MediaFile));
+                        FrameRate: frozen.VideoFrameRate ?? DeriveFallbackFrameRate(job.MediaFile),
+                        SuperResolutionScale: frozen.SuperResolution?.Options.Scale);
                 }
             }
             catch (JsonException)

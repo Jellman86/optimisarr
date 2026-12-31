@@ -39,7 +39,8 @@ public sealed record Assignment(
     string? AudioEncoder = null,
     Optimisarr.Core.Workers.RemotePerceptualSearchStep? PerceptualSearch = null,
     string? ImageEncoder = null,
-    long? RequiredScratchBytes = null)
+    long? RequiredScratchBytes = null,
+    Optimisarr.Core.Workers.RemoteSuperResolutionAssignment? SuperResolution = null)
 {
     public string? RefuseMediaContract()
     {
@@ -74,7 +75,21 @@ public sealed record Assignment(
             }
             catch (ArgumentException) { return "The native search or frozen encoder command is unsupported."; }
         }
-        return null;
+        return SuperResolution is null ? null : RefuseSuperResolution(SuperResolution);
+    }
+
+    /// <summary>
+    /// An upscaled candidate has no same-size original to measure against here, so the server keeps every
+    /// quality check and the job asks this worker for none.
+    /// </summary>
+    private string? RefuseSuperResolution(Optimisarr.Core.Workers.RemoteSuperResolutionAssignment work)
+    {
+        if (Kind != MediaKind.Video || Search is not null || PerceptualSearch is not null || FullVerification is not null || Quality.Measure)
+            return "Super-resolution work cannot carry a quality search or a measurement.";
+        if (!Optimisarr.Core.Workers.WorkerEncoderCatalogue.IsSuperResolutionEncoder(VideoEncoder))
+            return $"'{VideoEncoder}' cannot encode upscaled pictures.";
+        if (work.Refusal(SourceBytes) is { } refusal) return refusal;
+        return RequiredScratchBytes == work.RequiredScratchBytes ? null : "The assignment does not reserve its super-resolution workspace.";
     }
 
     public string Encoder => Kind == MediaKind.Image ? ImageEncoder ?? "Unknown image encoder"

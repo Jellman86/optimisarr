@@ -22,7 +22,8 @@ internal static class WorkerCapabilityMapping
         worker.MaxConcurrency,
         worker.SidecarVersion,
         worker.ProtocolVersion,
-        ReadPerceptual(worker.PerceptualCapabilitiesJson));
+        ReadPerceptual(worker.PerceptualCapabilitiesJson),
+        ReadSuperResolution(worker.SuperResolutionCapabilitiesJson));
 
     internal static readonly JsonSerializerOptions PerceptualJson = new(JsonSerializerDefaults.Web);
 
@@ -35,6 +36,21 @@ internal static class WorkerCapabilityMapping
         try
         {
             var proof = JsonSerializer.Deserialize<WorkerPerceptualCapabilities>(json, PerceptualJson);
+            return proof?.Valid() == true ? proof : null;
+        }
+        catch (JsonException) { return null; }
+    }
+
+    internal static string? WriteSuperResolution(WorkerSuperResolutionCapabilities? proof) =>
+        proof is null ? null : JsonSerializer.Serialize(proof, PerceptualJson);
+
+    /// <summary>Anything unreadable is no proof at all, so the worker is simply not offered upscaling work.</summary>
+    internal static WorkerSuperResolutionCapabilities? ReadSuperResolution(string? json)
+    {
+        if (string.IsNullOrWhiteSpace(json)) return null;
+        try
+        {
+            var proof = JsonSerializer.Deserialize<WorkerSuperResolutionCapabilities>(json, PerceptualJson);
             return proof?.Valid() == true ? proof : null;
         }
         catch (JsonException) { return null; }

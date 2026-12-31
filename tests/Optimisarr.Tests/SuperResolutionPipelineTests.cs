@@ -1,6 +1,6 @@
 using System.Diagnostics;
-using Optimisarr.Api.Queue;
 using Optimisarr.Core.Queue;
+using Optimisarr.Core.SuperResolution;
 
 namespace Optimisarr.Tests;
 

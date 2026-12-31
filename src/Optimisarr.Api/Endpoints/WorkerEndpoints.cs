@@ -94,7 +94,9 @@ internal sealed record PairRequest(
     /// pairs; it is recorded and displayed, never used to decide what a worker may be offered.
     /// </summary>
     string? SidecarVersion = null,
-    WorkerPerceptualCapabilities? Perceptual = null);
+    WorkerPerceptualCapabilities? Perceptual = null,
+    /// <summary>Super-resolution engines proved by a real upscale. An older sidecar omits it.</summary>
+    WorkerSuperResolutionCapabilities? SuperResolution = null);
 
 /// <summary>The credential, returned exactly once. Optimisarr keeps only its fingerprint.</summary>
 internal sealed record PairResponse(int WorkerId, string Credential, int ProtocolVersion);
@@ -135,7 +137,9 @@ internal sealed record HeartbeatRequest(
     int? ProtocolMinimum = null,
     int? ProtocolMaximum = null,
     /// <summary>Fresh native-tool proof. Omission clears earlier proof after an upgrade or downgrade.</summary>
-    WorkerPerceptualCapabilities? Perceptual = null);
+    WorkerPerceptualCapabilities? Perceptual = null,
+    /// <summary>Fresh super-resolution proof. Omission clears earlier proof, as above.</summary>
+    WorkerSuperResolutionCapabilities? SuperResolution = null);
 
 /// <summary>
 /// The acknowledgement. Carries the interval so a sidecar paces itself from the control plane
@@ -247,6 +251,8 @@ internal static class WorkerEndpoints
 
             if (request.Perceptual is not null && !request.Perceptual.Valid())
                 return ApiErrors.BadRequest("worker.perceptual.invalid", "Native quality capabilities are malformed or exceed their bounds.");
+            if (request.SuperResolution is not null && !request.SuperResolution.Valid())
+                return ApiErrors.BadRequest("worker.superResolution.invalid", "Super-resolution capabilities are malformed or exceed their bounds.");
 
             var name = string.IsNullOrWhiteSpace(request.Name) ? "Unnamed worker" : request.Name.Trim();
             var credential = WorkerCredential.Issue();
@@ -262,6 +268,7 @@ internal static class WorkerEndpoints
                 AudioEncoders = Join(request.AudioEncoders),
                 HardwareDecoders = Join(request.HardwareDecoders),
                 PerceptualCapabilitiesJson = WorkerCapabilityMapping.WritePerceptual(request.Perceptual),
+                SuperResolutionCapabilitiesJson = WorkerCapabilityMapping.WriteSuperResolution(request.SuperResolution),
                 Vmaf = vmaf,
                 FreeScratchBytes = Math.Max(0, request.FreeScratchBytes),
                 MaxConcurrency = Math.Max(0, request.MaxConcurrency),
@@ -321,10 +328,13 @@ internal static class WorkerEndpoints
                 return ApiErrors.Conflict("worker.protocol.incompatible", negotiation.Reason!);
             if (request.Perceptual is not null && !request.Perceptual.Valid())
                 return ApiErrors.BadRequest("worker.perceptual.invalid", "Native quality capabilities are malformed or exceed their bounds.");
+            if (request.SuperResolution is not null && !request.SuperResolution.Valid())
+                return ApiErrors.BadRequest("worker.superResolution.invalid", "Super-resolution capabilities are malformed or exceed their bounds.");
             worker.ProtocolVersion = negotiation.AgreedVersion;
             // New native proof must be sent afresh. An old client or a failed launch probe must
             // not inherit tools or encoders that the previous installation once proved.
             worker.PerceptualCapabilitiesJson = WorkerCapabilityMapping.WritePerceptual(request.Perceptual);
+            worker.SuperResolutionCapabilitiesJson = WorkerCapabilityMapping.WriteSuperResolution(request.SuperResolution);
 
             // Stamped from the server's clock, never from the request, so a sidecar with a wrong
             // or dishonest clock cannot claim to have been alive.

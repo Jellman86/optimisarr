@@ -67,6 +67,48 @@ public sealed class MigrationTests : IDisposable
     }
 
     [Fact]
+    public async Task Worker_super_resolution_proof_is_added_without_losing_paired_workers_or_their_leases()
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(_dbPath)!);
+        var options = new DbContextOptionsBuilder<OptimisarrDbContext>().UseSqlite($"Data Source={_dbPath};Pooling=False").Options;
+        await using var db = new OptimisarrDbContext(options);
+        var migrator = db.Database.GetService<Microsoft.EntityFrameworkCore.Migrations.IMigrator>();
+        await migrator.MigrateAsync("20261229081704_DropDiagnosticCaptureTables");
+        await db.Database.ExecuteSqlRawAsync("""
+            INSERT INTO Workers (Id, Name, OperatingSystem, Architecture, ProtocolVersion, VideoEncoders,
+                AudioEncoders, HardwareDecoders, SidecarVersion, Vmaf, FreeScratchBytes, MaxConcurrency, PairedAt)
+            VALUES (1, 'Protocol 17 worker', 'windows', 'x64', 17, 'hevc_nvenc', '', '', '', 'Cpu', 1024, 1, '2026-12-30T00:00:00+00:00');
+            INSERT INTO Libraries (Id, Name, Path, MediaType, RuleProfile, Enabled, CreatedAt, UpdatedAt)
+            VALUES (1, 'Films', 'fixtures', 'Film', 'ConservativeHevc', 1, '2026-12-30T00:00:00+00:00', '2026-12-30T00:00:00+00:00');
+            INSERT INTO MediaFiles (Id, LibraryId, Path, RelativePath, SizeBytes, ModifiedAt, DiscoveredAt, UpdatedAt, Status, MediaKind)
+            VALUES (1, 1, 'fixtures/a.mkv', 'a.mkv', 0, '2026-12-30T00:00:00+00:00', '2026-12-30T00:00:00+00:00',
+                '2026-12-30T00:00:00+00:00', 'Discovered', 'Video');
+            INSERT INTO Jobs (Id, MediaFileId, LibraryId, Status, Type, Priority, Progress, Attempt,
+                ExecutionAttempt, QualityRetryCount, BypassSizePreflight, IgnoreMediaActivity, PreferSoftwareDecode, EnqueuedAt, UpdatedAt)
+            VALUES (1, 1, 1, 'Leased', 'Normal', 0, 0, 0, 0, 0, 0, 0, 0, '2026-12-30T00:00:00+00:00', '2026-12-30T00:00:00+00:00');
+            INSERT INTO JobLeases (Id, JobId, WorkerId, ExecutionAttempt, AcquiredAt, ExpiresAt, State)
+            VALUES ('11111111-1111-1111-1111-111111111111', 1, 1, 0, '2026-12-30T00:00:00+00:00', '2026-12-31T00:00:00+00:00', 'Held');
+            """);
+
+        // Rebuilding the table runs outside a transaction, so a server stopped halfway could not start again.
+        Assert.DoesNotContain("ef_temp", migrator.GenerateScript("20261229081704_DropDiagnosticCaptureTables", "20261231085848_AddWorkerSuperResolutionCapabilities"));
+        await migrator.MigrateAsync();
+        await migrator.MigrateAsync();
+
+        var worker = await db.Workers.SingleAsync();
+        Assert.Equal((17, "hevc_nvenc"), (worker.ProtocolVersion, worker.VideoEncoders));
+        Assert.Null(worker.SuperResolutionCapabilitiesJson);
+        Assert.Equal(1, await db.JobLeases.CountAsync());
+        worker.SuperResolutionCapabilitiesJson = "{\"engines\":[]}";
+        await db.SaveChangesAsync();
+        foreach (var refused in new[] { "not-json", "{\"padding\":\"" + new string('x', 16384) + "\"}" })
+        {
+            worker.SuperResolutionCapabilitiesJson = refused;
+            await Assert.ThrowsAsync<DbUpdateException>(() => db.SaveChangesAsync());
+        }
+    }
+
+    [Fact]
     public async Task Quality_first_migration_preserves_fixed_libraries_and_is_idempotent()
     {
         Directory.CreateDirectory(Path.GetDirectoryName(_dbPath)!);

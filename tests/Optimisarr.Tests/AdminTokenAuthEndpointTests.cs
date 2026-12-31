@@ -19,6 +19,7 @@ using Optimisarr.Core.Calibration;
 using Optimisarr.Core.Domain;
 using Optimisarr.Core.Library;
 using Optimisarr.Core.Queue;
+using Optimisarr.Core.SuperResolution;
 using Optimisarr.Core.Verification;
 using Optimisarr.Data;
 
@@ -1449,6 +1450,8 @@ public sealed class AdminTokenAuthEndpointTests
                 services.AddSingleton<ICalibrationRandomizer, FixedCalibrationRandomizer>();
                 services.AddSingleton<IMediaProbeService, CalibrationMediaProbe>();
                 services.AddSingleton<IWorkerSampleSource, FixtureWorkerSampleSource>();
+                services.RemoveAll<ISuperResolutionSourceProbe>();
+                services.AddSingleton<ISuperResolutionSourceProbe, NamedSuperResolutionSource>();
                 services.AddSingleton<ISourceWindowBytesProbe, FixedSourceWindowBytes>();
                 foreach (var preflight in services
                     .Where(service => service.ServiceType == typeof(ISourceTimelinePreflight))
@@ -1469,6 +1472,29 @@ public sealed class AdminTokenAuthEndpointTests
 
         /// <summary>A source file with this name reports a picture stream that stops well short of its audio.</summary>
         public const string ShortPictureFileName = "short-picture.mkv";
+
+        /// <summary>An upscaling source is a plain 1080p picture unless its file name says otherwise.</summary>
+        private sealed class NamedSuperResolutionSource : ISuperResolutionSourceProbe
+        {
+            public Task<SuperResolutionSource> ProbeAsync(string path, bool deinterlaced, CancellationToken cancellationToken)
+            {
+                var name = Path.GetFileName(path);
+                var pixelFormat = name.Contains("full-chroma", StringComparison.Ordinal) ? "yuv444p" : "yuv420p";
+                var fonts = name.Contains("fonts", StringComparison.Ordinal)
+                    ? """,{"codec_type":"attachment"},{"codec_type":"attachment"}"""
+                    : string.Empty;
+                return Task.FromResult(SuperResolutionSource.Parse($$"""
+                    {
+                      "streams": [{
+                        "codec_type": "video", "pix_fmt": "{{pixelFormat}}", "height": 1080,
+                        "r_frame_rate": "24000/1001", "avg_frame_rate": "24000/1001",
+                        "color_space": "bt709", "color_range": "tv"
+                      }{{fonts}}],
+                      "format": { "start_time": "0" }
+                    }
+                    """, deinterlaced));
+            }
+        }
 
         private sealed class NamedShortPicturePreflight : ISourceTimelinePreflight
         {

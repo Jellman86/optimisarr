@@ -65,7 +65,8 @@ subtitle conversion to Matroska requires protocol 4. MP4 timing corrections and 
 [keyframe interval](configuration.md#keyframe-interval) require protocol 15, and so do all
 VideoToolbox encodes, which always set one; an older Mac worker keeps receiving work for its other
 encoders. AMD AMF encodes require
-protocol 16; an older worker that proved AMF keeps receiving work for its other encoders. Unsupported commands are
+protocol 16; an older worker that proved AMF keeps receiving work for its other encoders.
+[AI super-resolution](super-resolution.md#on-a-remote-worker) requires protocol 18 on Windows or Linux. Unsupported commands are
 held before a lease is issued, rather than sent to the worker to fail.
 
 When upgrading from 0.2.24, update the sidecars alongside the server. With **Verify entirely on the
@@ -78,8 +79,9 @@ Pairing is retained, and the updated protocol is negotiated on heartbeat.
 
 ## Choose where a library runs
 
-Whatever the placement, super-resolution and [deinterlacing](configuration.md#interlaced-video) jobs
-run on the server.
+Whatever the placement, [deinterlacing](configuration.md#interlaced-video) jobs run on the server.
+[AI super-resolution](super-resolution.md#on-a-remote-worker) follows the placement, but only a Windows
+or Linux worker that has proved the engine and model on its own GPU is offered it.
 
 ### RAM storage and GPU processing
 
@@ -105,10 +107,11 @@ drive unless an administrator accepts that risk; see
 It takes one job at a time unless `OPTIMISARR_SIDECAR_CONCURRENCY` allows up to four; see
 [running more than one job](../../sidecars/windows/README.md#running-more-than-one-job-at-a-time).
 Each concurrent job holds its working-space estimate, so jobs that fit alone but not together are
-handed back rather than started.
+handed back rather than started. What a running job has already written counts as well, so fewer may
+run side by side than the free space suggests.
 
-The Linux container uses `/work`, backed by disk or an operator-mounted bounded tmpfs. It has no
-automatic disk fallback or shared RAM reservation manager; see
+The Linux container uses `/work`, backed by disk or an operator-mounted bounded tmpfs. Concurrent jobs
+hold their working space there in the same way. It has no automatic disk fallback; see
 [Linux RAM storage](linux-sidecar.md#optional-ram-working-storage).
 
 GPU encoding does not require RAM working storage. Windows can keep CUDA-decoded frames on the

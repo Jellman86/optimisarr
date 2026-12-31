@@ -20,7 +20,9 @@ public sealed record SuperResolutionOptions(
     string Device,
     string BinaryPath,
     string ModelsPath,
-    string EngineId = "realcugan")
+    string EngineId = "realcugan",
+    int? TileSize = null,
+    string? ThreadSpec = null)
 {
     /// <summary>The engine these settings configure.</summary>
     [JsonIgnore]
@@ -130,6 +132,44 @@ public sealed record SuperResolutionOptions(
                 $"The {Engine.Name} engine has no CPU mode. Choose Automatic or a Vulkan GPU in the super-resolution settings."));
         }
 
+        if (TileSize is { } tile && (tile < 32 || tile > 4096))
+        {
+            errors.Add(new SuperResolutionValidationError(
+                "superResolution.tileSize",
+                "Tile size must be between 32 and 4096 pixels, or unset to use the engine default."));
+        }
+
+        if (!string.IsNullOrWhiteSpace(ThreadSpec) && !IsValidThreadSpec(ThreadSpec))
+        {
+            errors.Add(new SuperResolutionValidationError(
+                "superResolution.threadSpec",
+                "Thread specification must be load:proc:save with counts between 1 and 32 (for example 1:2:2)."));
+        }
+
         return errors;
+    }
+
+    public static bool IsValidThreadSpec(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            return false;
+        }
+        var parts = value.Split(':');
+        if (parts.Length != 3)
+        {
+            return false;
+        }
+        foreach (var part in parts)
+        {
+            if (!int.TryParse(part, System.Globalization.NumberStyles.None,
+                    System.Globalization.CultureInfo.InvariantCulture, out var count)
+                || count is < 1 or > 32
+                || part != count.ToString(System.Globalization.CultureInfo.InvariantCulture))
+            {
+                return false;
+            }
+        }
+        return true;
     }
 }

@@ -23,7 +23,8 @@ public sealed record SidecarCapabilities(
     VmafCapability Vmaf,
     long FreeScratchBytes,
     int MaxConcurrency,
-    Optimisarr.Core.Workers.WorkerPerceptualCapabilities? Perceptual = null)
+    Optimisarr.Core.Workers.WorkerPerceptualCapabilities? Perceptual = null,
+    Optimisarr.Core.Workers.WorkerSuperResolutionCapabilities? SuperResolution = null)
 {
     /// <summary>What a machine with no FFmpeg reports: nothing, and no capacity to take work.</summary>
     public static SidecarCapabilities Nothing(string name, string platform = "windows") => new(

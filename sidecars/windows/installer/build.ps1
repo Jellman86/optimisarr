@@ -30,6 +30,7 @@ try {
     # is not evidence that a redistributable binary matches the pinned archive.
     & (Join-Path $PSScriptRoot '..\scripts\fetch-ffmpeg.ps1') -Destination $payload -Force
     Assert-Exit 'Media tool staging'
+    & (Join-Path $PSScriptRoot '..\scripts\fetch-upscalers.ps1') -Destination $payload
     $audioBuild = Join-Path $work 'audio-quality-build'
     $audioInstall = Join-Path $work 'audio-quality-install'
     cmake -S (Join-Path $repo 'tools\audio-quality-native') -B $audioBuild -A x64
@@ -94,7 +95,14 @@ Pinned source and wrapper build: https://github.com/Jellman86/optimisarr/tree/ma
 FFmpeg: GPL build pinned in BUILD-INFO.txt. Copyright the FFmpeg contributors.
 ExifTool 13.69: Phil Harvey, Perl Artistic Licence or GPL. The official Windows build
 bundles a Perl runtime; its licence is in exiftool_files/LICENSE. https://exiftool.org
-Build scripts and corresponding upstream build-source release:
+Real-CUGAN (realcugan-ncnn-vulkan 20220728): nihui, MIT. Models: bilibili, MIT.
+Real-ESRGAN (realesrgan-ncnn-vulkan 20220424): nihui and Xintao Wang, MIT. Models: BSD-3-Clause.
+Both use ncnn (BSD-3-Clause) and libwebp (BSD-3-Clause). Licences are in licenses/realcugan
+and licenses/realesrgan. https://github.com/nihui/realcugan-ncnn-vulkan
+https://github.com/xinntao/Real-ESRGAN
+vcomp140.dll beside each engine: Microsoft Visual C++ OpenMP runtime, unchanged, as
+supplied in each engine's own release.
+FFmpeg build scripts and corresponding upstream build-source release:
 https://github.com/BtbN/FFmpeg-Builds/releases/tag/autobuild-2026-09-30-13-08
 https://github.com/BtbN/FFmpeg-Builds
 https://ffmpeg.org/legal.html

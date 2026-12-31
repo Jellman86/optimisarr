@@ -28,6 +28,12 @@ internal sealed class FakeWorkerServer(byte[] source, string sourceHash) : HttpM
     public bool DeclareSourceHash = true;
     /// <summary>What the server answers a lease renewal with. 503 is a restarting container.</summary>
     public HttpStatusCode RenewStatus = HttpStatusCode.OK;
+    /// <summary>The code in the body of a refused renewal. A proxy's own error page has none.</summary>
+    public string? RenewCode;
+    /// <summary>Leave the offer of evidence unanswered until the caller gives up.</summary>
+    public bool QualityUnanswered;
+    /// <summary>Leave this many renewals unanswered, as a rebooting host does, until the caller gives up.</summary>
+    public int UnansweredRenewals;
     /// <summary>Answer this many delivery-related calls with 502 before behaving, as a restart does.</summary>
     public int DeliveryFailuresRemaining;
     /// <summary>How many delivery-related calls were refused that way.</summary>
@@ -36,6 +42,22 @@ internal sealed class FakeWorkerServer(byte[] source, string sourceHash) : HttpM
     public int RenewCalls;
     /// <summary>The body of the last hand-back, if it had one.</summary>
     public string? ReleaseBody;
+
+    private async Task<HttpResponseMessage> AnswerRenewalAsync(bool answers, CancellationToken cancellationToken)
+    {
+        if (!answers) await NeverAnswerAsync(cancellationToken);
+        return new HttpResponseMessage(RenewStatus)
+        {
+            Content = RenewCode is null ? new StringContent("<html>404 page not found</html>")
+                : new StringContent($$"""{"code":"{{RenewCode}}","error":"No lease."}""", Encoding.UTF8, "application/json"),
+        };
+    }
+
+    private static async Task<HttpResponseMessage> NeverAnswerAsync(CancellationToken cancellationToken)
+    {
+        await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+        throw new System.Diagnostics.UnreachableException();
+    }
 
     protected override Task<HttpResponseMessage> SendAsync(
         HttpRequestMessage request, CancellationToken cancellationToken)
@@ -47,10 +69,15 @@ internal sealed class FakeWorkerServer(byte[] source, string sourceHash) : HttpM
             ReleaseBody = request.Content.ReadAsStringAsync(cancellationToken).GetAwaiter().GetResult();
         }
 
+        // A lease that is not there to renew is not there to hand back either.
+        if (path.EndsWith("/release", StringComparison.Ordinal) && RenewCode == "worker.lease.notFound")
+        {
+            return AnswerRenewalAsync(answers: true, cancellationToken);
+        }
+
         if (path.EndsWith("/renew", StringComparison.Ordinal))
         {
-            Interlocked.Increment(ref RenewCalls);
-            return Task.FromResult(new HttpResponseMessage(RenewStatus));
+            return AnswerRenewalAsync(Interlocked.Increment(ref RenewCalls) > UnansweredRenewals, cancellationToken);
         }
 
         if (path.EndsWith("/source", StringComparison.Ordinal))
@@ -70,6 +97,7 @@ internal sealed class FakeWorkerServer(byte[] source, string sourceHash) : HttpM
         {
             QualityBody = request.Content!.ReadAsStringAsync(cancellationToken).Result;
             QualityOfferedBeforeDelivery = Delivered.Length == 0;
+            if (QualityUnanswered) return NeverAnswerAsync(cancellationToken);
             return Task.FromResult(new HttpResponseMessage(QualityStatus)
             {
                 Content = new StringContent(
