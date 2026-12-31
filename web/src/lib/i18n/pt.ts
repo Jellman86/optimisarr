@@ -1566,6 +1566,8 @@ filter_all: "Todos ({count})",
     import_config: "Importar configuração",
     export_done: "Configuração exportada. Inclui segredos do provedor; armazene o arquivo com segurança e nunca o envie ou compartilhe.",
     import_done: "Importados {libraries} bibliotecas, {watchers} servidores de mídia, {targets} destinos, {arrs} conexões Sonarr/Radarr e {settings} configurações.",
+    import_secrets_cleared: "Digite novamente o token ou a chave de: {names}. O backup mudou o endereço ou o provedor e não incluía nenhum, por isso o que estava salvo foi removido.",
+    import_added_beside: "Adicionado ao lado de uma entrada salva com o mesmo nome: {names}. Confira a lista e exclua o que não for mais necessário.",
     restart_setup_title: "Configuração inicial", restart_setup_desc: "Execute novamente as verificações guiadas. Todas as configurações e bibliotecas atuais são mantidas; nada é analisado, enfileirado ou alterado sem a sua escolha.",
     restart_setup: "Executar configuração novamente", restarting_setup: "Iniciando configuração…", restart_setup_confirm: "Executar a configuração novamente? As configurações e bibliotecas existentes serão mantidas."
   },

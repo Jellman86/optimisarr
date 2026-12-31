@@ -10,9 +10,11 @@ public sealed class ImportedIntegrationMatcherTests
     private static readonly IntegrationIdentity Chat = new("Alerts", "Telegram", "-100");
 
     [Fact]
-    public void A_name_used_once_on_each_side_matches_whatever_else_changed()
+    public void A_name_used_once_on_each_side_matches_if_its_provider_or_address_is_unchanged()
     {
-        Assert.Equal([1, null], Match([HookA with { Name = "Other" }, Chat], [HookB, HookC with { Name = "New" }]));
+        Assert.Equal([1, null], Match([HookC with { Name = "Other" }, HookA], [HookB, HookC with { Name = "New" }]));
+        Assert.Equal([0], Match([HookA], [HookA with { Provider = "Ntfy", Address = HookA.Address + "/" }]));
+        Assert.Equal([null], Match([Chat], [HookB]));
     }
 
     [Fact]
@@ -86,10 +88,11 @@ public sealed class ImportedIntegrationMatcherTests
 
     [Theory]
     [InlineData("Webhook", "https://hooks/a", "imported", "imported")]
-    [InlineData("Webhook", "https://hooks/b", null, "stored")]
+    [InlineData("Webhook", "https://hooks/a/", null, "stored")]
     [InlineData("Ntfy", "https://hooks/a", null, "stored")]
-    [InlineData("Ntfy", "https://hooks/b", null, null)]
-    public void A_stored_secret_stays_with_its_service_or_its_address(
+    [InlineData("Webhook", "https://hooks/b", null, null)]
+    [InlineData("Webhook", "https://hooks/A", null, null)]
+    public void A_stored_secret_stays_with_its_address(
         string provider, string address, string? imported, string? expected)
     {
         Assert.Equal(expected, ImportedIntegrationMatcher.ResolveSecret(

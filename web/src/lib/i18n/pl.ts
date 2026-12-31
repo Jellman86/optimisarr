@@ -1668,6 +1668,8 @@ export const pl: Messages = {
     import_config: 'Importuj konfigurację',
     export_done: 'Wyeksportowano konfigurację. Zawiera sekrety dostawców; przechowuj plik bezpiecznie i nigdy go nie udostępniaj.',
     import_done: 'Zaimportowano: biblioteki ({libraries}), serwery multimediów ({watchers}), cele ({targets}), połączenia Sonarr/Radarr ({arrs}) oraz ustawienia ({settings}).',
+    import_secrets_cleared: "Wpisz ponownie token lub klucz dla: {names}. Kopia zmieniła adres lub dostawcę i go nie zawierała, więc zapisany został usunięty.",
+    import_added_beside: "Dodano obok zapisanego wpisu o tej samej nazwie: {names}. Sprawdź listę i usuń to, czego już nie potrzebujesz.",
     restart_setup_title: 'Pierwsza konfiguracja',
     restart_setup_desc: 'Uruchom kreator ponownie. Zachowuje wszystkie obecne ustawienia i biblioteki; nic nie jest skanowane, kolejkowane ani zmieniane bez Twojej decyzji.',
     restart_setup: 'Uruchom konfigurację ponownie',

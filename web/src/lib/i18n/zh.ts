@@ -1566,6 +1566,8 @@ export const zh: Messages = {
     import_config: "导入配置",
     export_done: "配置已导出。它包括提供商的秘密；安全地存储文件，切勿提交或共享它。",
     import_done: '已导入 {libraries} 个媒体库、{watchers} 个媒体服务器、{targets} 个通知目标、{arrs} 个 Sonarr/Radarr 连接和 {settings} 项设置。',
+    import_secrets_cleared: "请重新输入以下项目的令牌或密钥：{names}。备份更改了地址或提供商，但未包含令牌或密钥，因此已删除保存的值。",
+    import_added_beside: "已在同名的已保存条目旁新增：{names}。请检查列表并删除不再需要的条目。",
     restart_setup_title: "首次运行设置", restart_setup_desc: "重新运行引导检查。当前设置和媒体库都会保留；除非您主动选择，否则不会扫描、排队或更改任何内容。",
     restart_setup: "再次运行设置", restarting_setup: "正在启动设置…", restart_setup_confirm: "再次运行设置？现有设置和媒体库将被保留。"
   },

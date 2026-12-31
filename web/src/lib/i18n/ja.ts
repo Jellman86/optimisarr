@@ -1566,6 +1566,8 @@ filter_all: "すべて ({count})",
     import_config: "構成をインポートする",
     export_done: "設定がエクスポートされました。これにはプロバイダーの秘密が含まれます。ファイルは安全に保存し、決してコミットしたり共有したりしないでください。",
     import_done: '{libraries} 個のライブラリ、{watchers} 台のメディア サーバー、{targets} 件の通知先、{arrs} 件の Sonarr/Radarr 接続、{settings} 件の設定をインポートしました。',
+    import_secrets_cleared: "次の項目のトークンまたはキーを入力し直してください：{names}。バックアップでアドレスまたはプロバイダーが変更され、トークンやキーが含まれていなかったため、保存済みのものを削除しました。",
+    import_added_beside: "同じ名前の保存済み項目とは別に追加しました：{names}。一覧を確認し、不要なものを削除してください。",
     restart_setup_title: "初回セットアップ", restart_setup_desc: "ガイド付き確認を再実行します。現在の設定とライブラリは保持され、選択しない限りスキャン、キュー投入、変更は行いません。",
     restart_setup: "セットアップを再実行", restarting_setup: "セットアップを開始中…", restart_setup_confirm: "セットアップを再実行しますか？既存の設定とライブラリは保持されます。"
   },
