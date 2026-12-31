@@ -163,7 +163,8 @@ public sealed class ConfigPortabilityService(
 
         public void SecretStored(IntegrationIdentity entry, string? before, string? after)
         {
-            if (before is not null && after is null)
+            // An older version could store a blank token, which is nothing to enter again.
+            if (!string.IsNullOrWhiteSpace(before) && after is null)
             {
                 SecretsCleared.Add(Describe(entry));
             }
@@ -596,7 +597,11 @@ public sealed class ConfigPortabilityService(
                 ? target.Token
                 : ImportedIntegrationMatcher.ResolveSecret(target.Token, null, Identify(target), Identify(accepted));
             var token = NotificationTargetValidator.ResolveTokenForUpdate(target.Type, kept, accepted.Type, accepted.Token);
-            notices.SecretStored(Identify(accepted), target.Token, token);
+            if (accepted.Type != NotificationType.Discord)
+            {
+                notices.SecretStored(Identify(accepted), target.Token, token);
+            }
+
             target.Token = token;
             target.Type = accepted.Type;
             target.Url = accepted.Url;

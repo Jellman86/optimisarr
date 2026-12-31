@@ -10,6 +10,16 @@ public sealed class ImportedIntegrationMatcherTests
     private static readonly IntegrationIdentity Chat = new("Alerts", "Telegram", "-100");
 
     [Fact]
+    public void A_slash_at_the_end_is_the_same_address_unless_another_entry_has_it_exactly()
+    {
+        IntegrationIdentity At(string address) => new("Hook", "Webhook", address);
+
+        Assert.Equal([0, 1], ImportedIntegrationMatcher.Match([At("https://h/a"), At("https://h/b")], [At("https://h/a/"), At("https://h/b")]));
+        Assert.Equal([null, 0], ImportedIntegrationMatcher.Match([At("https://h/a"), At("https://h/b")], [At("https://h/a/"), At("https://h/a")]));
+        Assert.Equal([1, 0], ImportedIntegrationMatcher.Match([At("https://h/a/"), At("https://h/a")], [At("https://h/a"), At("https://h/a/")]));
+    }
+
+    [Fact]
     public void A_name_used_once_on_each_side_matches_if_its_provider_or_address_is_unchanged()
     {
         Assert.Equal([1, null], Match([HookC with { Name = "Other" }, HookA], [HookB, HookC with { Name = "New" }]));

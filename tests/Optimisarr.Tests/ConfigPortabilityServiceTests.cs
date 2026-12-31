@@ -1423,6 +1423,32 @@ public sealed class ConfigPortabilityServiceTests : IDisposable
             (await restored.NotificationTargets.OrderBy(target => target.Url).ToListAsync()).Select(target => (target.Url, target.Token)));
     }
 
+    [Theory]
+    [InlineData(NotificationType.Ntfy, "ntfy-token", "Webhook", true)]
+    // Discord never uses a token, and a blank one was never a token.
+    [InlineData(NotificationType.Webhook, "hook-token", "Discord", false)]
+    [InlineData(NotificationType.Ntfy, "", "Webhook", false)]
+    public async Task A_target_that_changes_provider_loses_its_token_and_says_so_only_if_one_is_needed(
+        NotificationType saved, string token, string imported, bool said)
+    {
+        const string address = "https://alerts.example.com/api/webhooks/1";
+        await using (var db = CreateDb())
+        {
+            db.NotificationTargets.Add(new NotificationTarget { Name = "Alerts", Type = saved, Url = address, Token = token });
+            await db.SaveChangesAsync();
+        }
+
+        var result = await ImportAsync(EmptySnapshot() with
+        {
+            NotificationTargets = [new NotificationTargetSnapshot("Alerts", imported, address, true, true, true)]
+        });
+
+        await using var restored = CreateDb();
+        var target = await restored.NotificationTargets.SingleAsync();
+        Assert.Equal((imported, null), (target.Type.ToString(), target.Token));
+        Assert.Equal(said ? ["Alerts (Webhook)"] : [], result.SecretsCleared);
+    }
+
     [Fact]
     public async Task Correcting_a_provider_at_the_same_address_keeps_its_key()
     {

@@ -19,23 +19,31 @@ public static class ImportedIntegrationMatcher
     {
         var updated = new HashSet<int>();
 
-        // A name used once on each side is enough, unless the provider and address both changed: that is
-        // another service using the name. Where a name repeats, the provider settles it, then the address.
-        return imported.Select(entry =>
-            OnlyOne(other => other.Name == entry.Name) is { } index
-                && (saved[index].Provider == entry.Provider || IsSameAddress(saved[index], entry)) ? index
+        // A name used once on each side still means the saved entry if its provider or its address is
+        // corrected. If both changed, it is another service using the name.
+        var matches = imported.Select(entry =>
+            OnlyOne(other => other.Name == entry.Name) is { } index && IsSameAddress(saved[index], entry) ? index
             : OnlyOne(other => (other.Name, other.Provider) == (entry.Name, entry.Provider))
-                ?? NextIdentical(entry)).ToList();
+                ?? NextUnused(other => other == entry)).ToList();
+
+        // Only once every exact address is taken, so a slash at the end never costs another entry its match.
+        for (var i = 0; i < matches.Count; i++)
+        {
+            matches[i] ??= NextUnused(other =>
+                (other.Name, other.Provider) == (imported[i].Name, imported[i].Provider) && IsSameAddress(other, imported[i]));
+        }
+
+        return matches;
 
         int? OnlyOne(Func<IntegrationIdentity, bool> matches) =>
             imported.Count(matches) == 1 && saved.Count(matches) == 1 ? IndexOfSaved(matches) : null;
 
         // Exact copies share an address, so it does not matter which entry updates which.
-        int? NextIdentical(IntegrationIdentity entry)
+        int? NextUnused(Func<IntegrationIdentity, bool> matches)
         {
             for (var i = 0; i < saved.Count; i++)
             {
-                if (saved[i] == entry && updated.Add(i))
+                if (matches(saved[i]) && updated.Add(i))
                 {
                     return i;
                 }
