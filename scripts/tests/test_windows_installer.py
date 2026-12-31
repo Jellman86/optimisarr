@@ -1,5 +1,6 @@
 import importlib.util
 from pathlib import Path
+import re
 import tempfile
 import unittest
 import xml.etree.ElementTree as ET
@@ -9,6 +10,8 @@ spec = importlib.util.spec_from_file_location('payload', ROOT / 'sidecars/window
 payload = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(payload)
 NS = {'w': payload.NS}
+FETCH_UPSCALERS = (ROOT / 'sidecars/windows/scripts/fetch-upscalers.ps1').read_text(encoding='utf-8')
+BUILD = (ROOT / 'sidecars/windows/installer/build.ps1').read_text(encoding='utf-8')
 
 
 class InstallerPayloadTests(unittest.TestCase):
@@ -20,6 +23,8 @@ class InstallerPayloadTests(unittest.TestCase):
             self.add(name)
         self.add('Update-Sidecar.ps1')
         self.add('InstallationHealth.psm1')
+        for name in payload.UPSCALERS:
+            self.add(name)
 
     def add(self, name):
         path = self.root / name
@@ -55,6 +60,55 @@ class InstallerPayloadTests(unittest.TestCase):
         (self.root / 'InstallationHealth.psm1').unlink()
         with self.assertRaisesRegex(ValueError, 'Incomplete'):
             payload.generate(self.root)
+
+    def test_each_upscaling_engine_needs_its_program_runtime_models_and_licences(self):
+        for name in ['realcugan/realcugan-ncnn-vulkan.exe', 'realcugan/vcomp140.dll',
+                     'realcugan/models-se/up2x-conservative.param', 'realcugan/models-pro/up3x-no-denoise.bin',
+                     'realcugan/models-nose/up2x-no-denoise.bin', 'licenses/realcugan/Real-CUGAN-models-LICENSE',
+                     'realesrgan/realesrgan-ncnn-vulkan.exe', 'realesrgan/vcomp140.dll',
+                     'realesrgan/models/realesr-animevideov3-x3.bin', 'realesrgan/models/realesrgan-x4plus.bin',
+                     'licenses/realesrgan/Real-ESRGAN-LICENSE']:
+            with self.subTest(name=name):
+                (self.root / name).unlink()
+                with self.assertRaisesRegex(ValueError, 'Incomplete.*' + re.escape(name.lower())):
+                    payload.generate(self.root)
+                self.add(name)
+        self.assertIn('$(var.Payload)\\realesrgan\\models\\realesrgan-x4plus.param', self.components())
+
+    def test_the_debug_openmp_runtime_is_never_packaged(self):
+        # The Real-ESRGAN archive carries it, and Microsoft does not allow it to be redistributed.
+        self.add('realesrgan/VCOMP140D.dll')
+        with self.assertRaisesRegex(ValueError, 'vcomp140d.dll'):
+            payload.generate(self.root)
+
+    def test_every_model_the_server_can_ask_for_is_required(self):
+        core = ROOT / 'src/Optimisarr.Core/SuperResolution'
+        drawn = re.findall(r'"(realesr[a-z0-9]*-[a-z0-9-]+)"', (core / 'RealEsrganEngine.cs').read_text(encoding='utf-8'))
+        folders = re.findall(r'"(models-[a-z]+)"', (core / 'RealCuganModelCatalog.cs').read_text(encoding='utf-8'))
+        self.assertEqual({'realesrgan-ncnn-vulkan', 'realesrgan-x4plus', 'realesrgan-x4plus-anime', 'realesr-animevideov3'}, set(drawn))
+        self.assertEqual({'models-se', 'models-pro', 'models-nose'}, set(folders))
+        shipped = {name.split('/', 1)[1] for name in payload.UPSCALERS if '/models' in name}
+        # Eighteen Real-CUGAN combinations and five Real-ESRGAN ones, each a .param and a .bin.
+        self.assertEqual(18 * 2, sum(name.startswith('models-') for name in shipped))
+        self.assertEqual(5 * 2, sum(name.startswith('models/') for name in shipped))
+
+    def test_engine_downloads_are_pinned_and_checked_before_they_are_opened(self):
+        addresses = re.findall(r"'(https://[^']+\.zip)'", FETCH_UPSCALERS)
+        self.assertEqual([
+            'https://github.com/nihui/realcugan-ncnn-vulkan/releases/download/20220728/realcugan-ncnn-vulkan-20220728-windows.zip',
+            'https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.5.0/realesrgan-ncnn-vulkan-20220424-windows.zip',
+        ], addresses)
+        self.assertEqual([
+            'C6E08D46C11704B1E3A1ADA9DDD591CB5005F52F132136C8633BA25DEF400E01',
+            'ABC02804E17982A3BE33675E4D471E91EA374E65B70167ABC09E31ACB412802D',
+        ], re.findall(r"'([0-9A-F]{64})'", FETCH_UPSCALERS))
+        self.assertLess(FETCH_UPSCALERS.index('Get-FileHash'), FETCH_UPSCALERS.index('Expand-Archive'))
+        self.assertNotRegex(FETCH_UPSCALERS, r'Invoke-Expression|cmd(\.exe)? /c')
+
+    def test_the_installer_build_stages_the_engines_and_says_whose_they_are(self):
+        self.assertLess(BUILD.index("scripts\\fetch-upscalers.ps1') -Destination $payload"), BUILD.index('generate_payload.py'))
+        for name in ['realcugan-ncnn-vulkan', 'realesrgan-ncnn-vulkan', 'vcomp140.dll', 'licenses/realcugan', 'licenses/realesrgan']:
+            self.assertIn(name, BUILD)
 
     def test_installer_refuses_to_overwrite_a_manually_registered_service(self):
         root = ET.parse(ROOT / 'sidecars/windows/installer/Package.wxs')

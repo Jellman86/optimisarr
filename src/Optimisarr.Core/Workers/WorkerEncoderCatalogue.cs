@@ -63,6 +63,33 @@ public static class WorkerEncoderCatalogue
             sourceBitDepth,
             avoidIntelQsv);
 
+    /// <summary>
+    /// Super-resolution reassembles software RGB frames from an image2pipe stream and currently
+    /// supports software encoders and NVIDIA NVENC.
+    /// </summary>
+    public static bool IsSuperResolutionEncoder(string? encoder) =>
+        encoder is not null && encoder.ToLowerInvariant() is
+            "libx264" or "libx265" or "libsvtav1" or "h264_nvenc" or "hevc_nvenc" or "av1_nvenc";
+
+    /// <summary>
+    /// Chooses an encoder suitable for super-resolution reassembly on a remote worker, filtering
+    /// out hardware encoder families (QSV, VA-API, AMF, VideoToolbox) that the super-resolution
+    /// encoder stage does not accept so a Vulkan GPU worker can still fall back cleanly to software
+    /// reassembly.
+    /// </summary>
+    public static EncoderSelection SelectForSuperResolution(
+        string targetCodec,
+        EncoderMode queueMode,
+        IEnumerable<string> advertised,
+        int protocolVersion,
+        int? sourceBitDepth = null) =>
+        Select(
+            targetCodec,
+            queueMode,
+            advertised.Where(IsSuperResolutionEncoder),
+            protocolVersion,
+            sourceBitDepth);
+
     private const string AmdAmf = "AMD AMF";
 
     private const string VideoToolbox = "VideoToolbox";

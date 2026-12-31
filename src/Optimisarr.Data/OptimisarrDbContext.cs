@@ -395,6 +395,11 @@ public sealed class OptimisarrDbContext(DbContextOptions<OptimisarrDbContext> op
                 "PerceptualCapabilitiesJson" IS NULL OR
                 (length("PerceptualCapabilitiesJson") <= 4096 AND json_valid("PerceptualCapabilitiesJson"))
                 """));
+            entity.Property(worker => worker.SuperResolutionCapabilitiesJson).HasMaxLength(16384);
+            entity.ToTable(t => t.HasCheckConstraint("CK_Workers_SuperResolutionCapabilities", """
+                "SuperResolutionCapabilitiesJson" IS NULL OR
+                (length("SuperResolutionCapabilitiesJson") <= 16384 AND json_valid("SuperResolutionCapabilitiesJson"))
+                """));
             entity.Property(worker => worker.HardwareDecoders).HasMaxLength(1024);
             entity.Property(worker => worker.Vmaf).HasConversion<string>().HasMaxLength(32);
             // A SHA-256 hex fingerprint is always 64 characters; the credential itself is never stored.

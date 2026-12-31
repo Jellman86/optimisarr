@@ -157,6 +157,15 @@ LABEL org.opencontainers.image.title="Optimisarr Linux Sidecar" \
       org.opencontainers.image.source="https://github.com/Jellman86/optimisarr" \
       org.opencontainers.image.documentation="https://github.com/Jellman86/optimisarr/blob/main/docs/setup/linux-sidecar.md" \
       org.opencontainers.image.licenses="GPL-3.0-only"
+# The upscaling engines and what they need, exactly as in the server image below.
+RUN apt-get -o Acquire::Retries=5 update \
+    && apt-get install -y --no-install-recommends libegl1 libvulkan1 libgomp1 mesa-vulkan-drivers \
+    && rm -rf /var/lib/apt/lists/*
+COPY --from=realcugan-fetch /opt/realcugan/ /opt/realcugan/
+COPY --from=realcugan-fetch /licenses/ /app/licenses/realcugan/
+COPY docker/licenses/realcugan/ /app/licenses/realcugan/
+COPY --from=realesrgan-fetch /opt/realesrgan/ /opt/realesrgan/
+COPY docker/licenses/realesrgan/ /app/licenses/realesrgan/
 COPY --from=sidecar-build /app/sidecar/ /app/
 COPY --from=sidecar-web-build /src/sidecars/linux/src/Optimisarr.Sidecar.Linux/wwwroot/ /app/wwwroot/
 COPY --chmod=0755 sidecars/linux/entrypoint.sh /entrypoint.sh
@@ -166,6 +175,7 @@ ENV OPTIMISARR_CONFIG_DIR=/config \
     OPTIMISARR_AUDIO_QUALITY=/app/optimisarr-audio-quality \
     OPTIMISARR_IMAGE_QUALITY=/app/optimisarr-image-quality \
     OPTIMISARR_FFMPEG_VMAF=/usr/local/lib/optimisarr/ffmpeg-vmaf \
+    PATH=/opt/realcugan:/opt/realesrgan:$PATH \
     PUID=1000 PGID=1000 UMASK=077 \
     OPTIMISARR_WEB_ENABLED=true ASPNETCORE_URLS=http://0.0.0.0:8788
 EXPOSE 8788
@@ -182,7 +192,7 @@ LABEL org.opencontainers.image.title="Optimisarr" \
       org.opencontainers.image.source="https://github.com/Jellman86/optimisarr" \
       org.opencontainers.image.documentation="https://github.com/Jellman86/optimisarr/blob/main/docs/index.md" \
       org.opencontainers.image.licenses="GPL-3.0-only"
-# Super-resolution runs on the server only. The engine needs the Vulkan loader and OpenMP; Mesa's
+# Super-resolution runs here and on workers. The engine needs the Vulkan loader and OpenMP; Mesa's
 # drivers cover Intel and AMD GPUs. NVIDIA injects its Vulkan ICD (libGLX_nvidia.so.0) through the
 # container runtime, which also requires libEGL.so.1 (libegl1) in the container to expose
 # vkCreateInstance instead of falling back to CPU llvmpipe.

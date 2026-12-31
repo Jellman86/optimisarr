@@ -10,8 +10,29 @@ assert c["operatingSystem"] == "linux", c
 assert "libx264" in c["videoEncoders"], c
 assert c["vmaf"] == 1, c  # A real CPU VMAF comparison, not merely a filter listing.
 assert c["freeScratchBytes"] > 0 and c["maxConcurrency"] == 1, c
+# The image carries a software Vulkan driver, which would take days over a film. It must not count as a GPU.
+assert c["superResolution"] is None, c
 print("Linux image: real software encode, decode fixture and CPU VMAF probes passed")
 ' "$result"
+# A missing engine, model or licence would only show as a worker that is never offered an upscale.
+docker run --rm --entrypoint sh "$image" -euc '
+  test "$(command -v realcugan-ncnn-vulkan)" = /opt/realcugan/realcugan-ncnn-vulkan
+  test "$(command -v realesrgan-ncnn-vulkan)" = /opt/realesrgan/realesrgan-ncnn-vulkan
+  for file in /opt/realcugan/models-se/up2x-conservative.param /opt/realcugan/models-pro/up2x-conservative.param \
+    /opt/realcugan/models-nose/up2x-no-denoise.param /opt/realesrgan/models/realesrgan-x4plus.param \
+    /app/licenses/realcugan/realcugan-ncnn-vulkan-LICENSE /app/licenses/realcugan/Real-CUGAN-models-LICENSE \
+    /app/licenses/realesrgan/realesrgan-ncnn-vulkan-LICENSE /app/licenses/realesrgan/Real-ESRGAN-LICENSE; do
+    test -s "$file" || { echo "Missing from the image: $file" >&2; exit 1; }
+  done
+  for engine in realcugan-ncnn-vulkan realesrgan-ncnn-vulkan; do
+    libraries="$(ldd "$(command -v "$engine")")"
+    if printf "%s\n" "$libraries" | grep -q "not found"; then
+      echo "$engine cannot load: $libraries" >&2
+      exit 1
+    fi
+  done
+'
+echo 'Linux image: both upscaling engines, their models and licences are present, and software Vulkan is not offered'
 # An unpaired image must not claim health or wait forever pretending to work.
 if docker run --rm "$image" --healthcheck; then
   echo 'Unpaired image incorrectly reported healthy' >&2

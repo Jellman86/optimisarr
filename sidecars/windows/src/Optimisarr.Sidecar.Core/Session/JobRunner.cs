@@ -2,6 +2,7 @@ using System.Diagnostics;
 using Optimisarr.Core.Verification;
 using Optimisarr.Core.Domain;
 using Optimisarr.Core.Logging;
+using Optimisarr.Core.SuperResolution;
 using Optimisarr.Core.Workers;
 
 namespace Optimisarr.Sidecar.Core.Session;
@@ -33,7 +34,7 @@ public sealed class JobRunner(
     string? measurementFfmpegPath = null, bool allowLinuxDevices = false,
     PerceptualJobRuntime? perceptual = null, Guid? accountedOwner = null,
     Action<bool, bool>? reportNativeRetirement = null, NativeScratchScope? accountingScope = null,
-    Action<int, byte[]>? publishArtwork = null)
+    Action<int, byte[]>? publishArtwork = null, WorkerSuperResolution? superResolution = null, Func<long?>? freeScratchBytes = null, TimeSpan? leaseLifetime = null)
 {
     /// <summary>How often new log lines go to the server, so a job can be followed as it runs.</summary>
     private static readonly TimeSpan LogInterval = TimeSpan.FromSeconds(3);
@@ -114,7 +115,8 @@ public sealed class JobRunner(
 
         try
         {
-            if (assignment.RefuseMediaContract() is { } contractRefusal)
+            // Settled before the source is fetched, so a job this worker cannot run costs no transfer.
+            if ((assignment.RefuseMediaContract() ?? RefuseSuperResolution(assignment)) is { } contractRefusal)
             {
                 await client.ReleaseAsync(pairing, assignment.LeaseId, CancellationToken.None);
                 return new JobOutcome(assignment.JobId, false, contractRefusal);
@@ -215,50 +217,14 @@ public sealed class JobRunner(
                 encodeArguments = chosen;
             }
 
-            // Checked before it is run, never after. The server decides what to encode; it does
-            // not get to name files on this machine, which runs as LocalSystem. A command outside
-            // the contract is refused whole and the job handed back — a repaired command is one
-            // nobody wrote. See AssignmentCommand.
-            if (AssignmentCommand.Refuse(encodeArguments, assignment.OutputExtension, allowLinuxDevices) is { } refused)
-            {
-                await client.ReleaseAsync(pairing, assignment.LeaseId, CancellationToken.None);
-                return new JobOutcome(assignment.JobId, false, $"The encode command was refused. {refused.Reason}");
-            }
             // Only the successfully qualified native original may reach a preview decoder.
             if (nativeSearch && previews is not null) _ = previews.TrySampleAsync(source, 0, previewLifetime.Token);
 
-            Say(assignment, "encode", $"encoding with {assignment.Encoder}");
             stageStarted = Stopwatch.GetTimestamp();
-            var arguments = AssignmentPlaceholders.Resolve(encodeArguments, source, candidatePrefix);
-
-            var encoded = 0d;
-            var result = await WhileRenewing(
-                pairing, assignment, RemoteStage.Encoding, () => encoded, cancellationToken,
-                token => transcoder.RunAsync(
-                    ffmpegPath, arguments, new InlineProgress(seconds =>
-                    {
-                        encoded = seconds;
-                        observe?.Invoke(new MonitorJob(assignment.JobId, assignment.Title,
-                            assignment.Encoder, RemoteStage.Encoding, seconds, Kind: assignment.Kind));
-                        if (previews is not null) _ = previews.TrySampleAsync(source, seconds, token);
-                    }), token, assignment.MaxCandidateBytes is { } maximum
-                        ? new OutputSizeBudget(candidate, maximum) : null));
-
-            if (result.SizeBudgetExceededAtBytes is { } observed)
-            {
-                await client.ReportSizeBudgetExceededAsync(
-                    pairing, assignment.LeaseId, observed, CancellationToken.None);
-                return new JobOutcome(assignment.JobId, false,
-                    $"Size saving: candidate exceeded the {assignment.MaxCandidateBytes:n0}-byte budget; the job was stopped.");
-            }
-
-            if (!result.Succeeded)
-            {
-                await client.ReleaseAfterFailureAsync(pairing, assignment.LeaseId,
-                    $"FFmpeg exited with code {result.ExitCode}.\n{result.ErrorTail}", CancellationToken.None);
-                return new JobOutcome(assignment.JobId, false,
-                    $"FFmpeg exited with code {result.ExitCode}. {FirstLine(result.ErrorTail)}");
-            }
+            var stopped = assignment.SuperResolution is { } upscale
+                ? await UpscaleAsync(pairing, assignment, upscale, scratch, source, candidatePrefix, previews, cancellationToken)
+                : await EncodeAsync(pairing, assignment, encodeArguments, source, candidatePrefix, previews, cancellationToken);
+            if (stopped is not null) return stopped;
 
             if (!File.Exists(candidate))
             {
@@ -415,6 +381,151 @@ public sealed class JobRunner(
             reservation?.Dispose();
         }
     }
+
+    /// <summary>Runs the server's encode. Null once it finished; otherwise the job was handed back and this says why.</summary>
+    private async Task<JobOutcome?> EncodeAsync(
+        StoredPairing pairing, Assignment assignment, IReadOnlyList<string> encodeArguments, string source, string candidatePrefix,
+        JobPreviewSampler? previews, CancellationToken cancellationToken)
+    {
+        // Checked before it is run, never after. The server decides what to encode; it does
+        // not get to name files on this machine, which runs as LocalSystem. A command outside
+        // the contract is refused whole and the job handed back — a repaired command is one
+        // nobody wrote. See AssignmentCommand.
+        if (AssignmentCommand.Refuse(encodeArguments, assignment.OutputExtension, allowLinuxDevices) is { } refused)
+        {
+            await client.ReleaseAsync(pairing, assignment.LeaseId, CancellationToken.None);
+            return new JobOutcome(assignment.JobId, false, $"The encode command was refused. {refused.Reason}");
+        }
+
+        Say(assignment, "encode", $"encoding with {assignment.Encoder}");
+        var candidate = CandidatePath.For(candidatePrefix, assignment.OutputExtension);
+        var arguments = AssignmentPlaceholders.Resolve(encodeArguments, source, candidatePrefix);
+
+        var encoded = 0d;
+        var result = await WhileRenewing(
+            pairing, assignment, RemoteStage.Encoding, () => encoded, cancellationToken,
+            token => transcoder.RunAsync(
+                ffmpegPath, arguments, new InlineProgress(seconds =>
+                {
+                    encoded = seconds;
+                    ReportEncoded(assignment, source, seconds, previews, token);
+                }), token, assignment.MaxCandidateBytes is { } maximum
+                    ? new OutputSizeBudget(candidate, maximum) : null));
+
+        if (result.SizeBudgetExceededAtBytes is { } observed)
+        {
+            await client.ReportSizeBudgetExceededAsync(
+                pairing, assignment.LeaseId, observed, CancellationToken.None);
+            return new JobOutcome(assignment.JobId, false,
+                $"Size saving: candidate exceeded the {assignment.MaxCandidateBytes:n0}-byte budget; the job was stopped.");
+        }
+
+        if (!result.Succeeded)
+        {
+            await client.ReleaseAfterFailureAsync(pairing, assignment.LeaseId,
+                $"FFmpeg exited with code {result.ExitCode}.\n{result.ErrorTail}", CancellationToken.None);
+            return new JobOutcome(assignment.JobId, false,
+                $"FFmpeg exited with code {result.ExitCode}. {FirstLine(result.ErrorTail)}");
+        }
+        return null;
+    }
+
+    private void ReportEncoded(Assignment assignment, string source, double seconds, JobPreviewSampler? previews, CancellationToken token)
+    {
+        observe?.Invoke(new MonitorJob(assignment.JobId, assignment.Title,
+            assignment.Encoder, RemoteStage.Encoding, seconds, Kind: assignment.Kind));
+        if (previews is not null) _ = previews.TrySampleAsync(source, seconds, token);
+    }
+
+    /// <summary>
+    /// Why this worker must not run the super-resolution it was sent, or null. The server only offers what
+    /// this worker proved, but a proof can be gone since, and the commands are checked like any other.
+    /// </summary>
+    private string? RefuseSuperResolution(Assignment assignment) => assignment.SuperResolution is not { } work ? null
+        : superResolution?.OptionsFor(work) is null
+            ? $"This worker has not proved {work.Engine} {work.Model} {work.Scale}x on GPU {work.GpuIndex}."
+            : SuperResolutionCommand.Refuse(work, assignment.VideoEncoder, assignment.OutputExtension)?.Reason;
+
+    /// <summary>
+    /// Upscales with the pipeline the server uses, in this worker's own folder with its own engine. Null once
+    /// the candidate is written; otherwise the job was handed back and this says why.
+    /// </summary>
+    private async Task<JobOutcome?> UpscaleAsync(
+        StoredPairing pairing, Assignment assignment, RemoteSuperResolutionAssignment work, string scratch, string source,
+        string candidatePrefix, JobPreviewSampler? previews, CancellationToken cancellationToken)
+    {
+        var options = superResolution!.OptionsFor(work)!;
+        // A fresh folder inside the job's own, so whatever ends the job also removes the pictures.
+        var workspace = Path.Combine(scratch, WorkerSuperResolution.JobFolder, Guid.NewGuid().ToString("N"));
+        IReadOnlyList<string> Local(IReadOnlyList<string> arguments) =>
+            [.. AssignmentPlaceholders.Resolve(arguments, source, candidatePrefix).Select(argument =>
+                argument.Replace(Optimisarr.Core.Workers.WorkerProtocol.VideoPassPlaceholder, Path.Combine(workspace, "video"), StringComparison.Ordinal))];
+
+        var encoded = 0d;
+        var upscaled = 0;
+        var request = new SuperResolutionRunRequest(
+            ffmpegPath, options.BinaryPath, Local(work.DecoderArguments), Local(work.EncoderArguments),
+            (input, output) => options.Engine.BuildArguments(input, output, options.ModelsPath, options),
+            workspace, work.ExpectedUpscaled, work.ExpectedFrames, work.FramesPerBatch, work.WorstCaseBatchBytes,
+            WorkerScratchBudget.WorkerSuperResolutionReserveBytes, SuperResolutionPipeline.StallLimit)
+        {
+            Finish = work.Finish is not { } finish ? null : new SuperResolutionFinish(
+                Local(finish.Arguments), CandidatePath.For(candidatePrefix, assignment.OutputExtension), TimeSpan.FromSeconds(finish.ReadAllowanceSeconds)),
+        };
+
+        Say(assignment, "encode", $"upscaling {work.SourcePicture.Width}x{work.SourcePicture.Height} to {work.ExpectedUpscaled.Width}x{work.ExpectedUpscaled.Height} "
+            + $"with {options.RunDescription} on GPU {work.GpuIndex}, {work.FramesPerBatch} pictures at a time, encoding with {assignment.Encoder}");
+        var lastSaid = Stopwatch.GetTimestamp();
+        SuperResolutionRunResult result;
+        try
+        {
+            result = await WhileRenewing(pairing, assignment, RemoteStage.Encoding, () => encoded, cancellationToken,
+                token => SuperResolutionPipeline.RunAsync(request, new SuperResolutionRunHooks(
+                    FreeBytes: freeScratchBytes ?? (() => NativeWorkingVolume.Read(scratchRoot, () => null)?.Disk),
+                    // Pausing a worker stops it asking for jobs and never suspends one that is running, so
+                    // silence here is always a stall.
+                    IsPaused: () => false,
+                    TrackProcess: _ => null,
+                    ReportProgress: fraction =>
+                    {
+                        encoded = fraction * (work.ExpectedFrames ?? 0) / work.FrameRate;
+                        ReportEncoded(assignment, source, encoded, previews, token);
+                        return Task.CompletedTask;
+                    },
+                    ReportBatchCompleted: (_, written, expected) =>
+                    {
+                        upscaled = written;
+                        // A film has hundreds of batches, so the log gets one line a minute at most.
+                        if (Stopwatch.GetElapsedTime(lastSaid) < TimeSpan.FromMinutes(1)) return;
+                        lastSaid = Stopwatch.GetTimestamp();
+                        Say(assignment, "encode", $"upscaled {written}{(expected is null ? "" : $" of about {expected}")} pictures");
+                    },
+                    DeleteDirectory: JobScratch.Delete), token));
+        }
+        // An engine or FFmpeg removed since it was proved, or a work folder that stopped being writable.
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
+        {
+            result = new(-1, $"Super-resolution could not run: {error.Message}", null);
+        }
+        if (result.ExitCode == 0) return null;
+
+        var problem = result.Error ?? "Super-resolution failed.";
+        if (result.OutOfSpace && upscaled == 0)
+        {
+            await client.ReleaseForCapacityAsync(pairing, assignment.LeaseId, CancellationToken.None);
+            return new JobOutcome(assignment.JobId, false, problem, CapacityBlocked: true);
+        }
+        // A capacity return is offered again every ten minutes. A film that outgrew its estimate would then
+        // fetch the source and spend the same hours on the GPU each time, so this counts as a failure: the
+        // wait grows with every one, and three workers failing it ends the offers.
+        if (result.OutOfSpace) problem = $"The working space ran out after {upscaled} upscaled pictures. {problem}";
+        await client.ReleaseAfterFailureAsync(pairing, assignment.LeaseId, $"{problem}\n{Tail(result.Log)}", CancellationToken.None);
+        return new JobOutcome(assignment.JobId, false, problem);
+    }
+
+    // The last lines are where FFmpeg and the engines say what went wrong.
+    private static string Tail(string? log) =>
+        string.Join('\n', (log ?? "").Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).TakeLast(12));
 
     private async Task ConfirmNativeIdentityAsync(string source, string sourceHash, string? encoderHash, CancellationToken token)
     {
@@ -879,11 +990,11 @@ public sealed class JobRunner(
         // before the lease lapses, rarely enough not to be chatter.
         var interval = TimeSpan.FromSeconds(Math.Clamp(assignment.RenewWithinSeconds / 2.0, 5, 15));
 
-        // The lease is only really gone when the server says so, or when it has been out of touch
-        // for longer than the window the lease was granted for. A single failed renewal used to
-        // end the loop and take the job with it, so a restarted container — a deployment, which
-        // happens often — threw away every encode that was running at the time, minutes in.
-        var window = TimeSpan.FromSeconds(assignment.RenewWithinSeconds);
+        // The lease is only really gone when the server says so, or when it has lasted as long as it
+        // can without a renewal. RenewWithinSeconds is only how often the server wants to hear from
+        // this worker: giving up then threw away every job, an upscale's hours included, whenever the
+        // server took longer than that to restart.
+        var window = leaseLifetime ?? Optimisarr.Core.Workers.WorkerLease.Duration;
         var renewing = Task.Run(async () =>
         {
             var lastRenewed = DateTimeOffset.UtcNow;
@@ -902,7 +1013,9 @@ public sealed class JobRunner(
                     outOfTouch = false;
                     continue;
                 }
-                catch (OperationCanceledException)
+                // Only the end of the stage. A renewal that timed out is cancelled too, and it is one that
+                // did not happen, like any other.
+                catch (OperationCanceledException) when (stageCancelled.IsCancellationRequested)
                 {
                     return;
                 }

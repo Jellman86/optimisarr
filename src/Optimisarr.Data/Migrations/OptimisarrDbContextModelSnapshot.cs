@@ -1615,6 +1615,10 @@ namespace Optimisarr.Data.Migrations
                         .IsRequired()
                         .HasColumnType("TEXT");
 
+                    b.Property<string>("SuperResolutionCapabilitiesJson")
+                        .HasMaxLength(16384)
+                        .HasColumnType("TEXT");
+
                     b.Property<string>("VideoEncoders")
                         .IsRequired()
                         .HasMaxLength(1024)
@@ -1633,6 +1637,8 @@ namespace Optimisarr.Data.Migrations
                     b.ToTable("Workers", t =>
                         {
                             t.HasCheckConstraint("CK_Workers_PerceptualCapabilities", "\"PerceptualCapabilitiesJson\" IS NULL OR\n(length(\"PerceptualCapabilitiesJson\") <= 4096 AND json_valid(\"PerceptualCapabilitiesJson\"))");
+
+                            t.HasCheckConstraint("CK_Workers_SuperResolutionCapabilities", "\"SuperResolutionCapabilitiesJson\" IS NULL OR\n(length(\"SuperResolutionCapabilitiesJson\") <= 16384 AND json_valid(\"SuperResolutionCapabilitiesJson\"))");
                         });
                 });
 

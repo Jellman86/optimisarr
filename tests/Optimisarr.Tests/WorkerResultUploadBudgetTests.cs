@@ -690,9 +690,10 @@ public sealed partial class WorkerResultUploadTests
 
         try
         {
-            // Idle timeout is 180 ms, while total transfer takes ~400 ms in 32 KiB steps every 50 ms.
-            // Because each ReadAsync resets the idle timer, slow-but-steady progress must succeed.
-            uploadOptions.IdleReadTimeout = TimeSpan.FromMilliseconds(180);
+            // The idle timeout is two seconds, while the transfer takes about 2.4 in eight steps of 300 ms.
+            // Because each ReadAsync resets the idle timer, slow-but-steady progress must succeed. A busy
+            // build machine can hold up any one step, so each has well over a second to spare.
+            uploadOptions.IdleReadTimeout = TimeSpan.FromSeconds(2);
             using var scope = _api.Services.CreateScope();
             var context = UploadContext(
                 scope.ServiceProvider,
@@ -700,7 +701,7 @@ public sealed partial class WorkerResultUploadTests
                 leaseId,
                 sourceHash,
                 resumable: false,
-                new PacedStream(payload, sliceBytes: 32 * 1024, delay: TimeSpan.FromMilliseconds(50)));
+                new PacedStream(payload, sliceBytes: 32 * 1024, delay: TimeSpan.FromMilliseconds(300)));
             context.Request.Headers["X-Optimisarr-Candidate-Sha256"] = Sha256(payload);
 
             await UploadEndpoint(resumable: false).RequestDelegate!(context);

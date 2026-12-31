@@ -70,7 +70,9 @@ public sealed record JobDto(
     /// <summary>For a failed job: whether a person may accept it below target, and the scores that fell short.</summary>
     BelowTargetDto? BelowTarget = null,
     /// <summary>True on single-job detail when a completed save-elsewhere output still exists in its target folder and can be compared against the original.</summary>
-    bool SavedElsewhereOutput = false);
+    bool SavedElsewhereOutput = false,
+    /// <summary>With <see cref="WaitingForWorker"/>: an upscale whose engine, model and scale no available worker has proved.</summary>
+    bool WaitingForUpscaler = false);
 
 /// <summary>
 /// Whether a failed job's output may be accepted below its picture-quality target. Dry-run is not
@@ -216,6 +218,7 @@ public static class JobQueries
                 job.MediaFile != null ? job.MediaFile.MediaKind.ToString() : null,
                 job.AcceptedBelowTargetAt,
                 null,
+                false,
                 false))
             .ToListAsync(cancellationToken);
 
@@ -238,7 +241,8 @@ public static class JobQueries
                     liveRollbackJobIds),
                 WorkerName = remote.GetValueOrDefault(job.Id).WorkerName,
                 RemoteStage = remote.GetValueOrDefault(job.Id).Stage,
-                WaitingForWorker = waiting.Contains(job.Id),
+                WaitingForWorker = waiting.ContainsKey(job.Id),
+                WaitingForUpscaler = waiting.GetValueOrDefault(job.Id),
                 SidecarVerification = remote.GetValueOrDefault(job.Id).SidecarVerification,
                 BelowTarget = belowTarget.GetValueOrDefault(job.Id),
                 SavedElsewhereOutput = savedElsewhere.Contains(job.Id),
@@ -365,9 +369,10 @@ public static class JobQueries
 
     /// <summary>
     /// The queued jobs this server is holding back for a worker, judged by the same rule the
-    /// dispatcher applies, so a row never says "waiting" for a job the dispatcher would start.
+    /// dispatcher applies, so a row never says "waiting" for a job the dispatcher would start. Each
+    /// is true when it is an upscale that no available worker has proved it can do.
     /// </summary>
-    private static async Task<HashSet<int>> WaitingForWorkerAsync(
+    private static async Task<Dictionary<int, bool>> WaitingForWorkerAsync(
         OptimisarrDbContext db,
         IReadOnlyList<JobDto> jobs,
         WorkerAvailability? availability,
@@ -386,7 +391,8 @@ public static class JobQueries
 
         var libraries = await db.Libraries
             .AsNoTracking()
-            .Select(library => new { library.Id, library.WorkPlacement, library.SuperResolutionEnabled, library.DeinterlaceVideo, library.NoiseReduction, library.AudioTargetCodec })
+            .Select(library => new { library.Id, library.WorkPlacement, library.SuperResolutionEnabled, library.SuperResolutionEngine,
+                library.SuperResolutionModel, library.SuperResolutionScale, library.DeinterlaceVideo, library.NoiseReduction, library.AudioTargetCodec })
             .ToDictionaryAsync(library => library.Id, library => library, cancellationToken);
         var ids = queued.Select(job => job.Id).ToList();
         var facts = await db.Jobs
@@ -400,21 +406,32 @@ public static class JobQueries
                 FieldOrder = job.MediaFile != null ? job.MediaFile.FieldOrder : null,
             })
             .ToDictionaryAsync(job => job.Id, job => job, cancellationToken);
-        var superResolutionOn = (await new SettingsStore(db).GetSuperResolutionOptionsAsync(cancellationToken)).Enabled;
+        var superResolution = await new SettingsStore(db).GetSuperResolutionOptionsAsync(cancellationToken);
 
         var now = DateTimeOffset.UtcNow;
-        return queued
-            .Where(job => libraries.TryGetValue(job.LibraryId!.Value, out var library)
-                && facts.TryGetValue(job.Id, out var fact)
-                && !WorkPlacementPolicy.MayRunLocally(
-                    QueueDispatcher.EffectivePlacement(library.WorkPlacement,
-                        SuperResolutionRouting.Applies(superResolutionOn, library.SuperResolutionEnabled, fact.Kind, replaceBound: fact.Type == JobType.Normal)
-                        || VideoFieldOrder.Deinterlaces(library.DeinterlaceVideo, fact.FieldOrder)
-                        || NoiseReductionFilter.KeepsOnServer(library.NoiseReduction, fact.Kind)
-                        || AudioTarget.KeepsOnServer(library.AudioTargetCodec, fact.Kind)),
-                    availability.RemoteWorkersOn, availability.AWorkerCouldTakeWork, job.EnqueuedAt, now))
-            .Select(job => job.Id)
-            .ToHashSet();
+        var waiting = new Dictionary<int, bool>();
+        foreach (var job in queued)
+        {
+            if (!libraries.TryGetValue(job.LibraryId!.Value, out var library) || !facts.TryGetValue(job.Id, out var fact))
+            {
+                continue;
+            }
+
+            var need = QueueDispatcher.SuperResolutionNeed(superResolution, library.SuperResolutionEnabled,
+                library.SuperResolutionEngine, library.SuperResolutionModel, library.SuperResolutionScale,
+                fact.Kind, replaceBound: fact.Type == JobType.Normal);
+            var couldTake = availability.CouldTake(need);
+            var placement = QueueDispatcher.EffectivePlacement(library.WorkPlacement,
+                VideoFieldOrder.Deinterlaces(library.DeinterlaceVideo, fact.FieldOrder)
+                || NoiseReductionFilter.KeepsOnServer(library.NoiseReduction, fact.Kind)
+                || AudioTarget.KeepsOnServer(library.AudioTargetCodec, fact.Kind));
+            if (!WorkPlacementPolicy.MayRunLocally(placement, availability.RemoteWorkersOn, couldTake, job.EnqueuedAt, now))
+            {
+                waiting[job.Id] = need is not null && !couldTake;
+            }
+        }
+
+        return waiting;
     }
 
     private const int FailureSamplesPerCategory = 5;

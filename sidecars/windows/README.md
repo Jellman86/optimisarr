@@ -142,6 +142,7 @@ So each of these runs for real at service start:
 | Audio encoders | A fifth of a second of silence |
 | Hardware decoders | Encode a clip, then decode it back with the accelerator engaged |
 | VMAF | Score both complete VMAF v1 HD/UHD models on the CPU; require finite frame evidence |
+| AI upscaling | Upscale a small picture on the GPU with each engine, model and scale, and check the size that comes back |
 
 Encoders looked for are libx264, libx265, libsvtav1, and the NVENC, Quick Sync and AMF families.
 Audio is narrowed to what Optimisarr can actually ask for, including `libopus` and `libmp3lame`,
@@ -150,6 +151,14 @@ because claiming one the build lacks means a job handed over and refused with "U
 **NVIDIA VMAF** is the one capability that cannot be inferred at all. A build can carry
 `libvmaf_cuda` while the machine has no usable CUDA device, and the server sends a GPU measurement
 command on the strength of this answer alone, so it is scored for real.
+
+**AI upscaling** runs through a Vulkan GPU driver, which the graphics driver installs. The upscaling
+proof runs beside the worker's check-ins, because it takes up to a minute or so, and the worker is
+not offered upscales until it has finished. Windows' software Vulkan devices never count. On a PC
+with more than one GPU the worker times each and keeps the fastest. The engines are installed with
+the worker; to use another copy, set the machine environment variable `OPTIMISARR_REALCUGAN` or
+`OPTIMISARR_REALESRGAN` to the full path of its `.exe`, with its models beside it, and restart the
+service. See [AI super-resolution](../../docs/setup/super-resolution.md#on-a-remote-worker).
 
 ## Setting up a machine to test on
 
@@ -388,6 +397,20 @@ working-area anchor. `--render-monitor <directory>` writes isolated fixture imag
 a live worker, including preview, fallback and two-job states. Set
 `OPTIMISARR_PREVIEW_FFMPEG` to an installed `ffmpeg.exe` before running the focused native preview
 test to exercise synthetic video frames, audio spectrograms and audio verification without a VMAF tool.
+
+To prove AI upscaling on a machine with a GPU, fetch the engines and run the hardware test. It proves
+every model, then upscales a two-second film with each engine through the same code a job uses:
+
+```powershell
+.\scripts\fetch-ffmpeg.ps1 -Destination C:\upscale-tools
+.\scripts\fetch-upscalers.ps1 -Destination C:\upscale-tools
+$env:OPTIMISARR_UPSCALE_FFMPEG = 'C:\upscale-tools\ffmpeg.exe'
+$env:OPTIMISARR_UPSCALE_ENCODER = 'hevc_nvenc'   # leave unset for libx265
+$env:OPTIMISARR_REALCUGAN = 'C:\upscale-tools\realcugan\realcugan-ncnn-vulkan.exe'
+$env:OPTIMISARR_REALESRGAN = 'C:\upscale-tools\realesrgan\realesrgan-ncnn-vulkan.exe'
+dotnet test tests\Optimisarr.Sidecar.Core.Tests -c Release --filter SuperResolutionHardware --logger "console;verbosity=detailed"
+```
+
 [Installer validation](installer/README.md#validation) additionally exercises the
 installed binaries and private runtime. Real GPU and end-to-end media checks use the
 [media acceptance harness](../../docs/development/media-acceptance.md).

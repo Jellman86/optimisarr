@@ -26,7 +26,8 @@ public static class WorkerProtocol
     // Protocol 15 accepts a library's keyframe interval as a bounded GOP length (-g).
     // Protocol 16 accepts AMD AMF's constant-quality quantisers (-qp_i, -qp_p).
     // Protocol 17 sends the worker's own lines for a job's log.
-    public const int Current = 17;
+    // Protocol 18 runs AI super-resolution jobs with proved engines and Vulkan devices.
+    public const int Current = 18;
 
     // Advertise this only once all native runners and strict verification implement the contract.
     public const int PerceptualQualityVersion = 11;
@@ -49,6 +50,9 @@ public static class WorkerProtocol
     /// <summary>Workers that send their own lines for a job's log. Never needed to accept a job.</summary>
     public const int JobLogVersion = 17;
 
+    /// <summary>Workers that prove and execute AI super-resolution assignments.</summary>
+    public const int SuperResolutionVersion = 18;
+
     public static int MinimumForEncodeCommand(IReadOnlyList<string> arguments, MediaKind kind = MediaKind.Video) =>
         arguments.Any(argument => argument is "-qp_i" or "-qp_p") ? AmfConstantQualityVersion :
         arguments.Contains("-g") ? KeyframeIntervalVersion :
@@ -57,10 +61,13 @@ public static class WorkerProtocol
             : arguments.Any(argument => argument.StartsWith("-c:s:", StringComparison.Ordinal)) ? 4 : 1;
 
     public static int MinimumForAssignment(IReadOnlyList<string> arguments, MediaKind kind, string model, bool measuresVmaf,
-        bool measuresSoundtracks = false, bool countsVideoFrames = false, bool perceptualSearch = false, bool measuresDownmixedSoundtracks = false) =>
-        Math.Max(Math.Max(MinimumForEncodeCommand(arguments, kind), measuresSoundtracks || measuresDownmixedSoundtracks ? SoundtrackTimingVersion : 1),
-            perceptualSearch ? PerceptualQualityVersion : countsVideoFrames ? 9
-            : measuresVmaf && model.StartsWith("vmaf_v1.", StringComparison.Ordinal) ? 7 : 1);
+        bool measuresSoundtracks = false, bool countsVideoFrames = false, bool perceptualSearch = false, bool measuresDownmixedSoundtracks = false,
+        bool superResolution = false) =>
+        Math.Max(
+            superResolution ? SuperResolutionVersion : 1,
+            Math.Max(Math.Max(MinimumForEncodeCommand(arguments, kind), measuresSoundtracks || measuresDownmixedSoundtracks ? SoundtrackTimingVersion : 1),
+                perceptualSearch ? PerceptualQualityVersion : countsVideoFrames ? 9
+                : measuresVmaf && model.StartsWith("vmaf_v1.", StringComparison.Ordinal) ? 7 : 1));
 
     /// <summary>The oldest contract version this build still accepts.</summary>
     public const int MinimumSupported = 1;
@@ -78,6 +85,12 @@ public static class WorkerProtocol
     /// encode contract — it decides subtitle codecs and muxer — and must not be the worker's guess.
     /// </summary>
     public const string OutputPlaceholder = "{{output}}";
+
+    /// <summary>
+    /// Stands in for the temporary video-only pass inside a super-resolution attempt's scratch
+    /// directory before attachments are copied into <see cref="OutputPlaceholder"/>.
+    /// </summary>
+    public const string VideoPassPlaceholder = "{{videoPass}}";
 
     /// <summary>
     /// Picks the highest version both sides support, or refuses with a reason. Refusal is the

@@ -88,6 +88,15 @@ public sealed class RealCuganEngine : ISuperResolutionEngine
         }
         // "auto" passes nothing: the engine's own default picks the Vulkan device.
 
+        if (options.TileSize is { } tile && tile > 0)
+        {
+            args.AddRange(["-t", tile.ToString(CultureInfo.InvariantCulture)]);
+        }
+        if (!string.IsNullOrWhiteSpace(options.ThreadSpec))
+        {
+            args.AddRange(["-j", options.ThreadSpec]);
+        }
+
         args.AddRange(["-f", "png"]);
         return args;
     }

@@ -1,14 +1,14 @@
-using Optimisarr.Core.Queue;
 using Optimisarr.Core.Library;
+using Optimisarr.Core.Queue;
 
-namespace Optimisarr.Api.Queue;
+namespace Optimisarr.Core.SuperResolution;
 
 /// <summary>
-/// Restart-safe cleanup for super-resolution scratch. No attempt can be running before the queue
-/// starts, so everything under the dedicated root is left over from a crash or a kill and is
-/// removed; nothing outside that root is touched.
+/// Restart-safe cleanup for super-resolution scratch, shared by the server and remote workers.
+/// No attempt can be running before the host starts, so everything under the dedicated root is
+/// left over from a crash or a kill and is removed; nothing outside that root is touched.
 /// </summary>
-internal static class SuperResolutionScratch
+public static class SuperResolutionScratch
 {
     public static void ClearAtStartup(string workRoot)
     {
@@ -31,7 +31,7 @@ internal static class SuperResolutionScratch
         }
     }
 
-    internal static string? PrepareAttempt(string workspace)
+    public static string? PrepareAttempt(string workspace)
     {
         var root = Path.GetDirectoryName(Path.GetFullPath(workspace))!;
         if (new DirectoryInfo(root).LinkTarget is not null || new DirectoryInfo(workspace).LinkTarget is not null)
@@ -47,7 +47,7 @@ internal static class SuperResolutionScratch
             : "Super-resolution attempt is linked or cannot be checked safely; no tools were started.";
     }
 
-    internal static bool MayRemoveAttempt(string workspace) =>
+    public static bool MayRemoveAttempt(string workspace) =>
         LibraryPathSafety.IsSafeDirectory(Path.GetDirectoryName(Path.GetFullPath(workspace))!)
         && LibraryPathSafety.IsSafeDirectory(Path.GetFullPath(workspace));
 }

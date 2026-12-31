@@ -13,6 +13,7 @@ on:
       - 'tools/image-quality-native/**'
       - '.github/workflows/windows-installer.yml'
       - 'src/Optimisarr.Core/**'
+      - 'docker/licenses/**'
       - 'Directory.Build.props'
       - 'scripts/sidecar_release_version.py'
 permissions:
