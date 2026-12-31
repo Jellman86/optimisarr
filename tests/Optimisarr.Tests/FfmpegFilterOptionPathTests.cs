@@ -38,6 +38,8 @@ public sealed class FfmpegFilterOptionPathTests
     [InlineData("/work/a,b;c/[1]/vmaf[2].json", @"/work/a\,b\;c/\[1\]/vmaf\[2\].json")]
     [InlineData(@"/work/dir\sub/file\name.json", @"/work/dir\\\\sub/file\\\\name.json")]
     [InlineData(" /work/file.json ", @"\\\ /work/file.json\\\ ")]
+    [InlineData("\t/work/file.json\r\n", "\\\\\\\t/work/file.json\\\\\\\r\\\\\\\n")]
+    [InlineData("\u00a0\u200b/work/file.json\u200b\u00a0", "\u00a0\u200b/work/file.json\u200b\u00a0")]
     public void Posix_special_characters_are_escaped_for_both_ffmpeg_parser_passes(string input, string expected)
     {
         Assert.Equal(expected, FfmpegFilterOptionPath.Escape(input, windowsPathSeparators: false));

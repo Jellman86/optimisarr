@@ -33,7 +33,7 @@ namespace Optimisarr.Core.Verification;
 /// <item><description>Filtergraph delimiters (<c>,</c>, <c>;</c>, <c>[</c>, <c>]</c>) require one
 /// backslash (<c>\,</c>, <c>\;</c>, <c>\[</c>, <c>\]</c>): pass 1 produces the literal character,
 /// which is not a delimiter in pass 2.</description></item>
-/// <item><description>Leading and trailing whitespace characters require three backslashes
+/// <item><description>Leading and trailing spaces, tabs and line breaks require three backslashes
 /// (<c>\\\</c> + char) so neither pass trims them; interior spaces are preserved verbatim by
 /// <c>av_get_token</c>.</description></item>
 /// </list>
@@ -43,14 +43,17 @@ namespace Optimisarr.Core.Verification;
 /// </summary>
 public static class FfmpegFilterOptionPath
 {
+    // Exactly what av_get_token trims. Other Unicode spaces are ordinary characters to FFmpeg.
+    private static readonly char[] TrimmedByFfmpeg = [' ', '\t', '\n', '\r'];
+
     public static string Escape(string path) => Escape(path, IsWindowsPath(path));
 
     internal static string Escape(string path, bool windowsPathSeparators)
     {
         ArgumentNullException.ThrowIfNull(path);
 
-        var leadingWhitespaceEnd = path.Length - path.TrimStart().Length;
-        var trailingWhitespaceStart = path.TrimEnd().Length;
+        var leadingWhitespaceEnd = path.Length - path.TrimStart(TrimmedByFfmpeg).Length;
+        var trailingWhitespaceStart = path.TrimEnd(TrimmedByFfmpeg).Length;
         var result = new StringBuilder(path.Length + 8);
         for (var i = 0; i < path.Length; i++)
         {

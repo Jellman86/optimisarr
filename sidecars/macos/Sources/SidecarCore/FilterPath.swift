@@ -11,16 +11,17 @@ import Foundation
 ///   pass 2 turns `\'` into a literal `'`; two backslashes fail because pass 1 consumes `'`)
 /// - `:` becomes `\\:` (pass 1 leaves `\:`; pass 2 leaves literal `:`)
 /// - `,`, `;`, `[`, `]` become `\,`, `\;`, `\[`, `\]` for pass 1
-/// - leading/trailing whitespace becomes `\\\` + character so neither pass trims it
+/// - leading/trailing spaces, tabs and line breaks become `\\\` + character so neither pass trims it
 /// - interior spaces pass through verbatim
 ///
 /// `LiveFilterPathTests` proves the rule against the bundled FFmpeg.
 public enum FilterPath {
     public static func forFilterOption(_ path: String) -> String {
         let scalars = Array(path.unicodeScalars)
-        let isWhitespace = CharacterSet.whitespacesAndNewlines.contains
-        let leadingEnd = scalars.prefix(while: isWhitespace).count
-        let trailingStart = scalars.count - scalars.reversed().prefix(while: isWhitespace).count
+        // Exactly what av_get_token trims. Other Unicode spaces are ordinary characters to FFmpeg.
+        let isTrimmed = { (scalar: Unicode.Scalar) in " \t\n\r".unicodeScalars.contains(scalar) }
+        let leadingEnd = scalars.prefix(while: isTrimmed).count
+        let trailingStart = scalars.count - scalars.reversed().prefix(while: isTrimmed).count
 
         var result = String()
         result.reserveCapacity(path.utf8.count + 8)

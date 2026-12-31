@@ -32,6 +32,16 @@ struct FilterPathTests {
             FilterPath.forFilterOption(" /work/my dir/vmaf.json ")
                 == "\\\\\\ /work/my dir/vmaf.json\\\\\\ "
         )
+        #expect(
+            FilterPath.forFilterOption("\t/work/file.json\r\n")
+                == "\\\\\\\t/work/file.json\\\\\\\r\\\\\\\n"
+        )
+    }
+
+    @Test("only the whitespace FFmpeg trims is escaped, as on the server")
+    func leavesOtherWhitespaceAlone() {
+        let path = "\u{200B}\u{A0}/work/file.json\u{A0}\u{200B}"
+        #expect(FilterPath.forFilterOption(path) == path)
     }
 
     @Test("MeasurementCommand escapes only the filter log path and leaves input arguments raw")

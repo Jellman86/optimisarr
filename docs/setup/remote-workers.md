@@ -183,7 +183,10 @@ itself if the returned quality evidence cannot be used.
 Pairing a machine means trusting it. The server ties every result to the exact files involved, but
 it cannot prove that a worker really ran the tools or reported what they said. Pair only machines
 you control, and revoke one you no longer trust under **Settings → Remote workers**. Revoking stops
-its credential working straight away. It does not undo files that worker has already delivered.
+its credential working straight away, but not the work it has already delivered. A file waiting to
+be checked is still checked, and with automatic replacement on it can still replace the original. If
+you suspect a worker, turn automatic replacement off first, revoke the worker, then review or cancel
+its finished jobs yourself.
 
 ### What a compromised worker can do
 
@@ -213,10 +216,16 @@ anyone looking at it.
   the source and the result again before replacing anything.
 - It cannot fake a check the server runs itself.
 
-These limits cover the worker's own credential. If `OPTIMISARR_ADMIN_TOKEN` is not set, any machine
-that can reach the server can use the whole API without a credential, including a worker that has
-been taken over. Set the [admin token](configuration.md#admin-token), or put the server behind an
-authenticated proxy, before relying on them.
+**None of this holds until you set the [admin token](configuration.md#admin-token).** The limits
+above cover the worker's own credential. Without `OPTIMISARR_ADMIN_TOKEN`, any machine that can reach
+the server can use the whole API with no credential at all. A worker that has been taken over could
+replace files, empty Quarantine, change your settings, or pair itself again after you revoke it.
+
+A reverse proxy with a login can do the same job, but only if both of these are true:
+
+- Workers cannot reach the server's own port (`8787` by default) without going through the proxy.
+- The proxy skips its login for the worker routes and nothing else. They are listed under
+  [Connectivity and reverse proxies](linux-sidecar.md#connectivity-and-reverse-proxies).
 
 ### Choosing how much to check on the server
 
@@ -227,8 +236,8 @@ authenticated proxy, before relying on them.
 | Workers allowed, strict verification on | Every media measurement. | File transfers, hashing, applying your limits, replacement and Quarantine. |
 
 Quality-first audio and image jobs always use strict verification on a worker, whatever the setting.
-No setting makes the server measure VMAF again when it has accepted a worker's scores. If a library
-needs that, keep it on **Only on this server**.
+Once the server has accepted a worker's VMAF scores, no setting makes it decide the result on its own
+measurement instead. If a library needs that, keep it on **Only on this server**.
 
 ### Reading who measured what
 
@@ -246,7 +255,9 @@ report as `verificationReportJson`.
 
 Decode, duration, picture counts, loudness and image SSIM have no field of their own. They follow
 `verificationLocation`. File size always comes from the server, and so do the checks on tags it
-copied into an MP4. Soundtrack bitrate searches always run on the server.
+copied into an MP4. Soundtrack bitrate searches always run on the server. The report does not say
+which machine ran the sample encodes that chose the settings for **Adaptive per-title VMAF**. The
+finished file's score is attributed as above.
 
 **Job details** shows the same split. **Execution path** names the machine that ran the checks, and
 the **VMAF sampling** line ends with "measured by the worker" when the scores came from one.

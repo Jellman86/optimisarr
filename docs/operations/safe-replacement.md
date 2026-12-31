@@ -106,6 +106,8 @@ is no more proven than it was on the first day. The window closes when you appro
 
 If you use workers you do not fully control:
 
+- Set the [admin token](../setup/configuration.md#admin-token) first. Without it, a worker can call
+  the server's own controls, including replacement, whatever else you choose below.
 - Leave automatic replacement off, and compare the two files before you approve anything.
 - Leave **Cleanup retention** at `0`, its default, so that originals are not removed on a timer.
 - Use **Only on this server** for libraries where you want every measurement taken here.

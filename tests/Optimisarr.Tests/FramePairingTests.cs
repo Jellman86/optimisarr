@@ -4,6 +4,9 @@ namespace Optimisarr.Tests;
 
 public class FramePairingTests
 {
+    // Long enough for a busy machine to start Python, and shorter than the steady count takes in all.
+    private static readonly TimeSpan StallTimeout = TimeSpan.FromSeconds(2);
+
     [Fact]
     public void Frames_are_paired_by_number_only_when_both_files_hold_the_same_number()
     {
@@ -196,7 +199,7 @@ public class FramePairingTests
                 "sys.stdout.flush()\n" +
                 "time.sleep(30)\n");
             var ffprobe = Tool(root, "ffprobe", "print('34046')");
-            var check = new TimestampIntegrityCheck(ffprobe, ffmpeg, TimeSpan.FromMilliseconds(600));
+            var check = new TimestampIntegrityCheck(ffprobe, ffmpeg, StallTimeout);
 
             var count = await check.CountCandidateDecodedFramesAsync("/work/a.mkv", VmafAcceleration.Qsv, CancellationToken.None);
 
@@ -220,11 +223,11 @@ public class FramePairingTests
                 "for frame in (100, 200, 300, 400, 500):\n" +
                 "    sys.stdout.write(f'frame={frame}\\nprogress=continue\\n')\n" +
                 "    sys.stdout.flush()\n" +
-                "    time.sleep(0.20)\n" +
+                "    time.sleep(0.5)\n" +
                 "sys.stdout.write('frame=500\\nprogress=end\\n')\n" +
                 "sys.stdout.flush()\n");
             var ffprobe = Tool(root, "ffprobe", "import sys; sys.exit(1)");
-            var check = new TimestampIntegrityCheck(ffprobe, ffmpeg, TimeSpan.FromMilliseconds(600));
+            var check = new TimestampIntegrityCheck(ffprobe, ffmpeg, StallTimeout);
 
             var count = await check.CountCandidateDecodedFramesAsync("/work/a.mkv", VmafAcceleration.Qsv, CancellationToken.None);
 
