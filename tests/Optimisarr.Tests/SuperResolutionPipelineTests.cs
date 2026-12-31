@@ -120,6 +120,12 @@ public sealed class SuperResolutionPipelineTests : IDisposable
             while not (os.path.isdir(following) and len(os.listdir(following)) == 8) and time.time() < deadline:
                 time.sleep(0.02)
             note('next-ready' if time.time() < deadline else 'next-missing')
+        if mode == 'saves-after-room-check' and os.path.basename(src) != 'in-000004':
+            # The next batch has a folder once it has been given room. The fifth is the last.
+            following = os.path.join(workspace, 'in-%06d' % (int(src[-6:]) + 1))
+            deadline = time.time() + 60
+            while not os.path.isdir(following) and time.time() < deadline:
+                time.sleep(0.02)
         if mode == 'stall-second' and os.path.basename(src) == 'in-000001':
             time.sleep(600)
         if mode == 'fail-second' and os.path.basename(src) == 'in-000001':
@@ -437,17 +443,15 @@ public sealed class SuperResolutionPipelineTests : IDisposable
     [PosixFact]
     public async Task Pictures_already_on_disk_are_not_counted_against_the_room_for_the_next_batch()
     {
-        // The planned room, less what this attempt's pictures use: the budget above the reserve, and four
-        // pictures more, because the engine may save some between the count and the reading. The eight or
-        // more that are always there would not fit in that if they counted against the room.
-        var (request, output) = Request(FakeFfmpeg(40), FakeEngine(), batch: 16);
+        // Exactly the planned room, less what this attempt's pictures use. The engine saves nothing while
+        // the room is measured: a picture saved between the count and the reading would be in neither.
+        var (request, output) = Request(FakeFfmpeg(40), FakeEngine("saves-after-room-check"), batch: 16);
         request = request with { WorstCaseBatchBytes = 50_000, ReserveBytes = 10_000 };
 
-        var run = await SuperResolutionPipeline.RunAsync(request, Hooks(free: () => 60_400 - BytesIn(request.Workspace)), CancellationToken.None);
+        var run = await SuperResolutionPipeline.RunAsync(request, Hooks(free: () => 60_000 - BytesIn(request.Workspace)), CancellationToken.None);
 
         Assert.True(run.ExitCode == 0, run.Error);
         Assert.Equal("40", await File.ReadAllTextAsync(output));
-
     }
 
     private static long BytesIn(string workspace) => Directory.GetFiles(workspace, "*.png", SearchOption.AllDirectories).Sum(path =>
