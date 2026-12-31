@@ -237,7 +237,8 @@ public static class VerificationEvaluator
         return new VerificationReport(
             checks,
             Vmaf: vmafRequested
-                ? new VmafEvidence(input.QualityMeasured, input.QualityError, input.QualityScores)
+                ? new VmafEvidence(input.QualityMeasured, input.QualityError, input.QualityScores,
+                    input.QualityMeasurementLocation)
                 : null,
             Colour: isVideo ? ColourContract(input) : null);
     }

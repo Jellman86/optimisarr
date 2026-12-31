@@ -282,6 +282,7 @@ public sealed class VerificationService(
             // audio and image jobs have their own applicable verification gates.
             QualityResult? qualityResult = null;
             string? vmafSampling = null;
+            string? vmafLocation = null;
             if (!decodeResult.Healthy && policy.RequiresVmaf(reference.Kind, reference.VideoReencoded))
             {
                 // A corrupt candidate cannot earn a meaningful VMAF verdict. In particular, an
@@ -292,11 +293,13 @@ public sealed class VerificationService(
             {
                 // The server has already bound the worker's measurement to this lease and both files.
                 qualityResult = remoteQuality.Result;
+                vmafLocation = "Worker";
                 vmafSampling = $"{remoteQuality.Sampling}, measured by the worker";
                 qualityProgress?.Report(1);
             }
             else if (policy.RequiresVmaf(reference.Kind, reference.VideoReencoded))
             {
+                vmafLocation = "Server";
                 var windows = clip is null && referenceVideoDuration is { } total
                     ? VmafWindowPlanner.Plan(total, policy.ClipVmafEnabled)
                     : [VmafWindow.Full];
@@ -611,7 +614,8 @@ public sealed class VerificationService(
                 ExpectedAudioCodec: reference.ExpectedAudioCodec,
                 OutputAudioCodecs: reference.ContainerMustMatch || reference.Kind == MediaKind.Audio
                     ? outputProbe.AudioTracks.Select(track => track.Codec).ToList()
-                    : null);
+                    : null,
+                QualityMeasurementLocation: vmafLocation);
 
             var report = VerificationEvaluator.Evaluate(input, policy);
             // Research runs only after the gate report has been evaluated. Its scores/errors never
