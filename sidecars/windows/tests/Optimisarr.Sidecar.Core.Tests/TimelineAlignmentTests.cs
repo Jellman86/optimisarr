@@ -46,6 +46,8 @@ public sealed class TimelineAlignmentTests
     {
         Assert.Equal(0.04, TimelineAlignment.FrameSeconds("25/1")!.Value, 6);
         Assert.Equal(1 / 23.976, TimelineAlignment.FrameSeconds("24000/1001")!.Value, 6);
+        // FFmpeg 7 and 8 print a transport stream's video once for its programme and once for itself.
+        Assert.Equal(1 / 23.976, TimelineAlignment.FrameSeconds("24000/1001\n\n24000/1001\n")!.Value, 6);
     }
 
     [Fact]
@@ -58,6 +60,7 @@ public sealed class TimelineAlignmentTests
     [Theory]
     [InlineData("0/0")]
     [InlineData("25")]
+    [InlineData("25/1\n\n24/1\n")]
     [InlineData("")]
     [InlineData("N/A")]
     public void A_rate_that_cannot_be_read_is_not_invented(string probeOutput)

@@ -31,6 +31,11 @@ public class FramePairingTests
     [Theory]
     [InlineData("34046\n", 34046)]
     [InlineData("34046,\n", 34046)]
+    // FFmpeg 7 and 8 print a transport stream's video once for its programme and once for itself.
+    [InlineData("34046\n\n34046\n", 34046)]
+    [InlineData("34046\r\n\r\n34046\r\n34046\r\n", 34046)]
+    [InlineData("34046\n\n34045\n", null)]
+    [InlineData("34046\n\nN/A\n", null)]
     [InlineData("", null)]
     [InlineData("N/A", null)]
     [InlineData("-3", null)]

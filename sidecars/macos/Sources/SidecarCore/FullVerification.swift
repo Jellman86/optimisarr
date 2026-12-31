@@ -186,7 +186,7 @@ public struct FullVerification: Sendable {
     }
 
     static func parsePictureCount(_ text: String) -> Int? {
-        guard let value = Int(text.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: ","))),
+        guard let value = SingleStreamValue.read(text).flatMap(Int.init),
               value > 0, value <= Int32.max else { return nil }
         return value
     }
