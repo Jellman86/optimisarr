@@ -499,6 +499,19 @@ public sealed class ConcurrentSidecarSessionTests
     }
 
     [Fact]
+    public async Task A_hand_back_that_is_never_answered_is_a_fault_and_not_a_job_that_was_stopped()
+    {
+        var handler = new Handler((HttpStatusCode.OK, Beat), (HttpStatusCode.OK, Assignment(1)), (HttpStatusCode.OK, Beat));
+        // What HttpClient throws when its own time limit ends a request.
+        var session = Session(handler, 1, (_, _, _) => throw new TaskCanceledException("no answer in 30 seconds"), 1);
+
+        await session.RunAsync(CancellationToken.None);
+
+        Assert.True(session.HasUnacknowledgedResult);
+        Assert.False(session.ShutdownReady);
+    }
+
+    [Fact]
     public async Task The_check_in_carries_on_while_a_job_runs()
     {
         // The whole point. A job that outlasts the offline threshold must not make this machine

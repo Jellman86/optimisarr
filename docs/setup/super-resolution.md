@@ -151,9 +151,9 @@ if the file carries attachments such as fonts) and one batch of pictures. The se
 the estimate too. A job that does not fit is not offered, or is handed back and tried again later. If the
 space runs out after part of the film is upscaled, it counts as a failed attempt. The same worker then
 waits before it is offered the film again, from ten minutes up to six hours, and after three different
-workers have failed it no worker is offered it. With only one or two workers it keeps being tried, and each
-try uses the GPU for as long as the last. If the job's earlier attempts keep saying the working space ran
-out, give the worker more room or remove the job.
+workers have failed it no worker is offered it. In a library set to **Only on workers** with one or two
+workers it keeps being tried, and each try uses the GPU for as long as the last. If the job's earlier
+attempts keep saying the working space ran out, give the worker more room or remove the job.
 
 **Checks.** The worker only makes the file. The server measures and checks every upscale itself, even when
 **Verify entirely on the sidecar** is on, so allow for that work on the server. The original stays where

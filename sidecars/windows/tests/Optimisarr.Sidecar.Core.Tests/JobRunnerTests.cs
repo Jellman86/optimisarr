@@ -326,15 +326,18 @@ public sealed class JobRunnerTests : IDisposable
         Assert.DoesNotContain(transcoder.Arguments!, argument => argument.Contains("{{"));
     }
 
-    [Fact]
-    public async Task A_server_that_blinks_does_not_throw_away_the_encode()
+    [Theory]
+    [InlineData(HttpStatusCode.ServiceUnavailable)]
+    // Some proxies have no route to a container that is restarting, and say so with their own 404.
+    [InlineData(HttpStatusCode.NotFound)]
+    public async Task A_server_that_blinks_does_not_throw_away_the_encode(HttpStatusCode answer)
     {
         // A deployment restarts the container, the proxy answers 503 for a while, and every encode
         // running at that moment used to be abandoned mid-way. The lease is only really gone when the
         // server says so or when it has lasted as long as it can unrenewed. That is minutes longer
         // than how often the server wants to hear from a worker, which this server puts at a second.
         var source = Encoding.UTF8.GetBytes("source-bytes");
-        var server = new FakeWorkerServer(source, Hash(source)) { RenewStatus = HttpStatusCode.ServiceUnavailable };
+        var server = new FakeWorkerServer(source, Hash(source)) { RenewStatus = answer };
         var http = new HttpClient(server);
         var assignment = Assignment() with { RenewWithinSeconds = 1 };
         var candidate = Path.Combine(_scratch, $"job-{assignment.JobId}", "candidate.mkv");
@@ -375,14 +378,17 @@ public sealed class JobRunnerTests : IDisposable
         Assert.True(outcome.Delivered, outcome.Detail);
     }
 
-    [Fact]
-    public async Task A_lease_the_server_says_is_gone_stops_the_encode_at_once()
+    [Theory]
+    [InlineData(HttpStatusCode.Conflict, "worker.lease.lapsed")]
+    // Stop and remove in the queue deletes the job, and its lease with it.
+    [InlineData(HttpStatusCode.NotFound, "worker.lease.notFound")]
+    public async Task A_lease_the_server_says_is_gone_stops_the_encode_at_once(HttpStatusCode answer, string code)
     {
         // The other half of the same rule, and the one that must not be softened by it: a 409 is
         // the server saying this job belongs to someone else now, and finishing the encode would
         // burn a machine's evening on something nobody will accept.
         var source = Encoding.UTF8.GetBytes("source-bytes");
-        var server = new FakeWorkerServer(source, Hash(source)) { RenewStatus = HttpStatusCode.Conflict };
+        var server = new FakeWorkerServer(source, Hash(source)) { RenewStatus = answer, RenewCode = code };
         var http = new HttpClient(server);
         var assignment = Assignment() with { RenewWithinSeconds = 10 };
         var candidate = Path.Combine(_scratch, $"job-{assignment.JobId}", "candidate.mkv");

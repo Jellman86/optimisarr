@@ -374,7 +374,9 @@ public sealed class SidecarSession(
                     }
                     Finish($"Job {outcome.JobId}: {outcome.Detail}", assignment.JobId);
                 }
-                catch (OperationCanceledException)
+                // Only when it really is: a hand-back that timed out is cancelled too, and the server may
+                // still hold that lease.
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
                 {
                     // The service is stopping. The runner hands the job back on its way out, so
                     // the server has it again within a check-in rather than a lease's lifetime.

@@ -1466,9 +1466,9 @@ The release check closes that gap:
     and delivered short films encoded with NVENC. **Further work remains:** a Linux worker with a real
     GPU, an Intel or AMD GPU, a machine with two GPUs, the installed Windows service, a full-length
     film with its measured speed, and the Mac sidecar. The plan it was built to follows.
-    Experimental super-resolution (#465) ran on the server only. On an Intel Arrow Lake integrated GPU, 2× from 1080p to 2160p measured
-    about 6 seconds per frame, so practical use needs a fast GPU. Workers often have one, for
-    example a desktop NVIDIA card.
+    Experimental super-resolution (#465) ran on the server only. On an Intel Arrow Lake integrated
+    GPU, 2× from 1080p to 2160p measured about 6 seconds per frame, so practical use needs a fast GPU.
+    Workers often have one, for example a desktop NVIDIA card.
     - **Protocol:** a super-resolution assignment kind (a protocol after 15) carrying the frozen engine
       options and expected upscaled size. Workers advertise the capability only after a real
       sample run proves the engine, models and Vulkan device. Older workers never receive these
