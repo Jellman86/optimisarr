@@ -19,22 +19,41 @@ public static class ImportedIntegrationMatcher
     {
         var updated = new HashSet<int>();
 
-        // A name used once on each side is enough, so an entry can change its provider or address.
-        // Where a name repeats the provider has to settle it, and where that repeats too, the address.
-        return imported.Select(entry =>
-            OnlyOne(other => other.Name == entry.Name)
-            ?? OnlyOne(other => (other.Name, other.Provider) == (entry.Name, entry.Provider))
-            ?? NextIdentical(entry)).ToList();
+        // A name used once on each side still means the saved entry if its provider or its address is
+        // corrected. If both changed, it is another service using the name.
+        var matches = imported.Select(entry =>
+            OnlyOne(other => other.Name == entry.Name) is { } index && IsSameAddress(saved[index], entry) ? index
+            : OnlyOne(other => (other.Name, other.Provider) == (entry.Name, entry.Provider))
+                ?? NextUnused(other => other == entry)).ToList();
+
+        // Only once every exact address is taken, so a slash at the end never costs another entry its match.
+        for (var i = 0; i < matches.Count; i++)
+        {
+            matches[i] ??= NextUnused(other =>
+                (other.Name, other.Provider) == (imported[i].Name, imported[i].Provider) && IsSameAddress(other, imported[i]));
+        }
+
+        // Copies in the file may carry different tokens, so they take their rows in saved order, new ones
+        // last. Importing the same file again then gives each row the same token.
+        foreach (var copies in Enumerable.Range(0, imported.Count).GroupBy(i => imported[i]))
+        {
+            var inSavedOrder = copies.Select(i => matches[i]).OrderBy(index => index ?? int.MaxValue).ToList();
+            foreach (var (i, index) in copies.Zip(inSavedOrder))
+            {
+                matches[i] = index;
+            }
+        }
+
+        return matches;
 
         int? OnlyOne(Func<IntegrationIdentity, bool> matches) =>
             imported.Count(matches) == 1 && saved.Count(matches) == 1 ? IndexOfSaved(matches) : null;
 
-        // Exact copies share an address, so it does not matter which entry updates which.
-        int? NextIdentical(IntegrationIdentity entry)
+        int? NextUnused(Func<IntegrationIdentity, bool> matches)
         {
             for (var i = 0; i < saved.Count; i++)
             {
-                if (saved[i] == entry && updated.Add(i))
+                if (matches(saved[i]) && updated.Add(i))
                 {
                     return i;
                 }
@@ -48,11 +67,13 @@ public static class ImportedIntegrationMatcher
     }
 
     /// <summary>
-    /// The secret to store for a watcher or manager. An entry without one keeps the stored secret,
-    /// unless it now names a different service at a different address, which has no claim to it.
+    /// The secret to store. An entry without one keeps the stored secret only at the address it was
+    /// saved for, so a file from someone else cannot have it sent to a server of their choosing.
     /// </summary>
     public static string? ResolveSecret(
         string? storedSecret, string? importedSecret, IntegrationIdentity saved, IntegrationIdentity imported) =>
-        importedSecret
-        ?? (saved.Provider == imported.Provider || saved.Address == imported.Address ? storedSecret : null);
+        importedSecret ?? (IsSameAddress(saved, imported) ? storedSecret : null);
+
+    private static bool IsSameAddress(IntegrationIdentity saved, IntegrationIdentity imported) =>
+        saved.Address.TrimEnd('/') == imported.Address.TrimEnd('/');
 }

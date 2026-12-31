@@ -56,13 +56,15 @@ synced back to `dev`. Four releases shipped since the previous December 5 checkp
   verification reports, and documented worker trust limits (PR #722).
 - External GitHub Actions and Docker base images pinned to exact commits and digests, kept current by
   Dependabot and checked by tests (PR #721).
+- One set of rules for saved and imported integrations (PR #723). An import never sends a stored token
+  or key to an address that only the backup knows (PR #725).
+- AI super-resolution on Windows and Linux workers, offered only to a worker that upscaled a test
+  picture with the same engine, model and scale on its own GPU (PR #724).
 
 **Active open work on `dev` (2026-12-31):**
 
-- In progress in open PRs: AI super-resolution on Windows and Linux workers (PR #724), one set of
-  rules for saved and imported integrations (PR #723), counting output frames during the decode
-  health check (PR #720), and keeping the GPU frame count when libva prints start-up messages
-  (PR #719).
+- In progress in open PRs: counting output frames during the decode health check (PR #720), and
+  keeping the GPU frame count when libva prints start-up messages (PR #719).
 - Open community/feature issues: reusable profiles and simpler setup (#519, awaiting contributor
   design input on the open questions posted after setup feedback), additional super-resolution
   models beyond Real-CUGAN and Real-ESRGAN (#491), and perceptual non-identical duplicate matching
@@ -226,10 +228,11 @@ claim that the additional security work is complete.
    resumable transfers, with a free-space reserve and a per-read idle timeout. Over-budget uploads
    fail the job and clean up its staging, while valid large and intentionally expanding outputs keep
    a generous finite ceiling. Concurrent job limits are not byte limits.
-3. **Share provider-aware validation.** Use the same domain validation for REST saves and config
-   imports, with field-specific errors and backup compatibility tests. HTTP(S) watcher/Arr URLs
-   and Telegram numeric chat IDs or `@channel` names have different contracts; a generic URL
-   validator must not reject valid notification destinations.
+3. **Share provider-aware validation: implemented on `dev`, not yet released (PRs #723 and #725).** Activity
+   watchers, notification targets and Sonarr/Radarr connections follow the same rules on Save and on
+   import, with errors that name the entry and field, and backup compatibility tests. An imported
+   entry keeps a stored token or key only at the address it was saved for. **Further work remains:**
+   libraries and general settings still get fewer checks on import than on Save.
 4. **Response and build hardening: implemented on `dev`, not yet released.** PR #717 added frame and
    content-type protections, an enforced and tested CSP for the server and the Linux sidecar page,
    and generic public readiness failures with the detail kept on protected diagnostics. PR #721
@@ -1458,8 +1461,12 @@ The release check closes that gap:
       changed-file, linked-file, cross-filesystem or concurrent encode/replace cases. Models
       run locally, with pinned tools, audited licences and explicit RAM/storage budgets.
 
-16. **Run AI super-resolution on workers (planned).** Experimental super-resolution (#465) runs
-    on the server only. On an Intel Arrow Lake integrated GPU, 2× from 1080p to 2160p measured
+16. **Run AI super-resolution on workers: implemented on `dev` for Windows and Linux, not yet
+    released (PR #724).** A run on a Windows PC with an RTX 4070 proved every model of both engines
+    and delivered short films encoded with NVENC. **Further work remains:** a Linux worker with a real
+    GPU, an Intel or AMD GPU, a machine with two GPUs, the installed Windows service, a full-length
+    film with its measured speed, and the Mac sidecar. The plan it was built to follows.
+    Experimental super-resolution (#465) ran on the server only. On an Intel Arrow Lake integrated GPU, 2× from 1080p to 2160p measured
     about 6 seconds per frame, so practical use needs a fast GPU. Workers often have one, for
     example a desktop NVIDIA card.
     - **Protocol:** a super-resolution assignment kind (a protocol after 15) carrying the frozen engine

@@ -723,14 +723,14 @@ public sealed class ConfigPortabilityServiceTests : IDisposable
 
         var snapshot = EmptySnapshot() with
         {
-            NotificationTargets = [new NotificationTargetSnapshot("ntfy", "Ntfy", "https://ntfy.sh/new", true, true, true)]
+            NotificationTargets = [new NotificationTargetSnapshot("ntfy", "Ntfy", "https://ntfy.sh/old", false, true, true)]
         };
 
         await ImportAsync(snapshot);
 
         await using var readDb = CreateDb();
         var target = await readDb.NotificationTargets.SingleAsync();
-        Assert.Equal("https://ntfy.sh/new", target.Url);
+        Assert.False(target.Enabled);
         Assert.Equal("keep-me", target.Token);
     }
 
@@ -1187,7 +1187,7 @@ public sealed class ConfigPortabilityServiceTests : IDisposable
     }
 
     [Fact]
-    public async Task An_import_that_changes_a_target_to_another_provider_drops_the_old_token_as_saving_does()
+    public async Task A_different_service_under_a_saved_name_is_added_beside_it_and_nothing_saved_is_lost()
     {
         await using (var db = CreateDb())
         {
@@ -1195,23 +1195,114 @@ public sealed class ConfigPortabilityServiceTests : IDisposable
             {
                 Name = "Alerts", Type = NotificationType.Telegram, Url = "-1001234567890", Token = "123456:ABC_def-123"
             });
+            db.ActivityWatchers.Add(new ActivityWatcher
+            {
+                Name = "Media", Type = ActivityWatcherType.Plex, BaseUrl = "http://plex:32400", ApiToken = "plex-token"
+            });
+            db.ArrConnections.Add(new ArrConnection
+            {
+                Name = "Home", Type = ArrConnectionType.Sonarr, BaseUrl = "http://sonarr:8989", ApiKey = "sonarr-key"
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var before = await ExportAsync();
+        var file = EmptySnapshot() with
+        {
+            NotificationTargets = [new NotificationTargetSnapshot("Alerts", "Webhook", "https://hooks.example.com/x", true, true, true)],
+            ActivityWatchers = [new ActivityWatcherSnapshot("Media", "Jellyfin", "http://jellyfin:8096", true, true)],
+            ArrConnections =
+            [
+                new ArrConnectionSnapshot("Home", "Radarr", "http://radarr:7878", true, "radarr-key", false),
+                new ArrConnectionSnapshot("Brand new", "Sonarr", "http://other:8989", true, null, false)
+            ]
+        };
+        var result = await ImportAsync(file);
+
+        Assert.True(result.Applied);
+        Assert.Equal(["Media (Jellyfin)", "Alerts (Webhook)", "Home (Radarr)"], result.AddedBesideSameName);
+        Assert.Empty(result.SecretsCleared);
+        var after = await ExportAsync();
+        Assert.Equal([before.NotificationTargets[0], file.NotificationTargets[0]], after.NotificationTargets.OrderBy(target => target.Type));
+        Assert.Equal([file.ActivityWatchers[0] with { ShowViewerNames = true }, before.ActivityWatchers[0]], after.ActivityWatchers.OrderBy(watcher => watcher.Type));
+        Assert.Equal([file.ArrConnections[1], file.ArrConnections[0], before.ArrConnections[0]], after.ArrConnections.OrderBy(connection => connection.Name).ThenBy(connection => connection.Type));
+
+        var again = await ImportAsync(file);
+        Assert.Empty(again.AddedBesideSameName);
+        Assert.Equal((0, 1, 0, 1, 0, 2), (again.TargetsCreated, again.TargetsUpdated, again.WatchersCreated, again.WatchersUpdated, again.ArrConnectionsCreated, again.ArrConnectionsUpdated));
+    }
+
+    [Fact]
+    public async Task A_stored_secret_is_never_sent_to_an_address_that_only_the_backup_knows()
+    {
+        await using (var db = CreateDb())
+        {
+            db.NotificationTargets.AddRange(
+                new NotificationTarget { Name = "Hook", Type = NotificationType.Webhook, Url = "https://hooks.example.com/mine", Token = "hook-token" },
+                new NotificationTarget { Name = "Open", Type = NotificationType.Ntfy, Url = "https://ntfy.example.com/mine" },
+                new NotificationTarget { Name = "Chat", Type = NotificationType.Telegram, Url = "-1001234567890", Token = "123456:ABC_def-123" });
+            db.ActivityWatchers.Add(new ActivityWatcher
+            {
+                Name = "Plex", Type = ActivityWatcherType.Plex, BaseUrl = "http://plex:32400", ApiToken = "plex-token"
+            });
+            db.ArrConnections.Add(new ArrConnection
+            {
+                Name = "Sonarr", Type = ArrConnectionType.Sonarr, BaseUrl = "http://sonarr:8989", ApiKey = "sonarr-key"
+            });
             await db.SaveChangesAsync();
         }
 
         var result = await ImportAsync(EmptySnapshot() with
         {
-            NotificationTargets = [new NotificationTargetSnapshot("Alerts", "Webhook", "https://hooks.example.com/x", true, true, true)]
+            NotificationTargets =
+            [
+                new NotificationTargetSnapshot("Hook", "Webhook", "https://elsewhere.example.net/theirs", true, true, true),
+                new NotificationTargetSnapshot("Open", "Ntfy", "https://elsewhere.example.net/open", true, true, true),
+                new NotificationTargetSnapshot("Chat", "Telegram", "@another_chat", true, true, true, " ")
+            ],
+            ActivityWatchers = [new ActivityWatcherSnapshot("Plex", "Plex", "http://elsewhere:32400", true, true, "")],
+            ArrConnections = [new ArrConnectionSnapshot("Sonarr", "Sonarr", "http://elsewhere:8989", true)]
         });
 
         Assert.True(result.Applied);
+        Assert.Equal(["Plex (Plex)", "Hook (Webhook)", "Sonarr (Sonarr)"], result.SecretsCleared);
+        Assert.Empty(result.AddedBesideSameName);
         await using var restored = CreateDb();
-        var target = await restored.NotificationTargets.SingleAsync();
-        Assert.Equal(NotificationType.Webhook, target.Type);
-        Assert.Null(target.Token);
+        var watcher = await restored.ActivityWatchers.SingleAsync();
+        Assert.Equal(("http://elsewhere:32400", null), (watcher.BaseUrl, watcher.ApiToken));
+        var manager = await restored.ArrConnections.SingleAsync();
+        Assert.Equal(("http://elsewhere:8989", null), (manager.BaseUrl, manager.ApiKey));
+        Assert.Null((await restored.NotificationTargets.SingleAsync(target => target.Name == "Hook")).Token);
+        // A bot token only ever goes to Telegram, whichever chat it posts in.
+        var chat = await restored.NotificationTargets.SingleAsync(target => target.Name == "Chat");
+        Assert.Equal(("@another_chat", "123456:ABC_def-123"), (chat.Url, chat.Token));
     }
 
     [Fact]
-    public async Task Two_targets_with_the_same_name_each_keep_their_own_provider_and_token()
+    public async Task A_new_address_with_its_own_secret_in_the_file_is_restored_whole()
+    {
+        await using (var db = CreateDb())
+        {
+            db.ArrConnections.Add(new ArrConnection
+            {
+                Name = "Sonarr", Type = ArrConnectionType.Sonarr, BaseUrl = "http://sonarr:8989", ApiKey = "old-key"
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var result = await ImportAsync(EmptySnapshot() with
+        {
+            ArrConnections = [new ArrConnectionSnapshot("Sonarr", "Sonarr", "http://moved:8989", true, "new-key")]
+        });
+
+        Assert.Empty(result.SecretsCleared);
+        await using var restored = CreateDb();
+        var connection = await restored.ArrConnections.SingleAsync();
+        Assert.Equal(("http://moved:8989", "new-key"), (connection.BaseUrl, connection.ApiKey));
+    }
+
+    [Fact]
+    public async Task Two_targets_with_the_same_name_each_keep_their_own_provider()
     {
         await using (var db = CreateDb())
         {
@@ -1235,7 +1326,9 @@ public sealed class ConfigPortabilityServiceTests : IDisposable
         var telegram = await restored.NotificationTargets.SingleAsync(target => target.Type == NotificationType.Telegram);
         Assert.Equal(("@optimisarr_alerts", "123456:ABC_def-123"), (telegram.Url, telegram.Token));
         var webhook = await restored.NotificationTargets.SingleAsync(target => target.Type == NotificationType.Webhook);
-        Assert.Equal(("https://hooks.example.com/y", "hook-token"), (webhook.Url, webhook.Token));
+        Assert.Equal(("https://hooks.example.com/y", null), (webhook.Url, webhook.Token));
+        Assert.Equal(["Alerts (Webhook)"], result.SecretsCleared);
+        Assert.Empty(result.AddedBesideSameName);
     }
 
     [Theory]
@@ -1331,36 +1424,59 @@ public sealed class ConfigPortabilityServiceTests : IDisposable
     }
 
     [Theory]
-    [InlineData("http://jellyfin:8096", "http://radarr:7878", null, null)]
-    [InlineData("http://plex:32400", "http://sonarr:8989", "plex-token", "sonarr-key")]
-    public async Task An_import_never_gives_a_stored_key_to_a_different_service_at_a_different_address(
-        string watcherUrl, string managerUrl, string? watcherToken, string? managerKey)
+    [InlineData(NotificationType.Ntfy, "ntfy-token", "Webhook", true)]
+    // Discord never uses a token, and a blank one was never a token.
+    [InlineData(NotificationType.Webhook, "hook-token", "Discord", false)]
+    [InlineData(NotificationType.Ntfy, "", "Webhook", false)]
+    public async Task A_target_that_changes_provider_loses_its_token_and_says_so_only_if_one_is_needed(
+        NotificationType saved, string token, string imported, bool said)
+    {
+        const string address = "https://alerts.example.com/api/webhooks/1";
+        await using (var db = CreateDb())
+        {
+            db.NotificationTargets.Add(new NotificationTarget { Name = "Alerts", Type = saved, Url = address, Token = token });
+            await db.SaveChangesAsync();
+        }
+
+        var result = await ImportAsync(EmptySnapshot() with
+        {
+            NotificationTargets = [new NotificationTargetSnapshot("Alerts", imported, address, true, true, true)]
+        });
+
+        await using var restored = CreateDb();
+        var target = await restored.NotificationTargets.SingleAsync();
+        Assert.Equal((imported, null), (target.Type.ToString(), target.Token));
+        Assert.Equal(said ? ["Alerts (Webhook)"] : [], result.SecretsCleared);
+    }
+
+    [Fact]
+    public async Task Correcting_a_provider_at_the_same_address_keeps_its_key()
     {
         await using (var db = CreateDb())
         {
             db.ActivityWatchers.Add(new ActivityWatcher
             {
-                Name = "Media", Type = ActivityWatcherType.Plex, BaseUrl = "http://plex:32400", ApiToken = "plex-token"
+                Name = "Media", Type = ActivityWatcherType.Plex, BaseUrl = "http://media:8096", ApiToken = "media-token"
             });
             db.ArrConnections.Add(new ArrConnection
             {
-                Name = "Manager", Type = ArrConnectionType.Sonarr, BaseUrl = "http://sonarr:8989", ApiKey = "sonarr-key"
+                Name = "Manager", Type = ArrConnectionType.Sonarr, BaseUrl = "http://manager:7878/", ApiKey = "manager-key"
             });
             await db.SaveChangesAsync();
         }
 
         var result = await ImportAsync(EmptySnapshot() with
         {
-            ActivityWatchers = [new ActivityWatcherSnapshot("Media", "Jellyfin", watcherUrl, true, true)],
-            ArrConnections = [new ArrConnectionSnapshot("Manager", "Radarr", managerUrl, true)]
+            ActivityWatchers = [new ActivityWatcherSnapshot("Media", "Jellyfin", "http://media:8096", true, true)],
+            ArrConnections = [new ArrConnectionSnapshot("Manager", "Radarr", "http://manager:7878", true)]
         });
 
-        Assert.True(result.Applied);
+        Assert.Empty(result.SecretsCleared);
         await using var restored = CreateDb();
         var watcher = await restored.ActivityWatchers.SingleAsync();
-        Assert.Equal((ActivityWatcherType.Jellyfin, watcherUrl, watcherToken), (watcher.Type, watcher.BaseUrl, watcher.ApiToken));
+        Assert.Equal((ActivityWatcherType.Jellyfin, "media-token"), (watcher.Type, watcher.ApiToken));
         var manager = await restored.ArrConnections.SingleAsync();
-        Assert.Equal((ArrConnectionType.Radarr, managerUrl, managerKey), (manager.Type, manager.BaseUrl, manager.ApiKey));
+        Assert.Equal((ArrConnectionType.Radarr, "manager-key"), (manager.Type, manager.ApiKey));
     }
 
     /// <summary>
