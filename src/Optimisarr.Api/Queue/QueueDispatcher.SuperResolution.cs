@@ -173,12 +173,13 @@ public sealed partial class QueueDispatcher
 
         var expectedFrames = SuperResolutionBatchPlan.EstimateExpectedFrames(work.FrameCount, work.DurationSeconds, frameRate);
         using var outputDirectory = WorkPaths.PrepareOutputDirectory(work.Spec.OutputPath, ReserveWorkDirectory);
+        var engineRun = SuperResolutionThreads.Apply(options, work.CpuThreadLimit > 0 ? work.CpuThreadLimit : Environment.ProcessorCount);
         var request = new SuperResolutionRunRequest(
             transcodeOptions.Ffmpeg,
             detection.BinaryPath,
             SuperResolutionCommandBuilder.BuildDecoder(work.Spec.InputPath, work.CpuThreadLimit, source.BitDepth, source.Colour!, work.Spec.Deinterlace, work.Spec.Denoise),
             encoderArguments,
-            (input, output) => options.Engine.BuildArguments(input, output, detection.ModelsRoot, options),
+            (input, output) => options.Engine.BuildArguments(input, output, detection.ModelsRoot, engineRun),
             workspace,
             upscaled,
             expectedFrames,

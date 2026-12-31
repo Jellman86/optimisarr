@@ -24,8 +24,8 @@ public sealed class SuperResolutionPipelineTests : IDisposable
         SIG = b'\x89PNG\r\n\x1a\n'
         def chunk(kind, data):
             return struct.pack('>I', len(data)) + kind + data + b'\0\0\0\0'
-        def png(w, h):
-            return SIG + chunk(b'IHDR', struct.pack('>II', w, h) + bytes([8, 2, 0, 0, 0])) + chunk(b'IDAT', b'\0' * 16) + chunk(b'IEND', b'')
+        def png(w, h, size=16):
+            return SIG + chunk(b'IHDR', struct.pack('>II', w, h) + bytes([8, 2, 0, 0, 0])) + chunk(b'IDAT', b'\0' * size) + chunk(b'IEND', b'')
         def read_png(stream):
             sig = stream.read(8)
             if not sig:
@@ -65,12 +65,23 @@ public sealed class SuperResolutionPipelineTests : IDisposable
             for i in range({{frames}}):
                 if mode == 'crash' and i == 3:
                     sys.stderr.write('decoder crashed\n'); sys.exit(7)
-                sys.stdout.buffer.write(png(64, 36)); sys.stdout.buffer.flush()
+                if mode == 'truncate' and i == 10:
+                    sys.stdout.buffer.write(png(64, 36)[:40]); sys.stdout.buffer.flush(); sys.exit(0)
+                # Each picture is a byte longer than the last, so the encoder can tell their order.
+                sys.stdout.buffer.write(png(64, 36, 16 + i)); sys.stdout.buffer.flush()
             sys.exit(0)
         out = args[-1]
         count = 0
-        while read_png(sys.stdin.buffer) is not None:
+        longest = 0
+        while (picture := read_png(sys.stdin.buffer)) is not None:
             count += 1
+            if len(picture) < longest:
+                sys.stderr.write('pictures out of order\n'); sys.exit(8)
+            longest = len(picture)
+            if mode == 'encoder-crash' and count == 3:
+                sys.stderr.write('encoder crashed\n'); sys.exit(8)
+            if mode == 'slow-encoder' and count == 1:
+                time.sleep(3)
         with open(out, 'w') as f:
             f.write(str(count))
         """;
@@ -96,10 +107,23 @@ public sealed class SuperResolutionPipelineTests : IDisposable
         files = sum(len(fs) for _, _, fs in os.walk(workspace))
         with open(os.path.join(os.path.dirname(workspace), 'highwater'), 'a') as f:
             f.write(str(files) + '\n')
+        def note(event):
+            with open(os.path.join(os.path.dirname(workspace), 'events'), 'a') as f:
+                f.write(event + ' ' + os.path.basename(src) + '\n')
+        note('start')
+        if mode == 'waits-for-next' and os.path.basename(src) == 'in-000000':
+            # Ends only once the following batch has been read, which needs both to run at once.
+            following = os.path.join(workspace, 'in-000001')
+            deadline = time.time() + 60
+            while not (os.path.isdir(following) and len(os.listdir(following)) == 8) and time.time() < deadline:
+                time.sleep(0.02)
+            note('next-ready' if time.time() < deadline else 'next-missing')
+        if mode == 'stall-second' and os.path.basename(src) == 'in-000001':
+            time.sleep(600)
         for name in sorted(os.listdir(src)):
             w, h = (64, 36) if mode == 'wrong-size' else (64 * scale, 36 * scale)
             with open(os.path.join(dst, name), 'wb') as f:
-                f.write(png(w, h))
+                f.write(png(w, h, 200_000 if '--large' in args else os.path.getsize(os.path.join(src, name))))
             if mode == 'slow':
                 time.sleep(1.5)
         """;
@@ -264,6 +288,132 @@ public sealed class SuperResolutionPipelineTests : IDisposable
         var highWater = (await File.ReadAllLinesAsync(Path.Combine(_root, "work", "super-resolution", "highwater")))
             .Select(int.Parse).Max();
         Assert.True(highWater <= 8, $"scratch held {highWater} pictures for a batch of 8");
+        Assert.False(Directory.Exists(request.Workspace));
+    }
+
+    private async Task<string[]> EngineEventsAsync() =>
+        await File.ReadAllLinesAsync(Path.Combine(_root, "work", "super-resolution", "events"));
+
+    [PosixFact]
+    public async Task The_next_pictures_are_read_while_the_engine_works()
+    {
+        var (request, output) = Request(FakeFfmpeg(24), FakeEngine("waits-for-next"), batch: 16);
+
+        var run = await SuperResolutionPipeline.RunAsync(request, Hooks(), CancellationToken.None);
+
+        Assert.True(run.ExitCode == 0, run.Error);
+        Assert.Equal("24", await File.ReadAllTextAsync(output));
+        Assert.Equal(["start in-000000", "next-ready in-000000", "start in-000001", "start in-000002"], await EngineEventsAsync());
+    }
+
+    [PosixFact]
+    public async Task The_engine_starts_its_next_batch_while_the_last_one_is_encoded()
+    {
+        // The encoder sits on the first picture for three seconds, and the engine does not wait for it.
+        var (request, output) = Request(FakeFfmpeg(16, "slow-encoder"), FakeEngine(), batch: 16);
+        var secondStarted = TimeSpan.MaxValue;
+        var firstEncoded = TimeSpan.Zero;
+        var watch = Stopwatch.StartNew();
+        var engines = 0;
+        var hooks = Hooks() with
+        {
+            // The decoder is tracked first, then one engine a batch.
+            TrackProcess = _ => { if (++engines == 3) secondStarted = watch.Elapsed; return null; },
+            TrackEncoder = _ => null,
+            ReportBatchCompleted = (batch, _, _) => { if (batch == 1) firstEncoded = watch.Elapsed; },
+        };
+        // Bigger than a pipe holds, so the batch cannot be handed over until the encoder reads it.
+        request = request with { EngineArguments = (input, outputDir) => ["-i", input, "-o", outputDir, "-s", "2", "--large"] };
+
+        var run = await SuperResolutionPipeline.RunAsync(request, hooks, CancellationToken.None);
+
+        Assert.True(run.ExitCode == 0, run.Error);
+        Assert.Equal("16", await File.ReadAllTextAsync(output));
+        Assert.True(secondStarted < firstEncoded, $"the second batch started at {secondStarted}, after the first was encoded at {firstEncoded}");
+    }
+
+    [PosixTheory]
+    [InlineData(16, 50)]
+    [InlineData(16, 48)]
+    [InlineData(17, 40)]
+    [InlineData(40, 7)]
+    public async Task Overlapping_batches_keep_every_picture_in_order_within_the_same_scratch(int batch, int frames)
+    {
+        var (request, output) = Request(FakeFfmpeg(frames), FakeEngine(), batch: batch);
+        var reported = new List<double>();
+        var batches = new List<int>();
+        var hooks = Hooks() with
+        {
+            ReportProgress = fraction => { reported.Add(fraction); return Task.CompletedTask; },
+            ReportBatchCompleted = (_, written, _) => batches.Add(written),
+        };
+
+        var run = await SuperResolutionPipeline.RunAsync(request with { ExpectedFrames = frames }, hooks, CancellationToken.None);
+
+        Assert.True(run.ExitCode == 0, run.Error);
+        Assert.Equal(frames.ToString(), await File.ReadAllTextAsync(output));
+        Assert.Equal(frames, batches[^1]);
+        Assert.Equal(1.0, reported[^1]);
+        Assert.Equal(reported.Order(), reported);
+        // A batch is its source pictures and their upscales, so it is two files a picture.
+        var highWater = (await File.ReadAllLinesAsync(Path.Combine(_root, "work", "super-resolution", "highwater"))).Select(int.Parse).Max();
+        Assert.True(highWater <= 2 * batch, $"scratch held {highWater} files for {batch} pictures");
+        Assert.False(Directory.Exists(request.Workspace));
+    }
+
+    [PosixTheory]
+    [InlineData("encoder-crash", "stall-second", "encoder crashed")]
+    [InlineData("truncate", "stall", "middle of a picture")]
+    public async Task A_stage_that_fails_stops_the_engine_working_beside_it(string ffmpegMode, string engineMode, string reason)
+    {
+        // The engine would work for ten minutes; only the failure beside it can end the attempt.
+        var (request, _) = Request(FakeFfmpeg(24, ffmpegMode), FakeEngine(engineMode), batch: 16);
+        request = request with { EngineArguments = (input, outputDir) => ["-i", input, "-o", outputDir, "-s", "2", "--large"] };
+        int[] before;
+        lock (Started) before = [.. Started];
+
+        var run = await SuperResolutionPipeline.RunAsync(request, Hooks(), CancellationToken.None).WaitAsync(TimeSpan.FromMinutes(1));
+
+        Assert.NotEqual(0, run.ExitCode);
+        Assert.Contains(reason, run.Error + run.Log);
+        lock (Started) AssertAllStopped(Started.Except(before));
+        Assert.False(Directory.Exists(request.Workspace));
+    }
+
+    [PosixFact]
+    public async Task Pictures_already_on_disk_are_not_counted_against_the_room_for_the_next_batch()
+    {
+        // The planned room, less what this attempt's pictures use: the budget above the reserve, and four
+        // pictures more, because a listing may miss some of a batch that is being deleted. The eight or
+        // more that are always there would not fit in that if they counted against the room.
+        var (request, output) = Request(FakeFfmpeg(40), FakeEngine(), batch: 16);
+        request = request with { WorstCaseBatchBytes = 50_000, ReserveBytes = 10_000 };
+
+        var run = await SuperResolutionPipeline.RunAsync(request, Hooks(free: () => 60_400 - BytesIn(request.Workspace)), CancellationToken.None);
+
+        Assert.True(run.ExitCode == 0, run.Error);
+        Assert.Equal("40", await File.ReadAllTextAsync(output));
+
+        static long BytesIn(string workspace) => Directory.GetFiles(workspace, "*.png", SearchOption.AllDirectories).Sum(path =>
+        {
+            // The attempt is running, and deletes each batch it has finished with.
+            try { return new FileInfo(path).Length; }
+            catch (FileNotFoundException) { return 0; }
+        });
+    }
+
+    [PosixFact]
+    public async Task A_later_batch_without_room_stops_the_attempt_as_out_of_space()
+    {
+        var (request, _) = Request(FakeFfmpeg(40), FakeEngine(), batch: 16);
+        request = request with { WorstCaseBatchBytes = 50_000, ReserveBytes = 10_000 };
+        var calls = 0;
+
+        var run = await SuperResolutionPipeline.RunAsync(request, Hooks(free: () => ++calls == 1 ? 60_000 : 20_000), CancellationToken.None);
+
+        Assert.NotEqual(0, run.ExitCode);
+        Assert.True(run.OutOfSpace);
+        Assert.Contains("reserve", run.Error);
         Assert.False(Directory.Exists(request.Workspace));
     }
 
