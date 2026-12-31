@@ -1196,6 +1196,24 @@ commit, share, or leave it in an unprotected download directory.
 
 ![Backup and restore card explaining export contents and providing Export config and Import config controls](../images/optimisarr-settings-backup-dark.png)
 
+### What an import changes
+
+An import adds and updates. It never deletes something the file leaves out. If any entry breaks the
+rules for saving it, nothing is imported and the page lists each problem by section, number and field.
+
+Libraries are matched by folder. Activity watchers, notification targets and Sonarr/Radarr
+connections are matched by name. If a name is used more than once, the provider decides, and then the
+address. An entry that could still mean more than one saved connection is added as a new one, and
+the saved ones stay as they are.
+
+A blank or missing token or key keeps the one already stored for the entry it matches:
+
+- This applies even if the file gives that entry a **new address**. The stored token is then sent to
+  the new address, so check the addresses in a file you did not export yourself.
+- A notification target that changes provider loses its old token.
+- A watcher or a Sonarr/Radarr connection that changes both provider and address loses its old key.
+- A new entry with no token is added without one. Add it in Settings before you rely on it.
+
 New exports use configuration format version 4. This build accepts versions 1–4 and rejects newer
 formats. When an older backup omits a field, verification settings take the value from that backup's legacy global policy, or its defaults (for example, the VMAF gate off); audio quality reporting is off; and the newer audio, image and soundtrack quality controls keep the library's current values. New libraries retain their defaults.
 

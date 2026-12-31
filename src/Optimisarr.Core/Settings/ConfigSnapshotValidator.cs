@@ -49,6 +49,7 @@ public static class ConfigSnapshotValidator
             }
         }
 
+        var libraryPaths = new Dictionary<string, int>(StringComparer.Ordinal);
         for (var i = 0; i < snapshot.Libraries.Count; i++)
         {
             var library = snapshot.Libraries[i];
@@ -61,6 +62,10 @@ public static class ConfigSnapshotValidator
 
             RequireText(library.Name, $"{where} name", errors);
             RequireText(library.Path, $"{where} path", errors);
+            if (!string.IsNullOrWhiteSpace(library.Path) && !libraryPaths.TryAdd(library.Path.Trim(), i + 1))
+            {
+                errors.Add($"{where} has the same path as library #{libraryPaths[library.Path.Trim()]}.");
+            }
             var validMediaType = RequireEnum<MediaType>(
                 library.MediaType, $"{where} media type", errors, out var mediaType);
             var validRuleProfile = RequireEnum<RuleProfile>(
@@ -110,6 +115,10 @@ public static class ConfigSnapshotValidator
             if (library.TrimAudioSilence == true
                 && (library.AudioQualityReportingEnabled == true || library.AudioQualityGateEnabled == true || library.AdaptiveAudioQuality == true))
                 errors.Add($"{where} trims silence, which cannot be combined with audio quality measurement yet.");
+            if (library.WorkPlacement is not null)
+            {
+                RequireEnum<WorkPlacement>(library.WorkPlacement, $"{where} work placement", errors);
+            }
             if (library.NoiseReduction is not null)
             {
                 RequireEnum<Optimisarr.Core.Queue.NoiseReduction>(library.NoiseReduction, $"{where} noise reduction", errors);

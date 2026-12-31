@@ -1450,7 +1450,9 @@ function apiErrorCode(payload: unknown): string | null {
 }
 
 function apiErrorDetails(payload: object): string[] {
-  return 'details' in payload && Array.isArray(payload.details) ? payload.details.map(String) : []
+  return 'details' in payload && Array.isArray(payload.details)
+    ? payload.details.filter(detail => typeof detail === 'string')
+    : []
 }
 
 function apiErrorMessage(payload: unknown, status: number): string {

@@ -498,10 +498,12 @@ public sealed class ConfigPortabilityService(
     {
         var created = 0;
         var updated = 0;
-        foreach (var snapshot in snapshots)
+        var entries = snapshots.Select(snapshot => ActivityWatcherValidator.Validate(snapshot).Value!).ToList();
+        var saved = await db.ActivityWatchers.OrderBy(watcher => watcher.Id).ToListAsync(cancellationToken);
+        var matches = ImportedIntegrationMatcher.Match(saved.Select(Identify).ToList(), entries.Select(Identify).ToList());
+        foreach (var (snapshot, accepted, match) in snapshots.Zip(entries, matches))
         {
-            var accepted = ActivityWatcherValidator.Validate(snapshot).Value!;
-            var watcher = await db.ActivityWatchers.FirstOrDefaultAsync(w => w.Name == accepted.Name, cancellationToken);
+            var watcher = match is { } index ? saved[index] : null;
             if (watcher is null)
             {
                 watcher = new ActivityWatcher { Name = accepted.Name };
@@ -514,12 +516,10 @@ public sealed class ConfigPortabilityService(
                 updated++;
             }
 
+            watcher.ApiToken = ImportedIntegrationMatcher.ResolveSecret(
+                watcher.ApiToken, accepted.ApiToken, Identify(watcher), Identify(accepted));
             watcher.Type = accepted.Type;
             watcher.BaseUrl = accepted.BaseUrl;
-            if (accepted.ApiToken is not null)
-            {
-                watcher.ApiToken = accepted.ApiToken;
-            }
             watcher.Enabled = snapshot.Enabled;
             watcher.RefreshOnReplace = snapshot.RefreshOnReplace;
             watcher.ShowViewerNames = snapshot.ShowViewerNames ?? watcher.ShowViewerNames;
@@ -533,16 +533,12 @@ public sealed class ConfigPortabilityService(
     {
         var created = 0;
         var updated = 0;
-        foreach (var snapshot in snapshots)
+        var entries = snapshots.Select(snapshot => NotificationTargetValidator.Validate(snapshot).Value!).ToList();
+        var saved = await db.NotificationTargets.OrderBy(target => target.Id).ToListAsync(cancellationToken);
+        var matches = ImportedIntegrationMatcher.Match(saved.Select(Identify).ToList(), entries.Select(Identify).ToList());
+        foreach (var (snapshot, accepted, match) in snapshots.Zip(entries, matches))
         {
-            var accepted = NotificationTargetValidator.Validate(snapshot).Value!;
-            // Two targets may share a name. Matching the provider first keeps each one's own token,
-            // where turning one into the other would drop it.
-            var target = await db.NotificationTargets
-                .Where(t => t.Name == accepted.Name)
-                .OrderBy(t => t.Type == accepted.Type ? 0 : 1)
-                .ThenBy(t => t.Id)
-                .FirstOrDefaultAsync(cancellationToken);
+            var target = match is { } index ? saved[index] : null;
             if (target is null)
             {
                 target = new NotificationTarget { Name = accepted.Name };
@@ -572,10 +568,12 @@ public sealed class ConfigPortabilityService(
     {
         var created = 0;
         var updated = 0;
-        foreach (var snapshot in snapshots)
+        var entries = snapshots.Select(snapshot => ArrConnectionValidator.Validate(snapshot).Value!).ToList();
+        var saved = await db.ArrConnections.OrderBy(connection => connection.Id).ToListAsync(cancellationToken);
+        var matches = ImportedIntegrationMatcher.Match(saved.Select(Identify).ToList(), entries.Select(Identify).ToList());
+        foreach (var (snapshot, accepted, match) in snapshots.Zip(entries, matches))
         {
-            var accepted = ArrConnectionValidator.Validate(snapshot).Value!;
-            var connection = await db.ArrConnections.FirstOrDefaultAsync(c => c.Name == accepted.Name, cancellationToken);
+            var connection = match is { } index ? saved[index] : null;
             if (connection is null)
             {
                 // A backup from before the setting existed recreates the connection with it off, the
@@ -590,12 +588,10 @@ public sealed class ConfigPortabilityService(
                 updated++;
             }
 
+            connection.ApiKey = ImportedIntegrationMatcher.ResolveSecret(
+                connection.ApiKey, accepted.ApiKey, Identify(connection), Identify(accepted));
             connection.Type = accepted.Type;
             connection.BaseUrl = accepted.BaseUrl;
-            if (accepted.ApiKey is not null)
-            {
-                connection.ApiKey = accepted.ApiKey;
-            }
             connection.Enabled = snapshot.Enabled;
             connection.RescanAfterChanges = snapshot.RescanAfterChanges ?? connection.RescanAfterChanges;
             // A backup from before path mappings existed leaves any mapping saved here alone.
@@ -737,6 +733,24 @@ public sealed class ConfigPortabilityService(
         connection.RescanAfterChanges,
         connection.RemotePathPrefix,
         connection.LocalPathPrefix);
+
+    private static IntegrationIdentity Identify(ActivityWatcher watcher) =>
+        new(watcher.Name, watcher.Type.ToString(), watcher.BaseUrl);
+
+    private static IntegrationIdentity Identify(ValidatedActivityWatcher watcher) =>
+        new(watcher.Name, watcher.Type.ToString(), watcher.BaseUrl);
+
+    private static IntegrationIdentity Identify(NotificationTarget target) =>
+        new(target.Name, target.Type.ToString(), target.Url);
+
+    private static IntegrationIdentity Identify(ValidatedNotificationTarget target) =>
+        new(target.Name, target.Type.ToString(), target.Url);
+
+    private static IntegrationIdentity Identify(ArrConnection connection) =>
+        new(connection.Name, connection.Type.ToString(), connection.BaseUrl);
+
+    private static IntegrationIdentity Identify(ValidatedArrConnection connection) =>
+        new(connection.Name, connection.Type.ToString(), connection.BaseUrl);
 
     // Snapshots are validated before import, so these parses cannot fail here.
     private static T ParseEnum<T>(string value) where T : struct, Enum =>

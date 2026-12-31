@@ -14,6 +14,7 @@ public sealed class LogSecretFilterTests
     [InlineData("authorization: Basic dXNlcjpwYXNz", "dXNlcjpwYXNz")]
     [InlineData("X-Api-Key: aaaa1111bbbb2222", "aaaa1111bbbb2222")]
     [InlineData("https://scott:hunter22@media.example/x", "hunter22")]
+    [InlineData("https://aaaa1111bbbb2222@media.example/x", "aaaa1111bbbb2222")]
     [InlineData("{\"token\":\"aaaa1111bbbb2222\",\"a\":1}", "aaaa1111bbbb2222")]
     [InlineData("password=hunter22 next", "hunter22")]
     [InlineData("pairing code 482913 issued", "482913")]
@@ -38,6 +39,8 @@ public sealed class LogSecretFilterTests
     [InlineData("Queued /data/Movies/Basic Instinct (1992)/Basic Instinct (1992).mkv")]
     [InlineData("a short sentence")]
     [InlineData("author: somebody")]
+    [InlineData("GET https://media.example/@channel/x")]
+    [InlineData("GET https://media.example?contact=a@b.example")]
     public void Ordinary_lines_are_left_alone(string text) => Assert.Equal(text, _filter.Clean(text));
 
     [Fact]

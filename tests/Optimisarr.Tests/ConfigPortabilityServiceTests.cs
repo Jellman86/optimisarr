@@ -1238,6 +1238,131 @@ public sealed class ConfigPortabilityServiceTests : IDisposable
         Assert.Equal(("https://hooks.example.com/y", "hook-token"), (webhook.Url, webhook.Token));
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Restoring_a_backup_never_mixes_up_integrations_that_share_a_name(bool withSecrets)
+    {
+        await using (var db = CreateDb())
+        {
+            db.NotificationTargets.AddRange(
+                new NotificationTarget { Name = "Alerts", Type = NotificationType.Webhook, Url = "https://hooks.example.com/a", Token = "tok-a" },
+                new NotificationTarget { Name = "Alerts", Type = NotificationType.Webhook, Url = "https://hooks.example.com/b", Token = "tok-b" });
+            db.ActivityWatchers.AddRange(
+                new ActivityWatcher { Name = "Media", Type = ActivityWatcherType.Plex, BaseUrl = "http://plex:32400", ApiToken = "plex-token" },
+                new ActivityWatcher { Name = "Media", Type = ActivityWatcherType.Jellyfin, BaseUrl = "http://jellyfin:8096", ApiToken = "jellyfin-token" });
+            db.ArrConnections.AddRange(
+                new ArrConnection { Name = "Manager", Type = ArrConnectionType.Sonarr, BaseUrl = "http://sonarr:8989", ApiKey = "sonarr-key" },
+                new ArrConnection { Name = "Manager", Type = ArrConnectionType.Radarr, BaseUrl = "http://radarr:7878", ApiKey = "radarr-key" });
+            await db.SaveChangesAsync();
+        }
+
+        var before = await ExportAsync();
+        var backup = withSecrets
+            ? before
+            : before with
+            {
+                NotificationTargets = before.NotificationTargets.Select(target => target with { Token = "" }).ToList(),
+                ActivityWatchers = before.ActivityWatchers.Select(watcher => watcher with { ApiToken = "" }).ToList(),
+                ArrConnections = before.ArrConnections.Select(connection => connection with { ApiKey = "" }).ToList()
+            };
+
+        var result = await ImportAsync(backup);
+
+        Assert.True(result.Applied, string.Join("; ", result.Errors));
+        Assert.Equal((0, 2), (result.TargetsCreated, result.TargetsUpdated));
+        Assert.Equal((0, 2), (result.WatchersCreated, result.WatchersUpdated));
+        Assert.Equal((0, 2), (result.ArrConnectionsCreated, result.ArrConnectionsUpdated));
+        var after = await ExportAsync();
+        Assert.Equal(before.NotificationTargets, after.NotificationTargets);
+        Assert.Equal(before.ActivityWatchers, after.ActivityWatchers);
+        Assert.Equal(before.ArrConnections, after.ArrConnections);
+    }
+
+    [Fact]
+    public async Task An_import_adds_a_second_target_with_a_name_already_in_use_and_keeps_the_first()
+    {
+        await using (var db = CreateDb())
+        {
+            db.NotificationTargets.Add(new NotificationTarget
+            {
+                Name = "Alerts", Type = NotificationType.Telegram, Url = "-1001234567890", Token = "123456:ABC_def-123"
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var result = await ImportAsync(EmptySnapshot() with
+        {
+            NotificationTargets =
+            [
+                new NotificationTargetSnapshot("Alerts", "Webhook", "https://hooks.example.com/x", true, true, true),
+                new NotificationTargetSnapshot("Alerts", "Telegram", "@optimisarr_alerts", true, true, true)
+            ]
+        });
+
+        Assert.True(result.Applied);
+        await using var restored = CreateDb();
+        Assert.Equal(
+            [("-", "https://hooks.example.com/x"), ("123456:ABC_def-123", "@optimisarr_alerts")],
+            (await restored.NotificationTargets.ToListAsync()).Select(target => (target.Token ?? "-", target.Url)).Order());
+    }
+
+    [Fact]
+    public async Task An_import_that_cannot_tell_which_target_moved_leaves_the_saved_ones_and_their_tokens_alone()
+    {
+        await using (var db = CreateDb())
+        {
+            db.NotificationTargets.AddRange(
+                new NotificationTarget { Name = "Alerts", Type = NotificationType.Webhook, Url = "https://hooks.example.com/a", Token = "tok-a" },
+                new NotificationTarget { Name = "Alerts", Type = NotificationType.Webhook, Url = "https://hooks.example.com/b", Token = "tok-b" });
+            await db.SaveChangesAsync();
+        }
+
+        var result = await ImportAsync(EmptySnapshot() with
+        {
+            NotificationTargets = [new NotificationTargetSnapshot("Alerts", "Webhook", "https://hooks.example.com/c", true, true, true)]
+        });
+
+        Assert.True(result.Applied);
+        await using var restored = CreateDb();
+        Assert.Equal(
+            [("https://hooks.example.com/a", "tok-a"), ("https://hooks.example.com/b", "tok-b"), ("https://hooks.example.com/c", null)],
+            (await restored.NotificationTargets.OrderBy(target => target.Url).ToListAsync()).Select(target => (target.Url, target.Token)));
+    }
+
+    [Theory]
+    [InlineData("http://jellyfin:8096", "http://radarr:7878", null, null)]
+    [InlineData("http://plex:32400", "http://sonarr:8989", "plex-token", "sonarr-key")]
+    public async Task An_import_never_gives_a_stored_key_to_a_different_service_at_a_different_address(
+        string watcherUrl, string managerUrl, string? watcherToken, string? managerKey)
+    {
+        await using (var db = CreateDb())
+        {
+            db.ActivityWatchers.Add(new ActivityWatcher
+            {
+                Name = "Media", Type = ActivityWatcherType.Plex, BaseUrl = "http://plex:32400", ApiToken = "plex-token"
+            });
+            db.ArrConnections.Add(new ArrConnection
+            {
+                Name = "Manager", Type = ArrConnectionType.Sonarr, BaseUrl = "http://sonarr:8989", ApiKey = "sonarr-key"
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var result = await ImportAsync(EmptySnapshot() with
+        {
+            ActivityWatchers = [new ActivityWatcherSnapshot("Media", "Jellyfin", watcherUrl, true, true)],
+            ArrConnections = [new ArrConnectionSnapshot("Manager", "Radarr", managerUrl, true)]
+        });
+
+        Assert.True(result.Applied);
+        await using var restored = CreateDb();
+        var watcher = await restored.ActivityWatchers.SingleAsync();
+        Assert.Equal((ActivityWatcherType.Jellyfin, watcherUrl, watcherToken), (watcher.Type, watcher.BaseUrl, watcher.ApiToken));
+        var manager = await restored.ArrConnections.SingleAsync();
+        Assert.Equal((ArrConnectionType.Radarr, managerUrl, managerKey), (manager.Type, manager.BaseUrl, manager.ApiKey));
+    }
+
     /// <summary>
     /// The file the first release to export Sonarr/Radarr wrote: no secrets, and none of the fields
     /// added since. The settings are ones this version no longer accepts from its own Settings page.

@@ -1,0 +1,90 @@
+using Optimisarr.Core.Settings;
+
+namespace Optimisarr.Tests;
+
+public sealed class ImportedIntegrationMatcherTests
+{
+    private static readonly IntegrationIdentity HookA = new("Alerts", "Webhook", "https://hooks/a");
+    private static readonly IntegrationIdentity HookB = new("Alerts", "Webhook", "https://hooks/b");
+    private static readonly IntegrationIdentity HookC = new("Alerts", "Webhook", "https://hooks/c");
+    private static readonly IntegrationIdentity Chat = new("Alerts", "Telegram", "-100");
+
+    [Fact]
+    public void A_name_used_once_on_each_side_matches_whatever_else_changed()
+    {
+        Assert.Equal([1, null], Match([HookA with { Name = "Other" }, Chat], [HookB, HookC with { Name = "New" }]));
+    }
+
+    [Fact]
+    public void Entries_that_share_a_name_match_by_provider_in_any_order()
+    {
+        Assert.Equal([1, 0], Match([HookA, Chat], [Chat with { Address = "@channel" }, HookB]));
+    }
+
+    [Fact]
+    public void Entries_that_share_a_name_and_provider_match_by_address_in_any_order()
+    {
+        Assert.Equal([1, 0], Match([HookA, HookB], [HookB, HookA]));
+        Assert.Equal([0, null], Match([HookA], [HookA, HookB]));
+        Assert.Equal([null, 0], Match([HookA], [HookB, HookA]));
+    }
+
+    [Fact]
+    public void An_entry_that_could_be_more_than_one_saved_integration_is_added()
+    {
+        Assert.Equal([null], Match([HookA, HookB], [HookC]));
+        Assert.Equal([0, null], Match([HookA, HookB], [HookA, HookC]));
+        Assert.Equal([null, null], Match([HookA], [HookB, HookC]));
+        Assert.Equal([null], Match([HookA, Chat], [HookA with { Provider = "Ntfy" }]));
+    }
+
+    [Fact]
+    public void Exact_copies_each_update_a_different_saved_integration()
+    {
+        Assert.Equal([0, 1, null], Match([HookA, HookA], [HookA, HookA, HookA]));
+    }
+
+    [Fact]
+    public void Names_are_compared_exactly_as_they_are_saved()
+    {
+        Assert.Equal([null], Match([HookA], [HookA with { Name = "alerts" }]));
+    }
+
+    [Fact]
+    public void No_saved_integration_is_ever_updated_twice()
+    {
+        IntegrationIdentity[] all = [HookA, HookB, Chat];
+        var lists = Enumerable.Range(0, 4).SelectMany(length => Lists(all, length)).ToList();
+
+        Assert.All(lists.SelectMany(_ => lists, (saved, imported) => (saved, imported)), pair =>
+        {
+            var used = Match(pair.saved, pair.imported).OfType<int>().ToList();
+            Assert.Equal(used.Distinct(), used);
+            // Importing the same file again finds everything the first import saved.
+            if (pair.saved.SequenceEqual(pair.imported))
+            {
+                Assert.Equal(pair.saved.Length, used.Count);
+            }
+        });
+    }
+
+    [Theory]
+    [InlineData("Webhook", "https://hooks/a", "imported", "imported")]
+    [InlineData("Webhook", "https://hooks/b", null, "stored")]
+    [InlineData("Ntfy", "https://hooks/a", null, "stored")]
+    [InlineData("Ntfy", "https://hooks/b", null, null)]
+    public void A_stored_secret_stays_with_its_service_or_its_address(
+        string provider, string address, string? imported, string? expected)
+    {
+        Assert.Equal(expected, ImportedIntegrationMatcher.ResolveSecret(
+            "stored", imported, HookA, new IntegrationIdentity("Alerts", provider, address)));
+    }
+
+    private static IEnumerable<IntegrationIdentity[]> Lists(IntegrationIdentity[] choices, int length) =>
+        length == 0
+            ? [[]]
+            : Lists(choices, length - 1).SelectMany(_ => choices, (head, last) => (IntegrationIdentity[])[.. head, last]);
+
+    private static IReadOnlyList<int?> Match(IntegrationIdentity[] saved, IntegrationIdentity[] imported) =>
+        ImportedIntegrationMatcher.Match(saved, imported);
+}
