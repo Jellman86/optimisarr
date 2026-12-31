@@ -492,6 +492,9 @@ export type ConfigImportResult = {
   arrConnectionsCreated: number
   arrConnectionsUpdated: number
   settingsApplied: number
+  // Entries as "Name (Provider)", for the person to look at.
+  secretsCleared: string[]
+  addedBesideSameName: string[]
 }
 
 // Only the settings the server actually repeats in /api/queue/status; the rest live in /api/settings.

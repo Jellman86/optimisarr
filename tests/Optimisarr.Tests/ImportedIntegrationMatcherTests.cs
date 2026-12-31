@@ -10,9 +10,21 @@ public sealed class ImportedIntegrationMatcherTests
     private static readonly IntegrationIdentity Chat = new("Alerts", "Telegram", "-100");
 
     [Fact]
-    public void A_name_used_once_on_each_side_matches_whatever_else_changed()
+    public void A_slash_at_the_end_is_the_same_address_unless_another_entry_has_it_exactly()
     {
-        Assert.Equal([1, null], Match([HookA with { Name = "Other" }, Chat], [HookB, HookC with { Name = "New" }]));
+        IntegrationIdentity At(string address) => new("Hook", "Webhook", address);
+
+        Assert.Equal([0, 1], ImportedIntegrationMatcher.Match([At("https://h/a"), At("https://h/b")], [At("https://h/a/"), At("https://h/b")]));
+        Assert.Equal([null, 0], ImportedIntegrationMatcher.Match([At("https://h/a"), At("https://h/b")], [At("https://h/a/"), At("https://h/a")]));
+        Assert.Equal([1, 0], ImportedIntegrationMatcher.Match([At("https://h/a/"), At("https://h/a")], [At("https://h/a"), At("https://h/a/")]));
+    }
+
+    [Fact]
+    public void A_name_used_once_on_each_side_matches_if_its_provider_or_address_is_unchanged()
+    {
+        Assert.Equal([1, null], Match([HookC with { Name = "Other" }, HookA], [HookB, HookC with { Name = "New" }]));
+        Assert.Equal([0], Match([HookA], [HookA with { Provider = "Ntfy", Address = HookA.Address + "/" }]));
+        Assert.Equal([null], Match([Chat], [HookB]));
     }
 
     [Fact]
@@ -45,6 +57,15 @@ public sealed class ImportedIntegrationMatcherTests
     }
 
     [Fact]
+    public void Entries_the_file_repeats_take_their_saved_integrations_in_order_with_new_ones_last()
+    {
+        var hookASlash = HookA with { Address = HookA.Address + "/" };
+
+        Assert.Equal([0, 1], Match([HookA, hookASlash], [hookASlash, hookASlash]));
+        Assert.Equal([0, 1, null], Match([HookA, hookASlash], [hookASlash, hookASlash, hookASlash]));
+    }
+
+    [Fact]
     public void Names_are_compared_exactly_as_they_are_saved()
     {
         Assert.Equal([null], Match([HookA], [HookA with { Name = "alerts" }]));
@@ -53,7 +74,7 @@ public sealed class ImportedIntegrationMatcherTests
     [Fact]
     public void No_saved_integration_is_updated_twice_and_importing_again_changes_nothing()
     {
-        IntegrationIdentity[] all = [HookA, HookB, Chat];
+        IntegrationIdentity[] all = [HookA, HookA with { Address = HookA.Address + "/" }, HookB, Chat];
         var lists = Enumerable.Range(0, 4).SelectMany(length => Lists(all, length)).ToList();
 
         Assert.All(lists.SelectMany(_ => lists, (saved, imported) => (saved, imported)), pair =>
@@ -61,13 +82,15 @@ public sealed class ImportedIntegrationMatcherTests
             var used = Match(pair.saved, pair.imported).OfType<int>().ToList();
             Assert.Equal(used.Distinct(), used);
 
-            var once = Import(pair.saved, pair.imported);
-            Assert.Equal(once, Import(once, pair.imported));
+            // The same rows, not just equal lists: a swap between copies would move their tokens.
+            var (after, rows) = Import(pair.saved, pair.imported);
+            Assert.Equal(rows, Import(after, pair.imported).Rows);
         });
 
-        static IntegrationIdentity[] Import(IntegrationIdentity[] saved, IntegrationIdentity[] imported)
+        static (IntegrationIdentity[] After, int[] Rows) Import(IntegrationIdentity[] saved, IntegrationIdentity[] imported)
         {
             var after = saved.ToList();
+            var rows = new List<int>();
             foreach (var (entry, match) in imported.Zip(Match(saved, imported)))
             {
                 if (match is { } index)
@@ -78,18 +101,21 @@ public sealed class ImportedIntegrationMatcherTests
                 {
                     after.Add(entry);
                 }
+
+                rows.Add(match ?? after.Count - 1);
             }
 
-            return [.. after];
+            return ([.. after], [.. rows]);
         }
     }
 
     [Theory]
     [InlineData("Webhook", "https://hooks/a", "imported", "imported")]
-    [InlineData("Webhook", "https://hooks/b", null, "stored")]
+    [InlineData("Webhook", "https://hooks/a/", null, "stored")]
     [InlineData("Ntfy", "https://hooks/a", null, "stored")]
-    [InlineData("Ntfy", "https://hooks/b", null, null)]
-    public void A_stored_secret_stays_with_its_service_or_its_address(
+    [InlineData("Webhook", "https://hooks/b", null, null)]
+    [InlineData("Webhook", "https://hooks/A", null, null)]
+    public void A_stored_secret_stays_with_its_address(
         string provider, string address, string? imported, string? expected)
     {
         Assert.Equal(expected, ImportedIntegrationMatcher.ResolveSecret(
