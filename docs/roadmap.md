@@ -53,13 +53,16 @@ synced back to `dev`. Four releases shipped since the previous December 5 checkp
   (PR #717).
 - Byte budgets, free-space checks and idle timeouts for worker candidate uploads (PR #718).
 - One FFmpeg filter-path escaping rule for the server and every sidecar, VMAF attribution in
-  verification reports, and documented worker trust limits.
+  verification reports, and documented worker trust limits (PR #722).
+- External GitHub Actions and Docker base images pinned to exact commits and digests, kept current by
+  Dependabot and checked by tests (PR #721).
 
 **Active open work on `dev` (2026-12-31):**
 
-- In progress in open PRs: immutable pins for external GitHub Actions and Docker base images
-  (PR #721), counting output frames during the decode health check (PR #720), and keeping the GPU
-  frame count when libva prints start-up messages (PR #719).
+- In progress in open PRs: AI super-resolution on Windows and Linux workers (PR #724), one set of
+  rules for saved and imported integrations (PR #723), counting output frames during the decode
+  health check (PR #720), and keeping the GPU frame count when libva prints start-up messages
+  (PR #719).
 - Open community/feature issues: reusable profiles and simpler setup (#519, awaiting contributor
   design input on the open questions posted after setup feedback), additional super-resolution
   models beyond Real-CUGAN and Real-ESRGAN (#491), and perceptual non-identical duplicate matching
@@ -227,13 +230,11 @@ claim that the additional security work is complete.
    imports, with field-specific errors and backup compatibility tests. HTTP(S) watcher/Arr URLs
    and Telegram numeric chat IDs or `@channel` names have different contracts; a generic URL
    validator must not reject valid notification destinations.
-4. **Response and build hardening: responses implemented on `dev`, pinning still open.** PR #717
-   added frame and content-type protections, an enforced and tested CSP for the server and the Linux
-   sidecar page, and generic public readiness failures with the detail kept on protected
-   diagnostics. **Further work remains:** pin external actions and image inputs to immutable
-   versions with the existing Dependabot maintenance flows (open in PR #721). Acceptance covers
-   reusable/local actions, Docker build-stage references and passing package/image CI; pinning
-   without maintained updates is incomplete.
+4. **Response and build hardening: implemented on `dev`, not yet released.** PR #717 added frame and
+   content-type protections, an enforced and tested CSP for the server and the Linux sidecar page,
+   and generic public readiness failures with the detail kept on protected diagnostics. PR #721
+   pinned every external action and base image to an exact commit or digest. Tests cover reusable and
+   local actions and Docker build stages, and Dependabot proposes the updates.
 5. **Design authentication, sessions and worker dashboard access together.** Define secure
    bootstrap without an anonymous first-claimer, explicit consent to unauthenticated operation,
    upgrade/recovery behavior, protected expiring sessions and bounded admin-auth failure
