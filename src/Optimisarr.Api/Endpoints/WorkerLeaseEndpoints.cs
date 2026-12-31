@@ -12,6 +12,7 @@ using Optimisarr.Api.Workers;
 using Optimisarr.Core.Domain;
 using Optimisarr.Core.Library;
 using Optimisarr.Core.Queue;
+using Optimisarr.Core.Rules;
 using Optimisarr.Core.SuperResolution;
 using Optimisarr.Core.Scheduling;
 using Optimisarr.Core.Verification;
@@ -205,6 +206,12 @@ internal static class WorkerLeaseEndpoints
 {
     private static readonly JsonSerializerOptions EvidenceJson = new(JsonSerializerDefaults.Web);
 
+    private const string KeyframeIntervalUpdate =
+        "This library's keyframe interval requires an updated sidecar (protocol 15).";
+
+    private const string SvtAv1VarianceBoostUpdate =
+        "Stronger adaptive quantisation for AV1 requires an updated sidecar (protocol 19).";
+
     private sealed record ClaimAttempt(AssignmentDto? Assignment);
 
     public static void MapWorkerLeaseEndpoints(this WebApplication app)
@@ -334,7 +341,22 @@ internal static class WorkerLeaseEndpoints
             var skipped = 0;
             string? lastReason = null;
             long? smallestStagingSkippedRequiredBytes = null;
-            var keyframeRefusalRecorded = false;
+            var updateRequestRecorded = false;
+
+            async Task SkipUntilUpdatedAsync(string reason)
+            {
+                skipped++;
+                lastReason = reason;
+                // Recorded once per poll, not once per job, so a long queue costs one write.
+                if (!updateRequestRecorded)
+                {
+                    WorkerProblems.Record(worker, reason, now);
+                    await db.SaveChangesAsync(cancellationToken);
+                    updateRequestRecorded = true;
+                    recordedOtherProblemThisPoll = true;
+                }
+            }
+
             foreach (var batch in ordered.Chunk(25))
             {
                 var shortlist = batch.ToList();
@@ -403,16 +425,7 @@ internal static class WorkerLeaseEndpoints
                         && job.MediaFile.Library?.KeyframeIntervalSeconds is not null
                         && capabilities.ProtocolVersion < WorkerProtocol.KeyframeIntervalVersion)
                     {
-                        skipped++;
-                        lastReason = "This library's keyframe interval requires an updated sidecar (protocol 15).";
-                        // Recorded once per poll, not once per job, so a long queue costs one write.
-                        if (!keyframeRefusalRecorded)
-                        {
-                            WorkerProblems.Record(worker, lastReason, now);
-                            await db.SaveChangesAsync(cancellationToken);
-                            keyframeRefusalRecorded = true;
-                            recordedOtherProblemThisPoll = true;
-                        }
+                        await SkipUntilUpdatedAsync(KeyframeIntervalUpdate);
                         continue;
                     }
 
@@ -425,6 +438,14 @@ internal static class WorkerLeaseEndpoints
                     {
                         skipped++;
                         lastReason = "Queued work includes jobs this worker cannot encode or that must run on this server.";
+                        continue;
+                    }
+
+                    // An option only a newer sidecar accepts, so this too is said before the source is probed.
+                    if (capabilities.ProtocolVersion < WorkerProtocol.SvtAv1VarianceBoostVersion
+                        && NeedsSvtAv1VarianceBoost(job, capabilities, encoderMode, superResolution))
+                    {
+                        await SkipUntilUpdatedAsync(SvtAv1VarianceBoostUpdate);
                         continue;
                     }
 
@@ -542,13 +563,13 @@ internal static class WorkerLeaseEndpoints
                     {
                         skipped++;
                         lastReason = requiredProtocol == WorkerProtocol.SvtAv1VarianceBoostVersion
-                            ? "Stronger adaptive quantisation for AV1 requires an updated sidecar (protocol 19)."
+                            ? SvtAv1VarianceBoostUpdate
                             : requiredProtocol == WorkerProtocol.SuperResolutionVersion
                             ? "Super-resolution requires an updated sidecar (protocol 18)."
                             : requiredProtocol == WorkerProtocol.AmfConstantQualityVersion
                             ? "AMD AMF encoding requires an updated sidecar (protocol 16)."
                             : requiredProtocol == WorkerProtocol.KeyframeIntervalVersion
-                            ? "This library's keyframe interval requires an updated sidecar (protocol 15)."
+                            ? KeyframeIntervalUpdate
                             : requiredProtocol == WorkerProtocol.SoundtrackTimingVersion
                             ? "Soundtrack quality requires an updated sidecar with exact duration and decoder pre-roll preparation (protocol 14)."
                             : requiredProtocol == WorkerProtocol.TrackBitrateVersion
@@ -1736,9 +1757,7 @@ internal static class WorkerLeaseEndpoints
         // needs the source's picture and duration, which this cheap pre-filter does not load —
         // PrepareRemoteWorkAsync decides that, and refuses the job there if it cannot.
 
-        var rules = job.Type == JobType.Calibration && job.RequestedRuleProfile is { } profile
-            ? LibraryRuleResolution.ResolveVideoPreset(library!, profile)
-            : LibraryRuleResolution.Resolve(library);
+        var rules = RulesFor(job);
         if (media.MediaKind == MediaKind.Image)
             return library?.AdaptiveImageQuality == true && capabilities.ProtocolVersion >= WorkerProtocol.PerceptualQualityVersion
                 && capabilities.Perceptual?.ImageMetadataSupported == true && capabilities.Perceptual.ImageMetricRevision == ImagePerceptualResultParser.Revision
@@ -1746,18 +1765,38 @@ internal static class WorkerLeaseEndpoints
         if (media.MediaKind == MediaKind.Audio)
             return capabilities.ProtocolVersion >= 6 && AudioTarget.IsSupportedTarget(rules.TargetAudioCodec) && capabilities.AudioEncoders.Contains(
                 AudioTarget.Resolve(rules.TargetAudioCodec).Encoder, StringComparer.OrdinalIgnoreCase);
-        var targetCodec = rules.TargetVideoCodec;
-        return targetCodec is not null
-            && (superResolution is not null
-                ? WorkerEncoderCatalogue.SelectForSuperResolution(
-                    targetCodec, encoderMode, capabilities.VideoEncoders, capabilities.ProtocolVersion)
-                : WorkerEncoderCatalogue.Select(
-                    targetCodec,
-                    encoderMode,
-                    capabilities.VideoEncoders,
-                    capabilities.ProtocolVersion,
-                    avoidIntelQsv: job.AvoidIntelQsv)).Succeeded;
+        return SelectVideoEncoder(job, rules, capabilities, encoderMode, superResolution)?.Succeeded == true;
     }
+
+    private static EncoderSelection? SelectVideoEncoder(Job job, RuleSettings rules, WorkerCapabilities capabilities,
+        EncoderMode encoderMode, SuperResolutionRequirement? superResolution) =>
+        rules.TargetVideoCodec is not { } targetCodec ? null
+        : superResolution is not null
+            ? WorkerEncoderCatalogue.SelectForSuperResolution(
+                targetCodec, encoderMode, capabilities.VideoEncoders, capabilities.ProtocolVersion)
+            : WorkerEncoderCatalogue.Select(
+                targetCodec,
+                encoderMode,
+                capabilities.VideoEncoders,
+                capabilities.ProtocolVersion,
+                avoidIntelQsv: job.AvoidIntelQsv);
+
+    private static bool NeedsSvtAv1VarianceBoost(
+        Job job, WorkerCapabilities capabilities, EncoderMode encoderMode, SuperResolutionRequirement? superResolution)
+    {
+        if (job.MediaFile is not { MediaKind: MediaKind.Video })
+        {
+            return false;
+        }
+        var rules = RulesFor(job);
+        var encoder = SelectVideoEncoder(job, rules, capabilities, encoderMode, superResolution)?.EncoderName;
+        return EncoderTuningPolicy.Resolve(encoder, rules.EncoderTuning).Contains(EncoderTuningPolicy.SvtAv1VarianceBoost);
+    }
+
+    private static RuleSettings RulesFor(Job job) =>
+        job.Type == JobType.Calibration && job.RequestedRuleProfile is { } profile
+            ? LibraryRuleResolution.ResolveVideoPreset(job.MediaFile!.Library!, profile)
+            : LibraryRuleResolution.Resolve(job.MediaFile!.Library);
 
     private static SuperResolutionRequirement? SuperResolutionNeed(Job job, SuperResolutionOptions server) =>
         job.MediaFile is { Library: { } library } media
