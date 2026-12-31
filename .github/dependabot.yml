@@ -29,6 +29,16 @@ updates:
     schedule:
       interval: weekly
     target-branch: "dev"
+    # A new .NET major is a planned move, not a routine bump. Dependabot picks the newest tag it may
+    # use before it compares digests, so without this it offers only the next major and the pinned
+    # images never get their security updates.
+    ignore:
+      - dependency-name: "dotnet/*"
+        update-types: ["version-update:semver-major"]
+    # The SDK and runtime images are patched together.
+    groups:
+      dotnet-images:
+        patterns: ["dotnet/*"]
 
   - package-ecosystem: github-actions
     directory: "/"

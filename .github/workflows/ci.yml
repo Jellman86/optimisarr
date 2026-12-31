@@ -70,7 +70,9 @@ jobs:
           set -euo pipefail
           vmaf_bin="$RUNNER_TEMP/ffmpeg-vmaf"
           mkdir -p "$vmaf_bin"
-          cid="$(docker create mwader/static-ffmpeg:9.1@sha256:dd09509d8c2152bfa601c8c20e3dd166bde906d37951b9f7e8bbd922267f5ac9)"
+          # Taken from the Dockerfile so this always tests the FFmpeg that ships.
+          image="$(awk '$1 == "FROM" && $4 == "vmaf-ffmpeg" { print $2 }' Dockerfile)"
+          cid="$(docker create "$image")"
           trap 'docker rm -f "$cid" >/dev/null 2>&1 || true' EXIT
           docker cp "$cid:/ffmpeg" "$vmaf_bin/ffmpeg"
           docker cp "$cid:/ffprobe" "$vmaf_bin/ffprobe"

@@ -1,400 +1,202 @@
-using System.Text.RegularExpressions;
+using YamlDotNet.RepresentationModel;
 
 namespace Optimisarr.Tests;
 
 public sealed class BuildPinningGuardrailTests
 {
-    private static readonly Regex CommitShaRegex = new("^[0-9a-f]{40}$", RegexOptions.Compiled);
-    private static readonly Regex Sha256DigestRegex = new("@sha256:[0-9a-f]{64}$", RegexOptions.Compiled);
-    private static readonly Regex UsesLineRegex = new(
-        @"^(?<indent>\s*)(?:-\s+)?uses\s*:\s*(?<value>.+?)\s*$",
-        RegexOptions.Compiled);
-    private static readonly Regex FromInstructionRegex = new(
-        @"^\s*FROM\s+(?<rest>.+)$",
-        RegexOptions.Compiled | RegexOptions.IgnoreCase);
-    private static readonly Regex BlockScalarHeaderRegex = new(
-        @"^(?:\s*-\s+|\s*)(?<key>[^#\s][^:]*):\s*[|>][+-]?\d*(?:\s+#.*)?$",
-        RegexOptions.Compiled);
+    private const string Sha = "3d3c42e5aac5ba805825da76410c181273ba90b1";
+    private const string Digest = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
     [Fact]
-    public void Every_external_github_action_is_pinned_to_a_40_character_commit_sha()
+    public void Every_action_and_container_image_a_workflow_uses_is_pinned()
     {
-        var repoRoot = FindRepoRoot();
-        var workflowFiles = EnumerateActionDefinitionFiles(repoRoot).ToList();
+        var root = FindRepoRoot();
+        var workflows = Directory.EnumerateFiles(Path.Combine(root, ".github", "workflows"))
+            .Where(path => Path.GetExtension(path) is ".yml" or ".yaml")
+            .ToList();
+        Assert.NotEmpty(workflows);
 
-        Assert.NotEmpty(workflowFiles);
-
-        var violations = new List<string>();
-        foreach (var file in workflowFiles)
-        {
-            var relativePath = Path.GetRelativePath(repoRoot, file).Replace('\\', '/');
-            var content = File.ReadAllText(file);
-            violations.AddRange(FindUnpinnedActionUses(relativePath, content));
-        }
-
-        Assert.True(
-            violations.Count == 0,
-            "Found unpinned external GitHub Actions references:" + Environment.NewLine +
-            string.Join(Environment.NewLine, violations));
+        AssertNone(workflows.SelectMany(path =>
+            BuildPinning.CheckWorkflow(Label(root, path), File.ReadAllText(path), LocalActions(root))));
     }
 
     [Fact]
-    public void Codeql_init_and_analyze_actions_share_the_same_commit_sha()
+    public void Every_image_a_dockerfile_uses_is_pinned()
     {
-        var repoRoot = FindRepoRoot();
-        var codeqlWorkflow = Path.Combine(repoRoot, ".github", "workflows", "codeql.yml");
-        Assert.True(File.Exists(codeqlWorkflow), $"Expected {codeqlWorkflow} to exist.");
+        var root = FindRepoRoot();
+        var dockerfiles = BuildPinning.FindDockerfiles(root).ToList();
+        Assert.Contains(Path.Combine(root, "Dockerfile"), dockerfiles);
 
-        var codeqlRefs = ExtractUsesReferences(File.ReadAllText(codeqlWorkflow))
-            .Where(item => item.Reference.StartsWith("github/codeql-action/", StringComparison.Ordinal))
-            .Select(item =>
-            {
-                var atIndex = item.Reference.LastIndexOf('@');
-                return (item.Reference, Sha: atIndex >= 0 ? item.Reference[(atIndex + 1)..] : string.Empty);
-            })
+        AssertNone(dockerfiles.SelectMany(path => BuildPinning.CheckDockerfile(Label(root, path), File.ReadAllText(path))));
+    }
+
+    [Fact]
+    public void Codeql_starts_and_finishes_with_the_same_version()
+    {
+        var workflow = File.ReadAllText(Path.Combine(FindRepoRoot(), ".github", "workflows", "codeql.yml"));
+        var codeql = BuildPinning.ActionsUsed(workflow)
+            .Where(reference => reference.StartsWith("github/codeql-action/", StringComparison.Ordinal))
+            .Select(reference => reference.Split('@'))
             .ToList();
 
-        Assert.Contains(codeqlRefs, item => item.Reference.StartsWith("github/codeql-action/init@", StringComparison.Ordinal));
-        Assert.Contains(codeqlRefs, item => item.Reference.StartsWith("github/codeql-action/analyze@", StringComparison.Ordinal));
-        Assert.Single(codeqlRefs.Select(item => item.Sha).Distinct(StringComparer.Ordinal));
-        Assert.Matches(CommitShaRegex, codeqlRefs[0].Sha);
+        Assert.Contains(codeql, parts => parts[0].EndsWith("/init", StringComparison.Ordinal));
+        Assert.Contains(codeql, parts => parts[0].EndsWith("/analyze", StringComparison.Ordinal));
+        Assert.Single(codeql.Select(parts => parts[1]).Distinct());
     }
+
+    [Theory]
+    [InlineData("github-actions")]
+    [InlineData("docker")]
+    public void Dependabot_keeps_the_pins_current_on_dev(string ecosystem)
+    {
+        var block = DependabotBlock(ecosystem);
+
+        Assert.Equal("/", Text(block, "directory"));
+        Assert.Equal("dev", Text(block, "target-branch"));
+    }
+
+    // Dependabot picks the newest tag it is allowed and only then compares digests. Without this rule
+    // it offers the next .NET major for ever and never a patched build of the one in use.
+    [Fact]
+    public void Dependabot_refreshes_the_dotnet_images_within_their_major_version()
+    {
+        var ignored = Assert.IsType<YamlSequenceNode>(DependabotBlock("docker").Children["ignore"])
+            .OfType<YamlMappingNode>()
+            .Single(rule => Text(rule, "dependency-name") == "dotnet/*");
+
+        var types = Assert.IsType<YamlSequenceNode>(ignored.Children["update-types"]);
+        Assert.Equal(["version-update:semver-major"], types.Select(type => ((YamlScalarNode)type).Value));
+    }
+
+    // Dependabot does not see an image named inside a script, so a second copy of this one would go
+    // stale and the seek check would test a different FFmpeg from the one that ships.
+    [Fact]
+    public void Ci_checks_vmaf_seeking_with_the_ffmpeg_the_dockerfile_ships()
+    {
+        var ci = File.ReadAllText(Path.Combine(FindRepoRoot(), ".github", "workflows", "ci.yml"));
+
+        Assert.Contains("vmaf-ffmpeg", ci, StringComparison.Ordinal);
+        Assert.DoesNotContain("mwader/static-ffmpeg", ci, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("- uses: actions/checkout@v7")]
+    [InlineData("- uses: actions/checkout@main")]
+    [InlineData("- uses: actions/checkout")]
+    [InlineData("- uses: actions/checkout@3d3c42e # v7.0.1")]
+    [InlineData("- uses: 'actions/checkout@v7'")]
+    [InlineData("- { uses: actions/checkout@v7 }")]
+    [InlineData("- \"uses\": actions/checkout@v7")]
+    [InlineData("- uses:\n    actions/checkout@v7")]
+    [InlineData("- uses: >-\n    actions/checkout@v7")]
+    [InlineData("- run: |\n    echo hello\n  uses: actions/checkout@v7")]
+    [InlineData("- uses: docker://alpine:3.21")]
+    public void A_step_that_can_change_under_us_is_rejected(string step) =>
+        Assert.Single(CheckSteps(step));
+
+    [Theory]
+    [InlineData("- uses: actions/checkout@" + Sha + " # v7.0.1")]
+    [InlineData("- { uses: actions/checkout@" + Sha + " } # v7")]
+    [InlineData("- uses: docker://alpine:3.21@" + Digest)]
+    [InlineData("- run: |2-\n    uses: actions/checkout@v7")]
+    [InlineData("- run: \"echo\n    uses: actions/checkout@v7\"")]
+    [InlineData("- uses: actions/checkout@" + Sha + " # v7.0.1\n  with:\n    uses: actions/checkout@v7")]
+    public void A_pinned_step_or_text_that_only_looks_like_one_is_accepted(string step) =>
+        Assert.Empty(CheckSteps(step));
 
     [Fact]
-    public void Every_external_dockerfile_from_stage_is_pinned_to_a_sha256_digest()
+    public void An_action_pinned_without_its_version_is_rejected()
     {
-        var repoRoot = FindRepoRoot();
-        var dockerfilePath = Path.Combine(repoRoot, "Dockerfile");
-        Assert.True(File.Exists(dockerfilePath), $"Expected {dockerfilePath} to exist.");
+        var violation = Assert.Single(CheckSteps($"- uses: actions/checkout@{Sha}"));
 
-        var violations = FindUnpinnedDockerfileStages("Dockerfile", File.ReadAllText(dockerfilePath));
-
-        Assert.True(
-            violations.Count == 0,
-            "Found unpinned external Dockerfile FROM instructions:" + Environment.NewLine +
-            string.Join(Environment.NewLine, violations));
+        Assert.Contains("version", violation, StringComparison.Ordinal);
+        Assert.StartsWith("sample.yml:4:", violation, StringComparison.Ordinal);
     }
 
-    [Fact]
-    public void Dependabot_maintains_pinned_github_actions_and_docker_images_against_dev()
+    [Theory]
+    [InlineData("container: node:26")]
+    [InlineData("container:\n      image: node:26")]
+    [InlineData("container: ${{ matrix.image }}")]
+    [InlineData("services:\n      db:\n        image: postgres:18")]
+    [InlineData("uses: some/repo/.github/workflows/build.yml@v1")]
+    public void A_job_that_can_change_under_us_is_rejected(string property) =>
+        Assert.Single(BuildPinning.CheckWorkflow("sample.yml", $"jobs:\n  test:\n    {property}\n", _ => null));
+
+    [Theory]
+    [InlineData("runs:\n  using: composite\n  steps:\n    - uses: actions/checkout@v7")]
+    [InlineData("runs:\n  using: docker\n  image: docker://alpine:3.21")]
+    public void A_local_action_is_checked_too(string definition)
     {
-        var repoRoot = FindRepoRoot();
-        var dependabotPath = Path.Combine(repoRoot, ".github", "dependabot.yml");
-        Assert.True(File.Exists(dependabotPath), $"Expected {dependabotPath} to exist.");
+        var workflow = "jobs:\n  test:\n    steps:\n      - uses: ./tools/helper\n";
 
-        var blocks = Regex.Split(File.ReadAllText(dependabotPath), @"(?m)^\s*-\s+package-ecosystem:\s*")
-            .Skip(1)
-            .ToList();
+        var violation = Assert.Single(BuildPinning.CheckWorkflow("sample.yml", workflow,
+            path => path == "./tools/helper" ? definition : null));
 
-        AssertEcosystemTargetsDevAtRoot(blocks, "github-actions");
-        AssertEcosystemTargetsDevAtRoot(blocks, "docker");
+        Assert.StartsWith("./tools/helper:", violation, StringComparison.Ordinal);
     }
 
-    private static void AssertEcosystemTargetsDevAtRoot(IEnumerable<string> ecosystemBlocks, string ecosystem)
-    {
-        var block = ecosystemBlocks.FirstOrDefault(b =>
-            b.StartsWith(ecosystem, StringComparison.Ordinal) ||
-            b.StartsWith($"\"{ecosystem}\"", StringComparison.Ordinal) ||
-            b.StartsWith($"'{ecosystem}'", StringComparison.Ordinal));
+    [Theory]
+    [InlineData("FROM alpine:3.21")]
+    [InlineData("from alpine:3.21 as base")]
+    [InlineData("FROM --platform=$BUILDPLATFORM alpine:3.21 AS base")]
+    [InlineData("FROM alpine:3.21@sha256:not-a-digest")]
+    [InlineData("FROM \\\n  # why this one\n  alpine:3.21")]
+    [InlineData("ARG BASE=alpine:3.21\nFROM ${BASE}")]
+    [InlineData("FROM scratch\nCOPY --from=nginx:latest /etc/nginx /etc/nginx")]
+    [InlineData("FROM scratch\nCOPY --chmod=0755 \\\n  --from=nginx:latest /a /b")]
+    [InlineData("FROM scratch\nRUN --mount=type=bind,from=alpine:3.21,target=/x true")]
+    [InlineData("# syntax=docker/dockerfile:1.7\nFROM scratch")]
+    [InlineData("FROM scratch\nRUN echo $((1 <<SHIFT))\nFROM alpine:3.21")]
+    public void A_dockerfile_image_that_can_change_under_us_is_rejected(string dockerfile) =>
+        Assert.Single(BuildPinning.CheckDockerfile("Dockerfile", dockerfile));
 
-        Assert.NotNull(block);
-        Assert.Matches(@"(?m)^\s*directory:\s*[""']?/[""']?\s*$", block);
-        Assert.Matches(@"(?m)^\s*target-branch:\s*[""']?dev[""']?\s*$", block);
+    [Theory]
+    [InlineData("FROM alpine:3.21@" + Digest + " AS base\nFROM BASE\nCOPY --from=base /a /b\nCOPY --from=0 /a /b")]
+    [InlineData("# syntax=docker/dockerfile:1.7@" + Digest + "\nFROM scratch")]
+    [InlineData("FROM scratch AS base\nRUN --mount=type=bind,from=base,target=/x true")]
+    [InlineData("FROM scratch\nRUN <<EOT\nFROM alpine:3.21\nEOT")]
+    [InlineData("FROM scratch\n# FROM alpine:3.21")]
+    public void A_pinned_dockerfile_is_accepted(string dockerfile) =>
+        Assert.Empty(BuildPinning.CheckDockerfile("Dockerfile", dockerfile));
+
+    private static List<string> CheckSteps(string step) =>
+        BuildPinning.CheckWorkflow("sample.yml",
+            "jobs:\n  test:\n    steps:\n" + string.Join('\n', step.Split('\n').Select(line => "      " + line)) + "\n",
+            _ => null).ToList();
+
+    private static YamlMappingNode DependabotBlock(string ecosystem)
+    {
+        var stream = new YamlStream();
+        stream.Load(new StringReader(File.ReadAllText(Path.Combine(FindRepoRoot(), ".github", "dependabot.yml"))));
+        var root = (YamlMappingNode)stream.Documents[0].RootNode;
+        return ((YamlSequenceNode)root.Children["updates"]).OfType<YamlMappingNode>()
+            .Single(block => Text(block, "package-ecosystem") == ecosystem);
     }
 
-    [Fact]
-    public void Action_guardrail_rejects_tag_and_branch_refs_and_allows_commit_shas_and_local_actions()
+    private static string? Text(YamlMappingNode node, string key) => ((YamlScalarNode)node.Children[key]).Value;
+
+    private static Func<string, string?> LocalActions(string root) => reference =>
+        new[] { "action.yml", "action.yaml" }
+            .Select(name => Path.Combine(root, reference, name))
+            .Where(File.Exists)
+            .Select(File.ReadAllText)
+            .FirstOrDefault();
+
+    private static string Label(string root, string path) => Path.GetRelativePath(root, path).Replace('\\', '/');
+
+    private static void AssertNone(IEnumerable<string> violations)
     {
-        const string sampleWorkflow = """
-            jobs:
-              test:
-                steps:
-                  - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-                  - uses: ./.github/actions/local-helper
-                  - uses: actions/setup-dotnet@v6
-                  - uses: docker/login-action@main
-                  - uses: 'github/codeql-action/init@v4'
-                  - uses: docker://alpine:3.21
-                  - uses: docker://alpine:3.21@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
-                  - name: Ignore uses text inside multiline run scripts
-                    run: |
-                      echo "uses: actions/checkout@v7"
-                  - run: |
-                      echo "uses: actions/checkout@v7"
-                    uses: actions/cache@v6
-            """;
-
-        var violations = FindUnpinnedActionUses("sample.yml", sampleWorkflow);
-
-        Assert.Equal(5, violations.Count);
-        Assert.Contains(violations, v => v.Contains("actions/setup-dotnet@v6", StringComparison.Ordinal));
-        Assert.Contains(violations, v => v.Contains("docker/login-action@main", StringComparison.Ordinal));
-        Assert.Contains(violations, v => v.Contains("github/codeql-action/init@v4", StringComparison.Ordinal));
-        Assert.Contains(violations, v => v.Contains("docker://alpine:3.21", StringComparison.Ordinal));
-        Assert.Contains(violations, v => v.Contains("actions/cache@v6", StringComparison.Ordinal));
-    }
-
-    [Fact]
-    public void Dockerfile_guardrail_rejects_unpinned_external_stages_and_allows_internal_aliases_and_digests()
-    {
-        const string sampleDockerfile = """
-            # syntax=docker/dockerfile:1.7
-            FROM node:26-bookworm-slim@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef AS web-build
-            FROM web-build AS sidecar-web-build
-            FROM --platform=$BUILDPLATFORM mcr.microsoft.com/dotnet/sdk:10.0 AS unpinned-sdk
-            FROM scratch AS empty-stage
-            FROM WEB-BUILD AS uppercase-alias
-            FROM mcr.microsoft.com/dotnet/aspnet:10.0@sha256:not-a-valid-digest AS bad-digest
-            """;
-
-        var violations = FindUnpinnedDockerfileStages("Dockerfile", sampleDockerfile);
-
-        Assert.Equal(2, violations.Count);
-        Assert.Contains(violations, v => v.Contains("mcr.microsoft.com/dotnet/sdk:10.0", StringComparison.Ordinal));
-        Assert.Contains(violations, v => v.Contains("bad-digest", StringComparison.Ordinal) || v.Contains("not-a-valid-digest", StringComparison.Ordinal));
-    }
-
-    private static IEnumerable<string> EnumerateActionDefinitionFiles(string repoRoot)
-    {
-        var workflowsDir = Path.Combine(repoRoot, ".github", "workflows");
-        if (Directory.Exists(workflowsDir))
-        {
-            foreach (var file in Directory.EnumerateFiles(workflowsDir, "*.*", SearchOption.TopDirectoryOnly)
-                         .Where(IsYamlFile)
-                         .OrderBy(path => path, StringComparer.Ordinal))
-            {
-                yield return file;
-            }
-        }
-
-        var actionsDir = Path.Combine(repoRoot, ".github", "actions");
-        if (Directory.Exists(actionsDir))
-        {
-            foreach (var file in Directory.EnumerateFiles(actionsDir, "*.*", SearchOption.AllDirectories)
-                         .Where(IsYamlFile)
-                         .OrderBy(path => path, StringComparer.Ordinal))
-            {
-                yield return file;
-            }
-        }
-    }
-
-    private static bool IsYamlFile(string path) =>
-        path.EndsWith(".yml", StringComparison.OrdinalIgnoreCase) ||
-        path.EndsWith(".yaml", StringComparison.OrdinalIgnoreCase);
-
-    private static List<string> FindUnpinnedActionUses(string fileLabel, string yamlContent)
-    {
-        var violations = new List<string>();
-        foreach (var (lineNumber, reference) in ExtractUsesReferences(yamlContent))
-        {
-            if (reference.StartsWith("./", StringComparison.Ordinal))
-            {
-                continue;
-            }
-
-            if (reference.StartsWith("docker://", StringComparison.Ordinal))
-            {
-                if (!Sha256DigestRegex.IsMatch(reference))
-                {
-                    violations.Add($"{fileLabel}:{lineNumber}: container action '{reference}' must be pinned to @sha256:<64-hex>.");
-                }
-
-                continue;
-            }
-
-            var atIndex = reference.LastIndexOf('@');
-            if (atIndex <= 0 || atIndex == reference.Length - 1)
-            {
-                violations.Add($"{fileLabel}:{lineNumber}: external action '{reference}' is missing a commit SHA ref.");
-                continue;
-            }
-
-            var refPart = reference[(atIndex + 1)..];
-            if (!CommitShaRegex.IsMatch(refPart))
-            {
-                violations.Add($"{fileLabel}:{lineNumber}: external action '{reference}' must be pinned to a 40-character lowercase hex commit SHA.");
-            }
-        }
-
-        return violations;
-    }
-
-    private static IEnumerable<(int LineNumber, string Reference)> ExtractUsesReferences(string yamlContent)
-    {
-        var lines = yamlContent.Replace("\r\n", "\n", StringComparison.Ordinal).Split('\n');
-        int? blockScalarIndent = null;
-
-        for (var i = 0; i < lines.Length; i++)
-        {
-            var line = lines[i];
-            var trimmed = line.TrimStart();
-
-            if (blockScalarIndent.HasValue)
-            {
-                if (trimmed.Length == 0)
-                {
-                    continue;
-                }
-
-                var currentIndent = line.Length - trimmed.Length;
-                if (currentIndent > blockScalarIndent.Value)
-                {
-                    continue;
-                }
-
-                blockScalarIndent = null;
-            }
-
-            if (trimmed.Length == 0 || trimmed.StartsWith('#'))
-            {
-                continue;
-            }
-
-            var blockMatch = BlockScalarHeaderRegex.Match(line);
-            if (blockMatch.Success)
-            {
-                blockScalarIndent = blockMatch.Groups["key"].Index;
-                continue;
-            }
-
-            var usesMatch = UsesLineRegex.Match(line);
-            if (!usesMatch.Success)
-            {
-                continue;
-            }
-
-            var reference = StripYamlQuotesAndComment(usesMatch.Groups["value"].Value);
-            if (!string.IsNullOrEmpty(reference))
-            {
-                yield return (i + 1, reference);
-            }
-        }
-    }
-
-    private static string StripYamlQuotesAndComment(string rawValue)
-    {
-        var value = rawValue.Trim();
-        if (value.Length >= 2 && (value[0] == '\'' || value[0] == '"'))
-        {
-            var quote = value[0];
-            var endQuote = value.IndexOf(quote, 1);
-            if (endQuote > 0)
-            {
-                return value[1..endQuote].Trim();
-            }
-        }
-
-        var commentIndex = value.IndexOf('#');
-        if (commentIndex >= 0)
-        {
-            value = value[..commentIndex];
-        }
-
-        return value.Trim();
-    }
-
-    private static List<string> FindUnpinnedDockerfileStages(string fileLabel, string dockerfileContent)
-    {
-        var violations = new List<string>();
-        var definedStages = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-
-        foreach (var (lineNumber, instruction) in EnumerateDockerfileInstructions(dockerfileContent))
-        {
-            var match = FromInstructionRegex.Match(instruction);
-            if (!match.Success)
-            {
-                continue;
-            }
-
-            var tokens = match.Groups["rest"].Value
-                .Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
-            var index = 0;
-            while (index < tokens.Length && tokens[index].StartsWith("--", StringComparison.Ordinal))
-            {
-                index++;
-            }
-
-            if (index >= tokens.Length)
-            {
-                violations.Add($"{fileLabel}:{lineNumber}: malformed FROM instruction '{instruction}'.");
-                continue;
-            }
-
-            var image = tokens[index];
-            string? alias = null;
-            if (index + 2 < tokens.Length && tokens[index + 1].Equals("AS", StringComparison.OrdinalIgnoreCase))
-            {
-                alias = tokens[index + 2];
-            }
-
-            var isBuiltinOrInternalStage =
-                image.Equals("scratch", StringComparison.OrdinalIgnoreCase) ||
-                definedStages.Contains(image);
-
-            if (!isBuiltinOrInternalStage && !Sha256DigestRegex.IsMatch(image))
-            {
-                violations.Add($"{fileLabel}:{lineNumber}: external FROM image '{image}' must be pinned to @sha256:<64-hex>.");
-            }
-
-            if (!string.IsNullOrEmpty(alias))
-            {
-                definedStages.Add(alias);
-            }
-        }
-
-        return violations;
-    }
-
-    private static IEnumerable<(int LineNumber, string Instruction)> EnumerateDockerfileInstructions(string content)
-    {
-        var lines = content.Replace("\r\n", "\n", StringComparison.Ordinal).Split('\n');
-        var i = 0;
-        while (i < lines.Length)
-        {
-            var trimmed = lines[i].Trim();
-            if (trimmed.Length == 0 || trimmed.StartsWith('#'))
-            {
-                i++;
-                continue;
-            }
-
-            var startLine = i + 1;
-            var combined = trimmed;
-            while (combined.EndsWith('\\') && i + 1 < lines.Length)
-            {
-                combined = combined[..^1].TrimEnd();
-                i++;
-                var next = lines[i].Trim();
-                if (next.Length == 0 || next.StartsWith('#'))
-                {
-                    continue;
-                }
-
-                combined = combined.Length == 0 ? next : $"{combined} {next}";
-            }
-
-            yield return (startLine, combined);
-            i++;
-        }
+        var found = violations.ToList();
+        Assert.True(found.Count == 0, string.Join(Environment.NewLine, found));
     }
 
     private static string FindRepoRoot()
     {
-        var dir = new DirectoryInfo(AppContext.BaseDirectory);
-        while (dir is not null)
+        for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir is not null; dir = dir.Parent)
         {
-            if (File.Exists(Path.Combine(dir.FullName, "Optimisarr.slnx")) &&
-                File.Exists(Path.Combine(dir.FullName, "Dockerfile")) &&
-                Directory.Exists(Path.Combine(dir.FullName, ".github")))
-            {
-                return dir.FullName;
-            }
-
-            dir = dir.Parent;
+            if (File.Exists(Path.Combine(dir.FullName, "Optimisarr.slnx"))) return dir.FullName;
         }
 
-        throw new InvalidOperationException(
-            $"Could not locate repository root from '{AppContext.BaseDirectory}'.");
+        throw new InvalidOperationException($"No repository root above '{AppContext.BaseDirectory}'.");
     }
 }
