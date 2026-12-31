@@ -541,7 +541,9 @@ internal static class WorkerLeaseEndpoints
                     if (worker.ProtocolVersion < requiredProtocol)
                     {
                         skipped++;
-                        lastReason = requiredProtocol == WorkerProtocol.SuperResolutionVersion
+                        lastReason = requiredProtocol == WorkerProtocol.SvtAv1VarianceBoostVersion
+                            ? "Stronger adaptive quantisation for AV1 requires an updated sidecar (protocol 19)."
+                            : requiredProtocol == WorkerProtocol.SuperResolutionVersion
                             ? "Super-resolution requires an updated sidecar (protocol 18)."
                             : requiredProtocol == WorkerProtocol.AmfConstantQualityVersion
                             ? "AMD AMF encoding requires an updated sidecar (protocol 16)."

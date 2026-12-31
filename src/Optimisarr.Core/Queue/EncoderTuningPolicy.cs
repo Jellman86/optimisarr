@@ -65,6 +65,9 @@ public sealed record EncoderTuning(
 /// </summary>
 public static class EncoderTuningPolicy
 {
+    /// <summary>The only SVT-AV1 parameters Optimisarr sends, so a worker accepts exactly these.</summary>
+    public const string SvtAv1VarianceBoost = "enable-variance-boost=1:variance-boost-strength=2";
+
     /// <summary>
     /// The extra FFmpeg arguments for this encoder, in a stable order. Empty when nothing was
     /// asked for, or when nothing asked for can be expressed by this encoder.
@@ -154,7 +157,7 @@ public static class EncoderTuningPolicy
             }
             else if (isSvtAv1)
             {
-                args.AddRange(["-svtav1-params", "enable-variance-boost=1:variance-boost-strength=2"]);
+                args.AddRange(["-svtav1-params", SvtAv1VarianceBoost]);
             }
         }
 

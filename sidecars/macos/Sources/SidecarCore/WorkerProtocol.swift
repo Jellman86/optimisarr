@@ -13,7 +13,9 @@ public enum WorkerProtocol {
     // Protocol 15 accepts a bounded keyframe interval (-g).
     // Protocol 16 is AMD AMF, which no Mac has; the server never sends it to a worker without that encoder.
     // Protocol 17 sends this worker's own lines for a job's log.
-    public static let maximum = 17
+    // Protocol 18 is AI super-resolution, which no Mac proves; the server only sends it to a worker that did.
+    // Protocol 19 accepts SVT-AV1's variance boost (-svtav1-params), for stronger adaptive quantisation.
+    public static let maximum = 19
 }
 
 /// What this machine has *proved* it can do.

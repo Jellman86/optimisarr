@@ -55,7 +55,7 @@ public static partial class SuperResolutionCommand
         ["-tune"] = value => value is "animation" or "grain",
         ["-x264-params"] = value => value == "aq-mode=3",
         ["-x265-params"] = value => value == "aq-mode=3",
-        ["-svtav1-params"] = value => value == "enable-variance-boost=1:variance-boost-strength=2",
+        ["-svtav1-params"] = value => value == EncoderTuningPolicy.SvtAv1VarianceBoost,
         ["-spatial-aq"] = value => value == "1",
         ["-temporal-aq"] = value => value == "1",
         ["-g"] = value => Quantity(value) is >= 1 and <= KeyframeInterval.MaximumFrames,

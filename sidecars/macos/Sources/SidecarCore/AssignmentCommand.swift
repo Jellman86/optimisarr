@@ -16,6 +16,7 @@ public enum AssignmentCommandError: Error, Equatable, Sendable {
     case invalidColourMetadata(option: String)
     case invalidSoundtrackBitrate(String)
     case invalidKeyframeInterval(String)
+    case invalidSvtAv1Parameters(String)
 }
 
 /// The server's argument array, checked before this machine will run it.
@@ -42,7 +43,7 @@ public struct AssignmentCommand: Sendable, Equatable {
         "-disposition:v:0", "-c", "-c:v", "-c:v:0", "-c:a", "-c:s", "-filter:v:0", "-vf",
         "-crf", "-preset", "-q:v", "-qp", "-cq", "-rc", "-b:v", "-b:a", "-ac",
         "-global_quality", "-rc_mode", "-quality", "-lossless",
-        "-tune", "-maxrate", "-minrate", "-bufsize", "-x264-params", "-x265-params",
+        "-tune", "-maxrate", "-minrate", "-bufsize", "-x264-params", "-x265-params", "-svtav1-params",
         "-spatial-aq", "-temporal-aq", "-fps_mode", "-enc_time_base:v:0", "-itsoffset",
         "-ss", "-t", "-movflags", "-hwaccel", "-color_range:v:0", "-bsf:v:0", "-g",
     ]
@@ -50,6 +51,9 @@ public struct AssignmentCommand: Sendable, Equatable {
     /// The largest keyframe interval the server sends, in frames: twenty seconds at the fastest
     /// rate it probes. Mirrors `KeyframeInterval.MaximumFrames`.
     static let maximumGopLength = 20_000
+
+    /// The only SVT-AV1 parameters the server sends. Mirrors `EncoderTuningPolicy.SvtAv1VarianceBoost`.
+    static let svtAv1VarianceBoost = "enable-variance-boost=1:variance-boost-strength=2"
 
     /// The one hardware decoder this platform has. The server names it only when this machine
     /// proved it by a real decode; anything else would be a command for some other machine.
@@ -91,6 +95,8 @@ public struct AssignmentCommand: Sendable, Equatable {
                 guard isAudioBitrateValue(value) else { throw AssignmentCommandError.invalidSoundtrackBitrate(value) }
             } else if token == "-g" {
                 guard isGopLength(value) else { throw AssignmentCommandError.invalidKeyframeInterval(value) }
+            } else if token == "-svtav1-params" {
+                guard value == svtAv1VarianceBoost else { throw AssignmentCommandError.invalidSvtAv1Parameters(value) }
             } else if token == "-itsoffset" {
                 guard let offset = Double(value), offset.isFinite, offset >= 0, offset <= 86400 else { throw AssignmentCommandError.unknownOption(value) }
             } else if token == "-color_range:v:0" {
