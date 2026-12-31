@@ -15,6 +15,7 @@ public sealed class LogSecretFilterTests
     [InlineData("X-Api-Key: aaaa1111bbbb2222", "aaaa1111bbbb2222")]
     [InlineData("https://scott:hunter22@media.example/x", "hunter22")]
     [InlineData("https://aaaa1111bbbb2222@media.example/x", "aaaa1111bbbb2222")]
+    [InlineData("https://aaaa1111bbbb2222:@media.example/x", "aaaa1111bbbb2222")]
     [InlineData("{\"token\":\"aaaa1111bbbb2222\",\"a\":1}", "aaaa1111bbbb2222")]
     [InlineData("password=hunter22 next", "hunter22")]
     [InlineData("pairing code 482913 issued", "482913")]

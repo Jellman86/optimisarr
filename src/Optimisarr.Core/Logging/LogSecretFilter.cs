@@ -34,8 +34,8 @@ public sealed partial class LogSecretFilter
         return PairingCode().Replace(text, $"$1{Replacement}");
     }
 
-    // A user name on its own counts too, as some services take a token there.
-    [GeneratedRegex(@"(://)(?:[^/\s:@]*:[^/\s@]+|[^/?#\s:@]+)@", RegexOptions.CultureInvariant)]
+    // A user name without a password counts too, as some services take a token there.
+    [GeneratedRegex(@"(://)(?:[^/\s:@]*:[^/\s@]*|[^/?#\s:@]+)@", RegexOptions.CultureInvariant)]
     private static partial Regex UserInfo();
 
     // Bearer tokens are always credentials; Basic is only matched in an Authorization header so

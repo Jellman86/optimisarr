@@ -1198,13 +1198,19 @@ commit, share, or leave it in an unprotected download directory.
 
 ### What an import changes
 
-An import adds and updates. It never deletes something the file leaves out. If any entry breaks the
-rules for saving it, nothing is imported and the page lists each problem by section, number and field.
+An import adds and updates. It never deletes something the file leaves out. If the file has a problem,
+nothing is imported and the page lists what to fix. Activity watchers, notification targets and
+Sonarr/Radarr connections follow the same rules as when you save them. Libraries and general settings
+get fewer checks than they do on Save.
 
-Libraries are matched by folder. Activity watchers, notification targets and Sonarr/Radarr
-connections are matched by name. If a name is used more than once, the provider decides, and then the
-address. An entry that could still mean more than one saved connection is added as a new one, and
-the saved ones stay as they are.
+Libraries are matched by folder. Watchers, targets and connections are matched like this:
+
+1. By name, if only one saved entry and one entry in the file have it.
+2. Otherwise by name and provider, if only one on each side has that pair.
+3. Otherwise by name, provider and address together.
+
+An entry that matches none of these is added as a new one, and the saved ones stay as they are. If you
+moved one of several that share a name, check the list afterwards and delete the old one.
 
 A blank or missing token or key keeps the one already stored for the entry it matches:
 

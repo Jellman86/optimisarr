@@ -51,7 +51,7 @@ public sealed class ImportedIntegrationMatcherTests
     }
 
     [Fact]
-    public void No_saved_integration_is_ever_updated_twice()
+    public void No_saved_integration_is_updated_twice_and_importing_again_changes_nothing()
     {
         IntegrationIdentity[] all = [HookA, HookB, Chat];
         var lists = Enumerable.Range(0, 4).SelectMany(length => Lists(all, length)).ToList();
@@ -60,12 +60,28 @@ public sealed class ImportedIntegrationMatcherTests
         {
             var used = Match(pair.saved, pair.imported).OfType<int>().ToList();
             Assert.Equal(used.Distinct(), used);
-            // Importing the same file again finds everything the first import saved.
-            if (pair.saved.SequenceEqual(pair.imported))
-            {
-                Assert.Equal(pair.saved.Length, used.Count);
-            }
+
+            var once = Import(pair.saved, pair.imported);
+            Assert.Equal(once, Import(once, pair.imported));
         });
+
+        static IntegrationIdentity[] Import(IntegrationIdentity[] saved, IntegrationIdentity[] imported)
+        {
+            var after = saved.ToList();
+            foreach (var (entry, match) in imported.Zip(Match(saved, imported)))
+            {
+                if (match is { } index)
+                {
+                    after[index] = entry;
+                }
+                else
+                {
+                    after.Add(entry);
+                }
+            }
+
+            return [.. after];
+        }
     }
 
     [Theory]
