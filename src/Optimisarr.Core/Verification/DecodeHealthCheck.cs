@@ -1,10 +1,18 @@
 using Optimisarr.Core.Tools;
 using System.Diagnostics;
+using System.Text.Json.Serialization;
 
 namespace Optimisarr.Core.Verification;
 
 public sealed record DecodeHealthResult(bool Healthy, string? Error, int ErrorCount = 0)
 {
+    /// <summary>
+    /// How many moving pictures a healthy decode produced, or null when the decode had errors or
+    /// did not report a complete total. Kept off the wire: workers send their own counts.
+    /// </summary>
+    [JsonIgnore]
+    public int? DecodedFrameCount { get; init; }
+
     public static DecodeHealthResult Ok { get; } = new(true, null, 0);
 
     public static DecodeHealthResult Unhealthy(string error, int errorCount = 1) => new(false, error, errorCount);
@@ -37,6 +45,7 @@ public sealed class DecodeHealthCheck
         }
 
         DecodeIntegrity integrity;
+        int? decodedFrames;
         int exitCode;
 
         try
@@ -62,7 +71,7 @@ public sealed class DecodeHealthCheck
             try
             {
                 await process.WaitForExitAsync(stalled.Token);
-                await stdoutTask;
+                decodedFrames = await stdoutTask;
                 integrity = await stderrTask;
             }
             catch (OperationCanceledException)
@@ -91,7 +100,7 @@ public sealed class DecodeHealthCheck
         }
 
         return integrity.ErrorCount == 0
-            ? DecodeHealthResult.Ok
+            ? DecodeHealthResult.Ok with { DecodedFrameCount = decodedFrames }
             : DecodeHealthResult.Unhealthy(
                 integrity.ErrorCount >= MaximumUsefulDecodeErrors
                     ? $"At least {integrity.ErrorCount} decode errors; stopped checking this corrupt candidate. First: {integrity.FirstError}"
@@ -116,20 +125,24 @@ public sealed class DecodeHealthCheck
         "-f", "null", "-"
     ];
 
-    private static async Task ReadProgressAsync(
+    private static async Task<int?> ReadProgressAsync(
         StreamReader reader,
         CancellationTokenSource stalled,
         CancellationToken cancellationToken)
     {
         var tracker = new DecodeProgressTracker();
+        var count = new FrameCountProgressTracker();
         string? line;
         while ((line = await reader.ReadLineAsync(cancellationToken)) is not null)
         {
+            count.Observe(line);
             if (tracker.Observe(line))
             {
                 stalled.CancelAfter(DecodeProgressTimeout);
             }
         }
+
+        return count.FinalCount;
     }
 
     private static async Task<DecodeIntegrity> ReadDecodeErrorsAsync(

@@ -60,11 +60,12 @@ synced back to `dev`. Four releases shipped since the previous December 5 checkp
   or key to an address that only the backup knows (PR #725).
 - AI super-resolution on Windows and Linux workers, offered only to a worker that upscaled a test
   picture with the same engine, model and scale on its own GPU (PR #724).
+- The GPU frame count is kept when Intel's video driver library prints start-up messages (PR #719),
+  and output frames are counted during the decode health check instead of in a second decode
+  (PR #720).
 
 **Active open work on `dev` (2026-12-31):**
 
-- In progress in open PRs: counting output frames during the decode health check (PR #720), and
-  keeping the GPU frame count when libva prints start-up messages (PR #719).
 - Open community/feature issues: reusable profiles and simpler setup (#519, awaiting contributor
   design input on the open questions posted after setup feedback), additional super-resolution
   models beyond Real-CUGAN and Real-ESRGAN (#491), and perceptual non-identical duplicate matching

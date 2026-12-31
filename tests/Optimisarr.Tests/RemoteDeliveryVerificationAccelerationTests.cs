@@ -87,7 +87,8 @@ public sealed class RemoteDeliveryVerificationAccelerationTests(AdminTokenAuthEn
             "if '-hwaccel' in sys.argv:\n" +
             $"    open({PyStr(gpuMarker)}, 'w').write(' '.join(sys.argv))\n" +
             "    sys.exit(99)\n" +
-            "print('frame=240\\nout_time=00:00:10.000000\\nprogress=end')\n");
+            // No frame total, so the output is counted separately, where a GPU could be used.
+            "print('out_time=00:00:10.000000\\nprogress=end')\n");
 
         var verification = BuildVerificationService(ffprobe, ffmpeg);
         using var dispatcher = ActivatorUtilities.CreateInstance<QueueDispatcher>(api.Services, verification);
