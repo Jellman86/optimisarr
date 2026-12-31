@@ -423,6 +423,16 @@
               }
             ]
           },
+          "superResolution": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/RemoteSuperResolutionAssignment"
+              }
+            ]
+          },
           "title": {
             "type": "string"
           },
@@ -2135,6 +2145,16 @@
             "type": [
               "null",
               "string"
+            ]
+          },
+          "superResolution": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/WorkerSuperResolutionCapabilities"
+              }
             ]
           },
           "videoEncoders": {
@@ -4479,6 +4499,16 @@
               "string"
             ]
           },
+          "superResolution": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/WorkerSuperResolutionCapabilities"
+              }
+            ]
+          },
           "videoEncoders": {
             "items": {
               "type": "string"
@@ -4678,6 +4708,31 @@
         "required": [
           "values",
           "baselineIndex"
+        ],
+        "type": "object"
+      },
+      "PictureSize": {
+        "properties": {
+          "height": {
+            "format": "int32",
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "integer",
+              "string"
+            ]
+          },
+          "width": {
+            "format": "int32",
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "integer",
+              "string"
+            ]
+          }
+        },
+        "required": [
+          "width",
+          "height"
         ],
         "type": "object"
       },
@@ -5703,6 +5758,176 @@
             ]
           }
         },
+        "type": "object"
+      },
+      "RemoteSuperResolutionAssignment": {
+        "properties": {
+          "decoderArguments": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "encoderArguments": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "engine": {
+            "type": "string"
+          },
+          "expectedAttachmentCount": {
+            "format": "int32",
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "integer",
+              "string"
+            ]
+          },
+          "expectedFrames": {
+            "format": "int32",
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "null",
+              "integer",
+              "string"
+            ]
+          },
+          "expectedUpscaled": {
+            "$ref": "#/components/schemas/PictureSize"
+          },
+          "finish": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/RemoteSuperResolutionFinish"
+              }
+            ]
+          },
+          "frameRate": {
+            "format": "double",
+            "pattern": "^-?(?:0|[1-9]\\d*)(?:\\.\\d+)?(?:[eE][+-]?\\d+)?$",
+            "type": [
+              "number",
+              "string"
+            ]
+          },
+          "framesPerBatch": {
+            "format": "int32",
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "integer",
+              "string"
+            ]
+          },
+          "gpuIndex": {
+            "format": "int32",
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "integer",
+              "string"
+            ]
+          },
+          "model": {
+            "type": "string"
+          },
+          "noiseLevel": {
+            "format": "int32",
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "integer",
+              "string"
+            ]
+          },
+          "requiredScratchBytes": {
+            "format": "int64",
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "integer",
+              "string"
+            ]
+          },
+          "scale": {
+            "format": "int32",
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "integer",
+              "string"
+            ]
+          },
+          "sourcePicture": {
+            "$ref": "#/components/schemas/PictureSize"
+          },
+          "threadSpec": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "tileSize": {
+            "format": "int32",
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "null",
+              "integer",
+              "string"
+            ]
+          },
+          "worstCaseBatchBytes": {
+            "format": "int64",
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "integer",
+              "string"
+            ]
+          }
+        },
+        "required": [
+          "engine",
+          "model",
+          "scale",
+          "noiseLevel",
+          "tileSize",
+          "threadSpec",
+          "gpuIndex",
+          "decoderArguments",
+          "encoderArguments",
+          "finish",
+          "sourcePicture",
+          "expectedUpscaled",
+          "expectedFrames",
+          "frameRate",
+          "expectedAttachmentCount",
+          "framesPerBatch",
+          "worstCaseBatchBytes",
+          "requiredScratchBytes"
+        ],
+        "type": "object"
+      },
+      "RemoteSuperResolutionFinish": {
+        "properties": {
+          "arguments": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "readAllowanceSeconds": {
+            "format": "double",
+            "pattern": "^-?(?:0|[1-9]\\d*)(?:\\.\\d+)?(?:[eE][+-]?\\d+)?$",
+            "type": [
+              "number",
+              "string"
+            ]
+          }
+        },
+        "required": [
+          "arguments",
+          "readAllowanceSeconds"
+        ],
         "type": "object"
       },
       "RemoteVerificationContract": {
@@ -8173,6 +8398,100 @@
             ]
           }
         },
+        "type": "object"
+      },
+      "WorkerSuperResolutionCapabilities": {
+        "properties": {
+          "engines": {
+            "items": {
+              "$ref": "#/components/schemas/WorkerSuperResolutionEngineCapability"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "engines"
+        ],
+        "type": "object"
+      },
+      "WorkerSuperResolutionEngineCapability": {
+        "properties": {
+          "device": {
+            "$ref": "#/components/schemas/WorkerSuperResolutionVulkanDevice"
+          },
+          "engine": {
+            "type": "string"
+          },
+          "models": {
+            "items": {
+              "$ref": "#/components/schemas/WorkerSuperResolutionModelCapability"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "engine",
+          "models",
+          "device"
+        ],
+        "type": "object"
+      },
+      "WorkerSuperResolutionModelCapability": {
+        "properties": {
+          "model": {
+            "type": "string"
+          },
+          "noiseLevels": {
+            "items": {
+              "format": "int32",
+              "pattern": "^-?(?:0|[1-9]\\d*)$",
+              "type": [
+                "integer",
+                "string"
+              ]
+            },
+            "type": [
+              "null",
+              "array"
+            ]
+          },
+          "scale": {
+            "format": "int32",
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "integer",
+              "string"
+            ]
+          }
+        },
+        "required": [
+          "model",
+          "scale"
+        ],
+        "type": "object"
+      },
+      "WorkerSuperResolutionVulkanDevice": {
+        "properties": {
+          "index": {
+            "format": "int32",
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "integer",
+              "string"
+            ]
+          },
+          "isSoftware": {
+            "default": false,
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "index",
+          "name"
+        ],
         "type": "object"
       },
       "WorkerUpdateDto": {

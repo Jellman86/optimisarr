@@ -100,6 +100,36 @@ before assuming a GPU or format is covered. A separate
 [Linux-container HEVC NVENC acceptance record](../engineering/hardware-validation/2026-09-30-linux-nvenc.md)
 records the published image on an RTX 4070; it does not certify every NVIDIA codec or driver.
 
+## AI upscaling
+
+The image includes the Real-CUGAN and Real-ESRGAN engines for
+[AI super-resolution](super-resolution.md#on-a-remote-worker). They need a real GPU through Vulkan:
+
+- **Intel or AMD:** pass `/dev/dri` as above.
+- **NVIDIA:** the NVIDIA Container Toolkit must also give the container the `graphics` capability.
+  Encoding works without it, but upscaling does not:
+
+```yaml
+    runtime: nvidia
+    environment:
+      NVIDIA_VISIBLE_DEVICES: all
+      NVIDIA_DRIVER_CAPABILITIES: compute,video,utility,graphics
+```
+
+To see what the container can do, run the image once with the same GPU options and `--discover`. It
+prints what the worker would report, without pairing. `superResolution` lists the engines, models and
+GPU it proved, and is `null` if nothing could be upscaled on a GPU:
+
+```bash
+docker run --rm --device /dev/dri ghcr.io/jellman86/optimisarr-sidecar:dev --discover
+docker run --rm --runtime=nvidia -e NVIDIA_VISIBLE_DEVICES=all \
+  -e NVIDIA_DRIVER_CAPABILITIES=compute,video,utility,graphics \
+  ghcr.io/jellman86/optimisarr-sidecar:dev --discover
+```
+
+Upscaled files are much larger than their sources, so give `/work` far more room than ordinary
+encodes need. RAM storage is rarely large enough.
+
 ## Optional RAM working storage
 
 To keep working files in RAM, remove `sidecar-work:/work` from the service's `volumes`, leaving
@@ -162,6 +192,8 @@ Changes take effect when the worker container is recreated.
 | `UMASK` | `077`. |
 | `OPTIMISARR_FFMPEG` | `/usr/lib/jellyfin-ffmpeg/ffmpeg`; matching `ffprobe` must be beside it. |
 | `OPTIMISARR_FFMPEG_VMAF` | `/usr/local/lib/optimisarr/ffmpeg-vmaf`; separate measurement binary. |
+| `OPTIMISARR_REALCUGAN` | Unset, which uses `/opt/realcugan/realcugan-ncnn-vulkan`. A full path to another copy, with its models beside it. |
+| `OPTIMISARR_REALESRGAN` | Unset, which uses `/opt/realesrgan/realesrgan-ncnn-vulkan`. As above. |
 
 Prefer browser pairing or a mounted secret over keeping a pairing code in stack configuration.
 After pairing, remove the one-time code. If disabling the page, complete pairing first or supply

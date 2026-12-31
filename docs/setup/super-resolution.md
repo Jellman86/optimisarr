@@ -41,7 +41,8 @@ Mesa drivers.
   group membership alone is not enough.
 - **Other architectures:** no engine is bundled, and the settings report it as not installed.
 - **CPU:** Real-CUGAN has a CPU mode. Real-ESRGAN has none, so its jobs need a Vulkan GPU.
-- **Remote workers:** super-resolution runs on the server only, never on workers.
+- **Remote workers:** a Windows or Linux worker can do the upscaling instead, on its own GPU. See
+  [On a remote worker](#on-a-remote-worker). The Mac worker cannot.
 
 Optimisarr does not change your Docker permissions, device mappings or host drivers; the
 settings page tells you what it finds.
@@ -114,8 +115,49 @@ track, A/V sync, colour and font checks apply whatever you choose.
 when the library replaces automatically: no metric can prove an upscale looks better.
 
 Only the library's ordinary video jobs run the pipeline; previews, calibration samples and
-non-video jobs never do. Its video jobs run on this server only, whatever the library's placement
-says, so a worker can never deliver an ordinary source-sized encode in place of the upscale.
+non-video jobs never do.
+
+## On a remote worker
+
+A paired Windows or Linux worker on protocol 18 or newer can run these jobs. Both packages include
+the same two engines, so there is nothing to install apart from the graphics driver. The Linux image
+is x86-64 only, and needs the GPU passed in as [described for that image](linux-sidecar.md#ai-upscaling).
+
+**What a worker has to prove.** When it starts, the worker upscales a small picture on its GPU with
+every engine, model, scale and denoise level it has, and checks the size that comes back. Only the
+combinations that worked are reported. This usually takes a minute or so, during which it does its
+other work but is not offered upscales. Software Vulkan (`llvmpipe`) does not count, and workers never use
+Real-CUGAN's CPU mode. With more than one GPU, the worker times them and uses the fastest. What it proved, or that it
+proved nothing, is in its log under **Settings → Workers**.
+
+**Which machine gets the job** follows the library's [placement](remote-workers.md#placement):
+
+| Placement | What happens to an upscale |
+|---|---|
+| **Here or on a worker** | The server or a worker that proved this engine, model and scale, whichever is free first. |
+| **Prefer a worker** | A worker that proved it goes first. The server takes the job after ten minutes, or straight away if no such worker is online. |
+| **Only on workers** | It waits for a worker that proved it. It never runs on the server and is never sent as an ordinary encode. |
+| **Only on this server** | The server. |
+
+Before this release every upscale ran on the server, even in a library set to **Only on workers**. Those
+libraries now wait for a worker, so change the placement if you have none that can upscale. A library
+that also deinterlaces or reduces noise still does all of its work on the server.
+
+**Working space.** An upscaled file is far larger than its source, so the server estimates the source's size
+times the square of the scale, plus 64 MiB. A worker needs room for the source, that estimate (twice
+if the file carries attachments such as fonts) and one batch of pictures. The server needs room for
+the estimate too. A job that does not fit is not offered, or is handed back and tried again later.
+
+**Checks.** The worker only makes the file. The server measures and checks every upscale itself, even when
+**Verify entirely on the sidecar** is on, so allow for that work on the server. The original stays where
+it is until the result passes and you accept it.
+
+**If the worker stops.** Its programs are ended with it, and it clears the leftover pictures when it next
+starts. The server then offers the job again. If only the server restarts, the worker carries on and
+delivers when it is back.
+
+The engine paths, device and sample run in the settings below are for the server. A worker uses its
+own; `OPTIMISARR_REALCUGAN` and `OPTIMISARR_REALESRGAN` point it at a different copy.
 
 ## What a job does
 
@@ -171,9 +213,9 @@ those still need the library to deinterlace them.
 
 NVENC accepts the engine's converted frames directly, including 10-bit HEVC and AV1 on GPUs that
 support those codecs. It uses the same constant-quality, preset and advanced encoder settings as
-an ordinary encode. Upscaling still runs on the server's Vulkan device; selecting software
-encoding changes the final encoding stage, not the upscaling device. Remote workers cannot run
-this pipeline.
+an ordinary encode. Upscaling still runs on a Vulkan device; selecting software encoding changes the
+final encoding stage, not the upscaling device. A worker uses NVENC if it proved it, and software
+otherwise.
 
 [NVENC hardware acceptance and its limits](../engineering/hardware-validation/2026-11-15-super-resolution-nvenc.md).
 
@@ -209,3 +251,6 @@ Audio and subtitles are copied untouched; the library's audio re-encode rules do
   Remove the debug setting after collecting the output.
 - **Not enough working space:** free space on the work volume, or lower the queue's free-space
   reserve.
+- **An upscale keeps waiting for a worker:** open the worker's log under **Settings → Workers**. It
+  names the models it proved, or says that no engine could upscale a picture on a Vulkan GPU. After
+  fixing the driver or the container's GPU access, restart the worker so it tries again.

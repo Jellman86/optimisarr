@@ -78,8 +78,9 @@ Pairing is retained, and the updated protocol is negotiated on heartbeat.
 
 ## Choose where a library runs
 
-Whatever the placement, super-resolution and [deinterlacing](configuration.md#interlaced-video) jobs
-run on the server.
+Whatever the placement, [deinterlacing](configuration.md#interlaced-video) jobs run on the server.
+[AI super-resolution](super-resolution.md#on-a-remote-worker) follows the placement, but only a Windows
+or Linux worker that has proved the engine and model on its own GPU is offered it.
 
 ### RAM storage and GPU processing
 
