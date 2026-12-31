@@ -680,7 +680,7 @@ public struct JobRunner: WorkExecutor {
                 return try await client.fetchSource(
                     serverAddress: pairing.serverAddress, credential: pairing.credential,
                     leaseId: assignment.leaseId, to: destination, progress: progress)
-            } catch SidecarError.transferFailed {
+            } catch let problem as SidecarError where problem.mayPass {
                 failures += 1
                 guard failures <= Self.maxSourceFailures else {
                     throw SidecarError.transferFailed(reason: "The source download failed \(failures) times.")
@@ -1480,10 +1480,20 @@ public struct JobRunner: WorkExecutor {
                 await measure(assignment, ffmpeg: ffmpeg, source: source, candidate: candidate, scratch: scratch)
             }
             if let logs {
-                try? await client.reportQuality(
-                    serverAddress: pairing.serverAddress, credential: pairing.credential,
-                    leaseId: assignment.leaseId, sourceSha256: declaredSourceHash,
-                    candidateSha256: candidateHash, logs: logs)
+                do {
+                    // Waited for like any other report: a server that leaves measuring to its workers
+                    // fails a file that arrives without its scores.
+                    try await whileRenewingLease(assignment, pairing: pairing, progress: latest.get) {
+                        try await persisting {
+                            try await client.reportQuality(
+                                serverAddress: pairing.serverAddress, credential: pairing.credential,
+                                leaseId: assignment.leaseId, sourceSha256: declaredSourceHash,
+                                candidateSha256: candidateHash, logs: logs)
+                        }
+                    }
+                } catch let SidecarError.deliveryRefused(reason) {
+                    JobLog.say("measure", "The server did not accept the quality scores: \(reason)", level: .warning)
+                }
             }
         }
 

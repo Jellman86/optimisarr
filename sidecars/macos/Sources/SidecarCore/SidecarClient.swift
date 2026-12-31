@@ -521,6 +521,10 @@ public struct SidecarClient: Sendable {
                 let direction = AdaptiveSearchDirection(json: body)
             else { throw SidecarError.unexpectedResponse(status: 200) }
             return direction
+        case 409 where Self.code(data) == "worker.search.notRequested":
+            // The search is over but the lease is not, as after an answer that was lost on its way here.
+            // The job has to be handed back, or the server keeps it for this Mac until the lease lapses.
+            throw SidecarError.unexpectedResponse(status: 409)
         case 409:
             // The lease has gone, so the search has gone with it: the evidence is bound to this
             // machine's encoder and the next holder starts again.
@@ -564,14 +568,10 @@ public struct SidecarClient: Sendable {
         switch response.statusCode {
         case 200:
             return
-        case 401:
-            throw SidecarError.credentialRejected
-        case 403, 404:
-            throw SidecarError.leaseLost(reason: Self.message(data) ?? "That lease is no longer this worker's.")
-        case 400, 409:
+        case 400, 409, 413:
             throw SidecarError.deliveryRefused(reason: Self.message(data) ?? "The server declined the quality evidence.")
         case let status:
-            throw SidecarError.unexpectedResponse(status: status)
+            try Self.checkLease(status, data)
         }
     }
 
@@ -688,6 +688,10 @@ public struct SidecarClient: Sendable {
                 offset = expectedSize
             case 401:
                 throw SidecarError.credentialRejected
+            // The body of a refused download is not read, but the server's own answers are always JSON
+            // and a proxy's page, shown while the container behind it restarts, is not.
+            case 404 where response.mimeType != "application/json":
+                throw SidecarError.unexpectedResponse(status: 404)
             case 403, 404, 409:
                 throw SidecarError.leaseLost(reason: "The source is no longer available for this lease.")
             case let status:
@@ -887,7 +891,7 @@ public struct SidecarClient: Sendable {
         case 401:
             return .credentialRejected
         // A proxy answers 404 while the container behind it restarts. Only the server's own code says the job is gone.
-        case 404 where (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["code"] as? String != "worker.lease.notFound":
+        case 404 where code(data) != "worker.lease.notFound":
             return .unexpectedResponse(status: 404)
         case 403, 404, 409:
             return .leaseLost(reason: message(data) ?? "That lease is no longer this worker's.")
@@ -1009,5 +1013,10 @@ public struct SidecarClient: Sendable {
             return nil
         }
         return message
+    }
+
+    /// The part of the server's error meant for programs, such as `worker.lease.notFound`.
+    private static func code(_ data: Data) -> String? {
+        (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["code"] as? String
     }
 }
