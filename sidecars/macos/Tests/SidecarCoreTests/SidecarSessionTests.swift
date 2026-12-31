@@ -805,6 +805,24 @@ struct SidecarSessionTests {
         await session.prepareToQuit()
     }
 
+    @Test("a job offered again while this Mac is still running it is handed back")
+    func duplicateOfferIsHandedBack() async throws {
+        // The server gave up on a Mac it had not heard from, then offered the job to the same Mac.
+        let executor = HangingExecutor()
+        let transport = ScriptedTransport([Self.beat, Self.claim, Self.claim, .init(status: 204, json: [:])])
+        let session = SidecarSession(client: SidecarClient(transport: transport),
+            store: InMemoryCredentialStore(stored: StoredPairing(serverAddress: "localhost:8787", credential: "c", workerId: 11)),
+            capabilities: SidecarCapabilities(name: "Test", videoEncoders: ["libx265"], maxConcurrency: 2),
+            prober: nil, executor: executor, jobConcurrency: 2, persistConcurrency: { _ in },
+            sleep: { _ in try await Task.sleep(nanoseconds: 1_000_000) })
+        session.restore()
+
+        try await waitFor { transport.interruptions == 1 }
+        #expect(executor.startedCount == 1)
+        #expect(!executor.cancelled)
+        await session.prepareToQuit()
+    }
+
     @Test("pausing keeps the active job alive and prevents additional claims")
     func pauseKeepsCurrentWork() async throws {
         let executor = HangingExecutor()

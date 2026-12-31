@@ -249,13 +249,24 @@ private final class SuspendedSourceTransfer: Sendable {
 final class FakeWorkerServer: HTTPTransport, @unchecked Sendable {
     let sourceBytes: Data
     var renewStatus = 200
+    var renewBody = Data(#"{"error":"That lease has expired."}"#.utf8)
     var deliverStatus = 202
     var claimJSON: [String: Any]?
+    /// How many times a call whose path ends this way finds the server away before it is answered.
+    var away: [String: Int] = [:]
+    /// What stands in for the server then: a proxy's own page, which says nothing about the job.
+    var awayStatus = 502
+    var awayType = "text/html"
+    var releaseStatus = 204
 
     private let lock = NSLock()
     private(set) var deliveredFile: Data?
     private(set) var deliveredHeaders: [String: String] = [:]
     private(set) var released = false
+    private(set) var verificationReports = 0
+    /// The error code sent with a refused quality probe.
+    var probeCode: String?
+    var qualityStatus = 200
     private(set) var capacityReleased = false
     var patchStatus = 200
     private(set) var patchCalls = 0
@@ -299,6 +310,13 @@ final class FakeWorkerServer: HTTPTransport, @unchecked Sendable {
         return true
     }
 
+    /// Called with the lock already held.
+    private func isAway(_ path: String) -> Bool {
+        guard let call = away.first(where: { path.hasSuffix($0.key) && $0.value > 0 })?.key else { return false }
+        away[call]! -= 1
+        return true
+    }
+
     init(sourceBytes: Data, claimJSON: [String: Any]? = nil) {
         self.sourceBytes = sourceBytes
         self.claimJSON = claimJSON
@@ -311,18 +329,22 @@ final class FakeWorkerServer: HTTPTransport, @unchecked Sendable {
     func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
         let path = request.url!.path
         return try lock.withLock {
+            if isAway(path) { return (Data("page not found".utf8), response(request, awayStatus)) }
             if path.hasSuffix("/claim") {
                 guard let claimJSON else { return (Data(), response(request, 204)) }
                 return (try JSONSerialization.data(withJSONObject: claimJSON), response(request, 200))
             }
             if path.hasSuffix("/renew") {
                 renewals += 1
-                let body = renewStatus == 200 ? Data() : Data(#"{"error":"That lease has expired."}"#.utf8)
-                return (body, response(request, renewStatus))
+                return (renewStatus == 200 ? Data() : renewBody, response(request, renewStatus))
             }
             if path.hasSuffix("/release") {
-                released = true
-                return (Data(), response(request, 204))
+                released = releaseStatus == 204
+                return (Data(), response(request, releaseStatus))
+            }
+            if path.hasSuffix("/verification") {
+                verificationReports += 1
+                return (Data(), response(request, 200))
             }
             if path.hasSuffix("/capacity-unavailable") {
                 capacityReleased = true
@@ -376,8 +398,9 @@ final class FakeWorkerServer: HTTPTransport, @unchecked Sendable {
                 let body = try JSONSerialization.jsonObject(with: request.httpBody ?? Data()) as? [String: Any]
                 probeReports.append(body ?? [:])
                 if probeStatus != 200 {
-                    return (Data(#"{"error":"The full encode is held for size review."}"#.utf8),
-                            response(request, probeStatus))
+                    var refusal = ["error": "The full encode is held for size review."]
+                    refusal["code"] = probeCode
+                    return (try JSONSerialization.data(withJSONObject: refusal), response(request, probeStatus))
                 }
                 // How many renewals had arrived by the time this candidate was reported. A total
                 // taken at the end of the job cannot tell a search that renewed from one that did
@@ -387,6 +410,9 @@ final class FakeWorkerServer: HTTPTransport, @unchecked Sendable {
                     ? [String: Any]()
                     : probeAnswers.removeFirst()
                 return (try JSONSerialization.data(withJSONObject: answer), response(request, 200))
+            }
+            if path.hasSuffix("/quality"), qualityStatus != 200 {
+                return (Data(#"{"error":"Expected 3 libvmaf log(s)."}"#.utf8), response(request, qualityStatus))
             }
             if path.hasSuffix("/quality") {
                 qualityReport = try JSONSerialization.jsonObject(with: request.httpBody ?? Data()) as? [String: Any]
@@ -399,6 +425,9 @@ final class FakeWorkerServer: HTTPTransport, @unchecked Sendable {
 
     func download(_ request: URLRequest, to destination: URL) async throws -> HTTPURLResponse {
         sourceDownloads += 1
+        if lock.withLock({ isAway(request.url!.path) }) {
+            return response(request, awayStatus, headers: ["Content-Type": awayType])
+        }
         try await beforeSourceCompletion?()
         if sourceDelay > 0 {
             try await Task.sleep(nanoseconds: UInt64(sourceDelay * 1_000_000_000))
@@ -440,6 +469,7 @@ final class FakeWorkerServer: HTTPTransport, @unchecked Sendable {
         }
         let delivered = try Data(contentsOf: file)
         return lock.withLock {
+            if isAway(request.url!.path) { return (Data("page not found".utf8), response(request, awayStatus)) }
             deliveryCompleted = true
             deliveredFile = delivered
             deliveredHeaders = request.allHTTPHeaderFields ?? [:]
@@ -818,7 +848,8 @@ private let measurementCommand: [String] = [
 private func assignment(
     renewWithinSeconds: Int = 30, measure: Bool = false, sourceBytes: Int64 = 4_096,
     commands: [[String]] = [measurementCommand], maxCandidateBytes: Int64? = nil,
-    minCandidateBytes: Int64? = nil, framePairedCommands: [[String]]? = nil
+    minCandidateBytes: Int64? = nil, framePairedCommands: [[String]]? = nil,
+    fullVerification: FullVerificationContract? = nil
 ) -> Assignment {
     Assignment(
         leaseId: "8b1e2c3d-0000-4000-8000-000000000001", jobId: 12, sourceBytes: sourceBytes,
@@ -829,6 +860,7 @@ private func assignment(
             minimumHarmonicMean: 93, minimumMinimum: 80,
             commands: measure ? commands : [], sampling: "Full file",
             framePairedCommands: framePairedCommands),
+        fullVerification: fullVerification,
         maxCandidateBytes: maxCandidateBytes, minCandidateBytes: minCandidateBytes)
 }
 
@@ -1059,9 +1091,9 @@ struct JobRunnerTests {
             scratchRoot: scratch(),
             sleep: { _ in try await Task.sleep(nanoseconds: 50_000_000) })
 
-        // A ten-second window against a one-second encode: the server is unreachable throughout
-        // and the lease still has not been out of touch for long enough to be given up.
-        let outcome = await runner.execute(assignment(renewWithinSeconds: 10), pairing: pairing) { _ in }
+        // The server is unreachable throughout, for longer than it asked to hear from this Mac. That
+        // is only how often to renew: the server holds the job for minutes, so the work goes on.
+        let outcome = await runner.execute(assignment(renewWithinSeconds: 0), pairing: pairing) { _ in }
 
         #expect(server.renewals > 0, "the test proves nothing if no renewal was attempted")
         guard case .delivered = outcome else {
@@ -1070,13 +1102,32 @@ struct JobRunnerTests {
         }
     }
 
-    @Test("a server that stays away for longer than the lease window gives the job up")
-    func serverAwayTooLongEndsTheJob() async throws {
-        // The other end of the same rule. Tolerating a blink must not become encoding for an hour
-        // against a lease that lapsed in the first minute, so the tolerance is exactly the window
-        // the lease was granted for and not a second more.
+    @Test("a proxy's own not-found page while the server restarts does not end the job")
+    func proxyNotFoundKeepsTheJob() async throws {
         let server = FakeWorkerServer(sourceBytes: Data(repeating: 1, count: 64))
-        server.renewStatus = 503
+        server.renewStatus = 404
+        server.renewBody = Data("404 page not found".utf8)
+        let runner = JobRunner(
+            client: SidecarClient(transport: server),
+            ffmpeg: URL(fileURLWithPath: "/usr/bin/true"),
+            runner: FakeTranscodeRunner(delay: 1),
+            scratchRoot: scratch(),
+            sleep: { _ in try await Task.sleep(nanoseconds: 50_000_000) })
+
+        let outcome = await runner.execute(assignment(), pairing: pairing) { _ in }
+
+        #expect(server.renewals > 0, "the test proves nothing if no renewal was attempted")
+        guard case .delivered = outcome else {
+            Issue.record("expected the candidate to be delivered, got \(outcome)")
+            return
+        }
+    }
+
+    @Test("a job the server has removed ends at the next renewal")
+    func removedJobEndsAtOnce() async throws {
+        let server = FakeWorkerServer(sourceBytes: Data(repeating: 1, count: 64))
+        server.renewStatus = 404
+        server.renewBody = Data(#"{"error":"No lease with id 1.","code":"worker.lease.notFound"}"#.utf8)
         let runner = JobRunner(
             client: SidecarClient(transport: server),
             ffmpeg: URL(fileURLWithPath: "/usr/bin/true"),
@@ -1085,13 +1136,38 @@ struct JobRunnerTests {
             sleep: { _ in try await Task.sleep(nanoseconds: 50_000_000) })
 
         let started = Date()
-        let outcome = await runner.execute(assignment(renewWithinSeconds: 1), pairing: pairing) { _ in }
+        let outcome = await runner.execute(assignment(), pairing: pairing) { _ in }
+
+        guard case .leaseLost = outcome else {
+            Issue.record("expected the lease to be lost, got \(outcome)")
+            return
+        }
+        #expect(Date().timeIntervalSince(started) < 4)
+    }
+
+    @Test("a server that stays away for longer than it holds the job gives the job up")
+    func serverAwayTooLongEndsTheJob() async throws {
+        // The other end of the same rule. Tolerating a blink must not become encoding for an hour
+        // against a lease that lapsed in the first minutes, so a stage is given up once the server
+        // has been away for as long as it holds a job.
+        let server = FakeWorkerServer(sourceBytes: Data(repeating: 1, count: 64))
+        server.renewStatus = 503
+        let runner = JobRunner(
+            client: SidecarClient(transport: server),
+            ffmpeg: URL(fileURLWithPath: "/usr/bin/true"),
+            runner: FakeTranscodeRunner(delay: 5),
+            scratchRoot: scratch(),
+            leaseLifetime: 1,
+            sleep: { _ in try await Task.sleep(nanoseconds: 50_000_000) })
+
+        let started = Date()
+        let outcome = await runner.execute(assignment(), pairing: pairing) { _ in }
 
         guard case .leaseLost = outcome else {
             Issue.record("expected the lease to be given up, got \(outcome)")
             return
         }
-        // Given up on the window, not on the encode finishing.
+        // Given up on the lease, not on the encode finishing.
         #expect(Date().timeIntervalSince(started) < 4)
         #expect(server.deliveredFile == nil)
     }
@@ -1121,6 +1197,180 @@ struct JobRunnerTests {
             return
         }
         #expect(server.deliveredFile != nil)
+    }
+
+    @Test("a stage that ends while the server is away still gets its answer once it is back",
+          arguments: ["/source", "/quality", "/result/offset", "/result", "/result/complete", "/verification", "/size-budget-exceeded"], [502, 404])
+    func stageEndingDuringAnOutageKeepsTheJob(call: String, status: Int) async throws {
+        let server = FakeWorkerServer(sourceBytes: Data(repeating: 1, count: 64))
+        server.resumable = call != "/result"
+        server.away = [call: 3]
+        server.awayStatus = status
+        let runner = JobRunner(
+            client: SidecarClient(transport: server),
+            ffmpeg: URL(fileURLWithPath: "/usr/bin/true"),
+            runner: FakeTranscodeRunner(),
+            scratchRoot: scratch(),
+            sleep: { _ in try await Task.sleep(nanoseconds: 1_000_000) })
+        let job = assignment(measure: call == "/quality", maxCandidateBytes: call == "/size-budget-exceeded" ? 1 : nil,
+            fullVerification: call == "/verification" ? FullVerificationContract(version: 1, id: "fixture", measureAudio: false) : nil)
+
+        let outcome = await runner.execute(job, pairing: pairing) { _ in }
+
+        // A 404 for the upload's offset is how an older server says it takes the whole file, so that one is not asked again.
+        #expect(server.away == [call: call == "/result/offset" && status == 404 ? 2 : 0])
+        #expect(!server.released)
+        if call == "/size-budget-exceeded" {
+            #expect(server.sizeBudgetFailed)
+            guard case .failed = outcome else { Issue.record("expected the size to be reported, got \(outcome)"); return }
+        } else {
+            #expect(server.verificationReports == (call == "/verification" ? 1 : 0))
+            // Without its scores, a server that leaves measuring to its workers fails the file.
+            #expect((server.qualityReport != nil) == (call == "/quality"))
+            #expect(outcome == .delivered(jobId: 12, bytes: 15))
+        }
+    }
+
+    @Test("a candidate is still delivered when the server declines its quality scores", arguments: [400, 409, 413])
+    func declinedScoresDoNotStopDelivery(status: Int) async throws {
+        let server = FakeWorkerServer(sourceBytes: Data(repeating: 1, count: 64))
+        server.qualityStatus = status
+        let runner = JobRunner(
+            client: SidecarClient(transport: server),
+            ffmpeg: URL(fileURLWithPath: "/usr/bin/true"),
+            runner: FakeTranscodeRunner(),
+            scratchRoot: scratch(),
+            sleep: { _ in try await Task.sleep(nanoseconds: 1_000_000) })
+
+        let outcome = await runner.execute(assignment(measure: true), pairing: pairing) { _ in }
+
+        #expect(outcome == .delivered(jobId: 12, bytes: 15))
+    }
+
+    @Test("a finished encode is still delivered when only its quality scores cannot be sent", arguments: [500, 422, 403])
+    func unsendableScoresDoNotStopDelivery(status: Int) async throws {
+        let server = FakeWorkerServer(sourceBytes: Data(repeating: 1, count: 64))
+        server.qualityStatus = status
+        let runner = JobRunner(
+            client: SidecarClient(transport: server),
+            ffmpeg: URL(fileURLWithPath: "/usr/bin/true"),
+            runner: FakeTranscodeRunner(),
+            scratchRoot: scratch(),
+            sleep: { _ in try await Task.sleep(nanoseconds: 1_000_000) })
+
+        let outcome = await runner.execute(assignment(measure: true), pairing: pairing) { _ in }
+
+        #expect(outcome == .delivered(jobId: 12, bytes: 15))
+    }
+
+    @Test("a server that leaves measuring to its workers gets the job back when the scores cannot be sent", arguments: [500, 422, 403])
+    func unsendableScoresHandBackAStrictJob(status: Int) async throws {
+        // Delivered without its scores, the file would fail on a server that never measures it itself.
+        let server = FakeWorkerServer(sourceBytes: Data(repeating: 1, count: 64))
+        server.qualityStatus = status
+        let runner = JobRunner(
+            client: SidecarClient(transport: server),
+            ffmpeg: URL(fileURLWithPath: "/usr/bin/true"),
+            runner: FakeTranscodeRunner(),
+            scratchRoot: scratch(),
+            sleep: { _ in try await Task.sleep(nanoseconds: 1_000_000) })
+        let job = assignment(measure: true, fullVerification: FullVerificationContract(version: 1, id: "fixture", measureAudio: false))
+
+        let outcome = await runner.execute(job, pairing: pairing) { _ in }
+
+        #expect(server.deliveredFile == nil)
+        #expect(server.released)
+        guard case .released = outcome else { Issue.record("expected a hand-back, got \(outcome)"); return }
+    }
+
+    @Test("a source the server itself says is gone ends the job at once")
+    func missingSourceIsNotAskedForAgain() async throws {
+        let server = FakeWorkerServer(sourceBytes: Data(repeating: 1, count: 64))
+        server.away = ["/source": .max]
+        server.awayStatus = 404
+        server.awayType = "application/json; charset=utf-8"
+        let runner = JobRunner(
+            client: SidecarClient(transport: server),
+            ffmpeg: URL(fileURLWithPath: "/usr/bin/true"),
+            runner: FakeTranscodeRunner(),
+            scratchRoot: scratch(),
+            sleep: { _ in try await Task.sleep(nanoseconds: 1_000_000) })
+
+        let outcome = await runner.execute(assignment(), pairing: pairing) { _ in }
+
+        #expect(server.sourceDownloads == 1)
+        guard case .leaseLost = outcome else { Issue.record("expected the job to be over, got \(outcome)"); return }
+    }
+
+    @Test("a job that fails while the server is away is handed back once it is back", arguments: [502, 404])
+    func handBackOutlastsARestart(status: Int) async throws {
+        let server = FakeWorkerServer(sourceBytes: Data(repeating: 1, count: 64))
+        server.away = ["/release": 3]
+        server.awayStatus = status
+        let runner = JobRunner(
+            client: SidecarClient(transport: server),
+            ffmpeg: URL(fileURLWithPath: "/usr/bin/true"),
+            runner: FakeTranscodeRunner(exitCode: 1),
+            scratchRoot: scratch(),
+            sleep: { _ in try await Task.sleep(nanoseconds: 1_000_000) })
+
+        let outcome = await runner.execute(assignment(), pairing: pairing) { _ in }
+
+        #expect(server.released)
+        guard case .released = outcome else { Issue.record("expected a hand-back, got \(outcome)"); return }
+    }
+
+    @Test("a hand-back the server never hears is over once the server cannot still hold the job")
+    func handBackEndsWithTheLease() async throws {
+        // Reported as unconfirmed, it would stop this Mac taking any work until the app is restarted.
+        let server = FakeWorkerServer(sourceBytes: Data(repeating: 1, count: 64))
+        server.away = ["/release": .max]
+        let runner = JobRunner(
+            client: SidecarClient(transport: server),
+            ffmpeg: URL(fileURLWithPath: "/usr/bin/true"),
+            runner: FakeTranscodeRunner(exitCode: 1),
+            scratchRoot: scratch(),
+            leaseLifetime: 0.5,
+            sleep: { _ in try await Task.sleep(nanoseconds: 20_000_000) })
+
+        let outcome = await runner.execute(assignment(), pairing: pairing) { _ in }
+
+        guard case let .leaseLost(_, reason) = outcome else { Issue.record("expected the job to be over, got \(outcome)"); return }
+        #expect(reason.contains("ffmpeg exited with code 1"))
+    }
+
+    @Test("handing back a job the server has already taken away leaves nothing unconfirmed")
+    func handBackOfALostLease() async throws {
+        let server = FakeWorkerServer(sourceBytes: Data(repeating: 1, count: 64))
+        server.releaseStatus = 409
+        let runner = JobRunner(
+            client: SidecarClient(transport: server),
+            ffmpeg: URL(fileURLWithPath: "/usr/bin/true"),
+            runner: FakeTranscodeRunner(exitCode: 1),
+            scratchRoot: scratch(),
+            sleep: { _ in try await Task.sleep(nanoseconds: 1_000_000) })
+
+        let outcome = await runner.execute(assignment(), pairing: pairing) { _ in }
+
+        guard case .leaseLost = outcome else { Issue.record("expected the job to be over, got \(outcome)"); return }
+    }
+
+    @Test("quitting does not wait for a server that is away")
+    func quittingDuringAHandBack() async throws {
+        let server = FakeWorkerServer(sourceBytes: Data(repeating: 1, count: 64))
+        server.away = ["/release": .max]
+        let runner = JobRunner(
+            client: SidecarClient(transport: server),
+            ffmpeg: URL(fileURLWithPath: "/usr/bin/true"),
+            runner: FakeTranscodeRunner(delay: 30),
+            scratchRoot: scratch())
+        let started = Date()
+        let job = Task { await runner.execute(assignment(), pairing: pairing) { _ in } }
+        try await Task.sleep(nanoseconds: 200_000_000)
+        job.cancel()
+
+        guard case .unconfirmed = await job.value else { Issue.record("expected the hand-back to stay unconfirmed"); return }
+        #expect(Date().timeIntervalSince(started) < 20)
     }
 
     @Test("losing the lease mid-encode stops the work rather than finishing it for nobody")
@@ -1816,6 +2066,27 @@ struct AdaptiveSearchWorkLoopTests {
         #expect(outcome == .delivered(jobId: 12, bytes: 15))
     }
 
+    @Test("a measurement finished while the server is away is still reported", arguments: [502, 404])
+    func measurementOutlastsARestart(status: Int) async throws {
+        let server = FakeWorkerServer(sourceBytes: Data(repeating: 3, count: 64))
+        server.probeAnswers = [["selectedQuality": 27, "arguments": settledCommand]]
+        server.away = ["/quality-probe": 3]
+        server.awayStatus = status
+        let runner = JobRunner(
+            client: SidecarClient(transport: server),
+            ffmpeg: URL(fileURLWithPath: "/usr/bin/true"),
+            runner: FakeTranscodeRunner(),
+            scratchRoot: scratch(),
+            sleep: { _ in try await Task.sleep(nanoseconds: 1_000_000) })
+
+        let outcome = await runner.execute(
+            Self.searching(Self.step(quality: 24)), pairing: pairing) { _ in }
+
+        #expect(server.away == ["/quality-probe": 0], "the test proves nothing if the server was never away")
+        #expect(server.probeReports.count == 1)
+        #expect(outcome == .delivered(jobId: 12, bytes: 15))
+    }
+
     @Test("a search that cannot be measured hands the job back rather than guessing a quality")
     func failedMeasurementReleases() async throws {
         // Encoding at the assignment's baseline instead would discard the search and produce a
@@ -1854,6 +2125,27 @@ struct AdaptiveSearchWorkLoopTests {
         #expect(server.deliveredFile == nil)
         #expect(!server.released)
         if case .leaseLost = outcome {} else { Issue.record("expected the size prediction to end the lease, got \(outcome)") }
+    }
+
+    @Test("a search the server has already finished with hands the job back")
+    func finishedSearchIsHandedBack() async throws {
+        // The answer to the last measurement was lost, and this is what the server says to the repeat.
+        // It still holds the job for this Mac, which would keep it waiting until the lease lapsed.
+        let server = FakeWorkerServer(sourceBytes: Data(repeating: 3, count: 64))
+        server.probeStatus = 409
+        server.probeCode = "worker.search.notRequested"
+        let runner = JobRunner(
+            client: SidecarClient(transport: server),
+            ffmpeg: URL(fileURLWithPath: "/usr/bin/true"),
+            runner: FakeTranscodeRunner(),
+            scratchRoot: scratch(),
+            sleep: { _ in try await Task.sleep(nanoseconds: 1_000_000) })
+
+        let outcome = await runner.execute(Self.searching(Self.step(quality: 24)), pairing: pairing) { _ in }
+
+        #expect(server.released)
+        guard case let .released(_, reason) = outcome else { Issue.record("expected a hand-back, got \(outcome)"); return }
+        #expect(reason.contains("HTTP 409") && !reason.contains("unexpectedResponse"))
     }
 
     @Test("the lease is renewed while a candidate is being measured")
