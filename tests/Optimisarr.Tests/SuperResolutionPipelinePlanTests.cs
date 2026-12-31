@@ -222,6 +222,28 @@ public sealed class SuperResolutionPipelinePlanTests
     }
 
     [Fact]
+    public void A_picture_too_large_for_any_batch_is_refused_by_size_rather_than_as_missing_space()
+    {
+        var work = VideoWork() with { SourcePicture = new PictureSize(8192, 4320) };
+
+        var refusal = Assert.Throws<InvalidOperationException>(() =>
+            QueueDispatcher.RefuseUnsuitableSource(work, Options with { Scale = 4, NoiseLevel = 0 }));
+
+        Assert.Contains("8192x4320", refusal.Message);
+    }
+
+    [Theory]
+    [InlineData("/work/a.mkv", 2, 1, true)]
+    [InlineData("/work/a.mkv", 2, 2, false)]
+    [InlineData("/work/a.mp4", 2, 0, false)]
+    public void Lost_attachments_are_named_except_in_mp4_which_cannot_hold_any(string candidate, int source, int kept, bool refused)
+    {
+        SuperResolutionSource With(int attachments) => new(null, 0, attachments);
+
+        Assert.Equal(refused, QueueDispatcher.MissingAttachments(With(source), With(kept), candidate) is not null);
+    }
+
+    [Fact]
     public void A_variable_frame_rate_source_is_refused()
     {
         var work = VideoWork(variableFrameRate: true);

@@ -56,6 +56,9 @@ public sealed class Worker
     /// <summary>Optional native metric/image proof. Null keeps legacy workers off the new search contract.</summary>
     public string? PerceptualCapabilitiesJson { get; set; }
 
+    /// <summary>Super-resolution engines this worker proved. Null keeps it off every upscaling job.</summary>
+    public string? SuperResolutionCapabilitiesJson { get; set; }
+
     public string HardwareDecoders { get; set; } = string.Empty;
 
     public VmafCapability Vmaf { get; set; } = VmafCapability.None;

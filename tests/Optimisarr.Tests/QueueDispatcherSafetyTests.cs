@@ -4,6 +4,8 @@ using Optimisarr.Core.Domain;
 using Optimisarr.Core.Library;
 using Optimisarr.Core.Queue;
 using Optimisarr.Core.Rules;
+using Optimisarr.Core.SuperResolution;
+using Optimisarr.Core.Workers;
 using Optimisarr.Data;
 
 namespace Optimisarr.Tests;
@@ -201,25 +203,56 @@ public sealed class QueueDispatcherSafetyTests
     [InlineData(WorkPlacement.PreferWorker)]
     [InlineData(WorkPlacement.WorkerOnly)]
     [InlineData(WorkPlacement.LocalOnly)]
-    public void Super_resolution_work_runs_on_this_server_only(WorkPlacement placement)
+    public void Only_work_a_worker_cannot_be_asked_to_do_overrides_the_operators_placement(WorkPlacement placement)
     {
-        // The engine runs on the server's frames, and a worker lease carries only ffmpeg
-        // arguments: offered to a worker, the job would come back as an ordinary source-sized
-        // encode that silently replaces the original without the super-resolution that was
-        // asked for. Local-only is the only placement that keeps the promise honest.
-        Assert.Equal(WorkPlacement.LocalOnly, QueueDispatcher.EffectivePlacement(placement, superResolution: true));
+        Assert.Equal(WorkPlacement.LocalOnly, QueueDispatcher.EffectivePlacement(placement, keepOnServer: true));
+        Assert.Equal(placement, QueueDispatcher.EffectivePlacement(placement, keepOnServer: false));
     }
 
     [Theory]
-    [InlineData(WorkPlacement.Anywhere)]
-    [InlineData(WorkPlacement.PreferWorker)]
-    [InlineData(WorkPlacement.WorkerOnly)]
-    [InlineData(WorkPlacement.LocalOnly)]
-    public void Work_that_is_not_super_resolution_keeps_the_operators_placement(WorkPlacement placement)
+    [InlineData(true, true, MediaKind.Video, true, true)]
+    [InlineData(false, true, MediaKind.Video, true, false)]
+    [InlineData(true, false, MediaKind.Video, true, false)]
+    [InlineData(true, true, MediaKind.Audio, true, false)]
+    // A preview or calibration sample shows a normal encode, so any worker may make it.
+    [InlineData(true, true, MediaKind.Video, false, false)]
+    public void Only_a_job_that_will_be_upscaled_needs_a_worker_with_a_proved_engine(
+        bool featureOn, bool libraryOptedIn, MediaKind kind, bool replaceBound, bool needsEngine)
     {
-        // Covers an opted-in library with the feature off, and its previews and calibration
-        // samples: none of them use the engine, so none of them may be pinned to this server.
-        Assert.Equal(placement, QueueDispatcher.EffectivePlacement(placement, superResolution: false));
+        var server = SuperResolutionOptions.Defaults with { Enabled = featureOn };
+
+        var saved = QueueDispatcher.SuperResolutionNeed(server, libraryOptedIn, null, null, null, kind, replaceBound);
+        var chosen = QueueDispatcher.SuperResolutionNeed(
+            server, libraryOptedIn, "realesrgan", "realesrgan-x4plus", 4, kind, replaceBound);
+
+        Assert.Equal(needsEngine ? new("realcugan", RealCuganModelCatalog.PresetMixed, 2, 1) : null, saved);
+        Assert.Equal(needsEngine ? new("realesrgan", "realesrgan-x4plus", 4, 0) : null, chosen);
+    }
+
+    [Theory]
+    [InlineData(WorkPlacement.WorkerOnly, false, false)]
+    [InlineData(WorkPlacement.WorkerOnly, true, false)]
+    [InlineData(WorkPlacement.PreferWorker, false, true)]
+    [InlineData(WorkPlacement.PreferWorker, true, false)]
+    [InlineData(WorkPlacement.Anywhere, false, true)]
+    [InlineData(WorkPlacement.Anywhere, true, true)]
+    public void An_upscaling_job_waits_only_for_a_worker_that_proved_its_engine_run(
+        WorkPlacement placement, bool proved, bool runsHere)
+    {
+        var now = DateTimeOffset.UtcNow;
+        var need = new SuperResolutionRequirement("realcugan", "mixed", 2, 1);
+        // An ordinary worker is online either way, and that alone must not hold an upscaling job.
+        var availability = new WorkerAvailability(RemoteWorkersOn: true, AWorkerCouldTakeWork: true)
+        {
+            SuperResolution = [new([new("realcugan", [new("mixed", 2, proved ? [0, 1] : [0])], new(0, "Test GPU"))])],
+        };
+        var job = new QueuedJob(1, 1, 0, now, Placement: placement, Kind: MediaKind.Video, SuperResolution: need);
+
+        var runnable = QueueDispatcher.SelectLocallyRunnable(
+            [job], new Dictionary<int, DateTimeOffset> { [1] = now }, availability.RemoteWorkersOn,
+            queued => availability.CouldTake(queued.SuperResolution), now);
+
+        Assert.Equal(runsHere, runnable.Count == 1);
     }
 
     [Theory]

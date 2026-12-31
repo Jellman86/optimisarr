@@ -41,7 +41,9 @@ public sealed record RemoteAssignment(
     /// <summary>How this server chose the soundtrack bitrates in the command, kept on the job; never sent.</summary>
     string? SoundtrackSearchJson = null,
     /// <summary>For a preview: the quality searches it leaves out, kept on the job; never sent.</summary>
-    SkippedQualitySearch? SkippedQualitySearches = null);
+    SkippedQualitySearch? SkippedQualitySearches = null,
+    /// <summary>The engine run and its FFmpeg stages, for a job a library upscales. Null for every other job.</summary>
+    RemoteSuperResolutionAssignment? SuperResolution = null);
 
 /// <summary>
 /// Whether a job may be offered to a worker, and why not when it may not. A refusal is the

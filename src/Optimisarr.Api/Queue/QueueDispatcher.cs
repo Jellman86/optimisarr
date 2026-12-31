@@ -345,29 +345,27 @@ public sealed partial class QueueDispatcher(
         HashSet<int> adaptiveLibraryIds = [];
         List<(int Id, WorkloadLane Lane)> delivered;
         Dictionary<int, (TimeOnly Start, TimeOnly End)> autoWindows;
-        var remoteWorkersOn = false;
-        var aWorkerCouldTakeWork = false;
+        var availability = WorkerAvailability.Off;
         await using (var scope = scopeFactory.CreateAsyncScope())
         {
             var db = scope.ServiceProvider.GetRequiredService<OptimisarrDbContext>();
-            var superResolutionOn = (await scope.ServiceProvider.GetRequiredService<SettingsStore>()
-                .GetSuperResolutionOptionsAsync(stoppingToken)).Enabled;
+            var superResolution = await scope.ServiceProvider.GetRequiredService<SettingsStore>()
+                .GetSuperResolutionOptionsAsync(stoppingToken);
             // A library's placement only means something while work can actually go elsewhere:
             // both the saved switch and deployment availability. Otherwise "only on workers" would hold a
             // job for a claim that the worker routes refuse, which is a stall nobody asked for.
-            var availability = await WorkerAvailability.ResolveAsync(
+            availability = await WorkerAvailability.ResolveAsync(
                 db,
                 settings.RemoteWorkersEnabled,
                 scope.ServiceProvider.GetRequiredService<RemoteWorkersFeature>(),
                 DateTimeOffset.UtcNow,
                 stoppingToken);
-            remoteWorkersOn = availability.RemoteWorkersOn;
-            aWorkerCouldTakeWork = availability.AWorkerCouldTakeWork;
 
             var placements = await db.Libraries
                 .AsNoTracking()
-                .Select(library => new { library.Id, library.WorkPlacement, library.SuperResolutionEnabled, library.DeinterlaceVideo, library.NoiseReduction, library.AudioTargetCodec })
-                .ToDictionaryAsync(library => library.Id, library => (library.WorkPlacement, library.SuperResolutionEnabled, library.DeinterlaceVideo, library.NoiseReduction, library.AudioTargetCodec), stoppingToken);
+                .Select(library => new { library.Id, library.WorkPlacement, library.SuperResolutionEnabled, library.SuperResolutionEngine,
+                    library.SuperResolutionModel, library.SuperResolutionScale, library.DeinterlaceVideo, library.NoiseReduction, library.AudioTargetCodec })
+                .ToDictionaryAsync(library => library.Id, library => library, stoppingToken);
             // Libraries whose jobs a worker cannot be offered until this machine has chosen a
             // per-title quality for them.
             var adaptiveLibraries = await db.Libraries
@@ -407,19 +405,22 @@ public sealed partial class QueueDispatcher(
                     job.IgnoreLibraryWindow,
                     job.HonoursPlacement && job.LibraryId is { } libraryId
                         && placements.TryGetValue(libraryId, out var placement)
-                        ? EffectivePlacement(placement.WorkPlacement, SuperResolutionRouting.Applies(
-                            superResolutionOn, placement.SuperResolutionEnabled, job.Kind, replaceBound: !job.Interactive)
-                            || VideoFieldOrder.Deinterlaces(placement.DeinterlaceVideo, job.FieldOrder)
+                        ? EffectivePlacement(placement.WorkPlacement, VideoFieldOrder.Deinterlaces(placement.DeinterlaceVideo, job.FieldOrder)
                             || NoiseReductionFilter.KeepsOnServer(placement.NoiseReduction, job.Kind)
                             || AudioTarget.KeepsOnServer(placement.AudioTargetCodec, job.Kind))
                         : WorkPlacement.Anywhere,
                     job.QualityChosen,
                     job.Kind,
                     WorkerRequired: job.Interactive && job.LibraryId is { } requiredId
-                        && placements.GetValueOrDefault(requiredId).WorkPlacement == WorkPlacement.WorkerOnly
-                        && !VideoFieldOrder.Deinterlaces(placements.GetValueOrDefault(requiredId).DeinterlaceVideo, job.FieldOrder)
-                        && !NoiseReductionFilter.KeepsOnServer(placements.GetValueOrDefault(requiredId).NoiseReduction, job.Kind)
-                        && !AudioTarget.KeepsOnServer(placements.GetValueOrDefault(requiredId).AudioTargetCodec, job.Kind)))
+                        && placements.TryGetValue(requiredId, out var required)
+                        && required.WorkPlacement == WorkPlacement.WorkerOnly
+                        && !VideoFieldOrder.Deinterlaces(required.DeinterlaceVideo, job.FieldOrder)
+                        && !NoiseReductionFilter.KeepsOnServer(required.NoiseReduction, job.Kind)
+                        && !AudioTarget.KeepsOnServer(required.AudioTargetCodec, job.Kind),
+                    SuperResolution: job.LibraryId is { } upscalingId && placements.TryGetValue(upscalingId, out var upscaling)
+                        ? SuperResolutionNeed(superResolution, upscaling.SuperResolutionEnabled, upscaling.SuperResolutionEngine,
+                            upscaling.SuperResolutionModel, upscaling.SuperResolutionScale, job.Kind, replaceBound: !job.Interactive)
+                        : null))
                 .ToList();
 
             // A library that auto-optimises only runs its jobs inside its window; a library with
@@ -492,8 +493,8 @@ public sealed partial class QueueDispatcher(
         var runnable = SelectLocallyRunnable(
             withinWindow,
             _firstRunnableAt,
-            remoteWorkersOn,
-            _ => aWorkerCouldTakeWork,
+            availability.RemoteWorkersOn,
+            job => availability.CouldTake(job.SuperResolution),
             nowUtc);
 
         var toStart = JobScheduler.SelectJobsByWorkload(runnable, running, limits,
@@ -811,6 +812,14 @@ public sealed partial class QueueDispatcher(
             }
             await FileContentIdentity.RequireMatchAsync(candidatePath, deliveredLease.DeliveredSha256,
                 "The delivered candidate changed or became unavailable after upload.", cancellationToken);
+            if (work.Value.SuperResolution is not null
+                && MissingAttachments(
+                    await ProbeSuperResolutionSourceAsync(work.Value.Original.Path, cancellationToken),
+                    await ProbeSuperResolutionSourceAsync(candidatePath, cancellationToken),
+                    candidatePath) is { } missingAttachments)
+            {
+                throw new InvalidOperationException(missingAttachments);
+            }
             // The worker's measurements stay bound to the bytes it delivered; only the movie box's tags change.
             await CopyMovieTagsAsync(work.Value, candidatePath, cancellationToken);
             var disposition = await VerifyAndFinishAsync(
@@ -1672,19 +1681,13 @@ public sealed partial class QueueDispatcher(
             return RemoteWorkPlan.Refused("The job or its media file no longer exists.");
         }
 
-        // The authority behind the claim endpoint's cheap first pass: a super-resolution job runs
-        // this server's engine over this server's frames, and a worker lease carries only ffmpeg
-        // arguments. Offering it would produce an ordinary source-sized candidate that passes
-        // verification and replaces the original without the upscaling that was asked for.
         if (ServerOnlyRefusal(work.Spec) is { } serverOnly)
         {
             return RemoteWorkPlan.Refused(serverOnly);
         }
-        if (work.SuperResolution is not null)
+        if (work.SuperResolution is { } superResolution)
         {
-            return RemoteWorkPlan.Refused(
-                "This library runs video through a super-resolution engine, which works on this " +
-                "server only. Set the library's placement to keep it off workers.");
+            return await PrepareRemoteSuperResolutionAsync(jobId, work, superResolution, worker, cancellationToken);
         }
 
         if (work.IsDisposable && work.Spec.Kind != MediaKind.Video)
@@ -1855,6 +1858,39 @@ public sealed partial class QueueDispatcher(
             work.Spec.Kind, perceptualStep, perceptualEncoding, work.Spec.ImageEncoder, work.WorkerSample?.Bytes, work.WorkerSample is null ? null : work.DurationSeconds,
             work.SoundtrackSearch is null ? null : JsonSerializer.Serialize(work.SoundtrackSearch, ReportJsonOptions),
             skippedPreviewSearches));
+    }
+
+    /// <summary>
+    /// Fails a job that is still queued, for a reason every machine would give. Only workers may be
+    /// allowed to take it, and refusing it again on every poll would leave it queued for good.
+    /// </summary>
+    private async Task FailQueuedJobAsync(int jobId, string reason, CancellationToken cancellationToken)
+    {
+        await _dbLock.WaitAsync(cancellationToken);
+        try
+        {
+            await using var scope = scopeFactory.CreateAsyncScope();
+            var db = scope.ServiceProvider.GetRequiredService<OptimisarrDbContext>();
+            await using var write = await db.BeginWriteAsync(cancellationToken);
+            var job = await db.Jobs.FirstOrDefaultAsync(job => job.Id == jobId && job.Status == JobStatus.Queued, cancellationToken);
+            if (job is null) return;
+            var now = DateTimeOffset.UtcNow;
+            job.Status = JobStatus.Failed;
+            job.ErrorMessage = reason;
+            job.FailureCategory = FailureClassifier.Classify(reason);
+            job.FinishedAt = now;
+            job.UpdatedAt = now;
+            await ApplyFailureTrackingAsync(db, job, JobStatus.Failed);
+            await db.SaveChangesAsync(cancellationToken);
+            await write.CommitAsync(cancellationToken);
+        }
+        finally
+        {
+            _dbLock.Release();
+        }
+        logger.LogWarning("Job {JobId}: not encoded: {Reason}", jobId, reason);
+        await NotifyJobFailedAsync(jobId, reason);
+        await NotifyAsync();
     }
 
     /// <summary>
@@ -2472,13 +2508,20 @@ public sealed partial class QueueDispatcher(
             // is a software-encoding policy that binds workers too (#425), while a vendor mode
             // names this machine's GPU family and leaves the worker its own best hardware.
             var videoEncoder = placement.RemoteWorker is { } remoteWorker
-                ? WorkerEncoderCatalogue.Select(
-                    spec.VideoCodec,
-                    queueSettings.EncoderMode,
-                    remoteWorker.VideoEncoders,
-                    remoteWorker.ProtocolVersion,
-                    sourceBitDepth,
-                    job.AvoidIntelQsv)
+                ? superResolution is not null
+                    ? WorkerEncoderCatalogue.SelectForSuperResolution(
+                        spec.VideoCodec,
+                        queueSettings.EncoderMode,
+                        remoteWorker.VideoEncoders,
+                        remoteWorker.ProtocolVersion,
+                        sourceBitDepth)
+                    : WorkerEncoderCatalogue.Select(
+                        spec.VideoCodec,
+                        queueSettings.EncoderMode,
+                        remoteWorker.VideoEncoders,
+                        remoteWorker.ProtocolVersion,
+                        sourceBitDepth,
+                        job.AvoidIntelQsv)
                 : await ResolveVideoEncoderAsync(
                     spec.VideoCodec,
                     queueSettings.EncoderMode,
@@ -4509,10 +4552,11 @@ public sealed partial class QueueDispatcher(
                 FieldOrder = job.MediaFile != null ? job.MediaFile.FieldOrder : null })
             .ToListAsync(cancellationToken);
         var delivered = await DeliveredWorkloadsAsync(db, cancellationToken);
-        var superResolutionOn = (await scope.ServiceProvider.GetRequiredService<SettingsStore>()
-            .GetSuperResolutionOptionsAsync(cancellationToken)).Enabled;
+        var superResolution = await scope.ServiceProvider.GetRequiredService<SettingsStore>()
+            .GetSuperResolutionOptionsAsync(cancellationToken);
         var libraries = await db.Libraries.AsNoTracking()
-            .Select(library => new { library.Id, library.WorkPlacement, library.SuperResolutionEnabled, library.DeinterlaceVideo,
+            .Select(library => new { library.Id, library.WorkPlacement, library.SuperResolutionEnabled, library.SuperResolutionEngine,
+                library.SuperResolutionModel, library.SuperResolutionScale, library.DeinterlaceVideo,
                 library.NoiseReduction, library.AudioTargetCodec, library.AutoEnqueueEnabled, library.AutoEnqueueWindowStart, library.AutoEnqueueWindowEnd })
             .ToDictionaryAsync(library => library.Id, library => library, cancellationToken);
         var now = DateTimeOffset.UtcNow;
@@ -4523,9 +4567,7 @@ public sealed partial class QueueDispatcher(
             job.EnqueuedAt, IgnoreLibraryWindow: job.Type != JobType.Normal,
             Placement: job.LibraryId is { } id
                 && libraries.TryGetValue(id, out var library)
-                    ? EffectivePlacement(library.WorkPlacement, SuperResolutionRouting.Applies(
-                        superResolutionOn, library.SuperResolutionEnabled, job.Kind, replaceBound: job.Type == JobType.Normal)
-                        || VideoFieldOrder.Deinterlaces(library.DeinterlaceVideo, job.FieldOrder)
+                    ? EffectivePlacement(library.WorkPlacement, VideoFieldOrder.Deinterlaces(library.DeinterlaceVideo, job.FieldOrder)
                         || NoiseReductionFilter.KeepsOnServer(library.NoiseReduction, job.Kind)
                         || AudioTarget.KeepsOnServer(library.AudioTargetCodec, job.Kind))
                     : WorkPlacement.Anywhere,
@@ -4535,7 +4577,11 @@ public sealed partial class QueueDispatcher(
                 && requiredLibrary.WorkPlacement == WorkPlacement.WorkerOnly
                 && !VideoFieldOrder.Deinterlaces(requiredLibrary.DeinterlaceVideo, job.FieldOrder)
                 && !NoiseReductionFilter.KeepsOnServer(requiredLibrary.NoiseReduction, job.Kind)
-                && !AudioTarget.KeepsOnServer(requiredLibrary.AudioTargetCodec, job.Kind))).ToList();
+                && !AudioTarget.KeepsOnServer(requiredLibrary.AudioTargetCodec, job.Kind),
+            SuperResolution: job.LibraryId is { } upscalingId && libraries.TryGetValue(upscalingId, out var upscaling)
+                ? SuperResolutionNeed(superResolution, upscaling.SuperResolutionEnabled, upscaling.SuperResolutionEngine,
+                    upscaling.SuperResolutionModel, upscaling.SuperResolutionScale, job.Kind, replaceBound: job.Type == JobType.Normal)
+                : null)).ToList();
         var autoWindows = libraries.Values.Where(library => library.AutoEnqueueEnabled)
             .ToDictionary(library => library.Id,
                 library => (library.AutoEnqueueWindowStart, library.AutoEnqueueWindowEnd));
@@ -4545,7 +4591,7 @@ public sealed partial class QueueDispatcher(
         // PreferWorker job as local made the lane cards claim there was local work ready while the
         // scheduler was correctly reserving it for a sidecar.
         var local = SelectLocallyRunnable(withinWindow, _firstRunnableAt,
-            remoteWorkersOn, _ => availability.AWorkerCouldTakeWork, now);
+            remoteWorkersOn, job => availability.CouldTake(job.SuperResolution), now);
         var localIds = local.Select(job => job.Id).ToHashSet();
         var workerWaiting = withinWindow.Count(job => !localIds.Contains(job.Id));
         var videoWaiting = local.Count(job => JobScheduler.LaneFor(job.Kind) == WorkloadLane.Video)

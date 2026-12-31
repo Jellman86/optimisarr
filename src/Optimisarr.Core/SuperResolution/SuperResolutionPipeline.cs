@@ -1,14 +1,16 @@
-using Optimisarr.Core.Tools;
 using System.Diagnostics;
 using System.Globalization;
 using System.Text;
 using Optimisarr.Core.Queue;
-using Optimisarr.Core.SuperResolution;
+using Optimisarr.Core.Tools;
 
-namespace Optimisarr.Api.Queue;
+namespace Optimisarr.Core.SuperResolution;
+
+/// <summary>Outcome of a bounded super-resolution pipeline execution.</summary>
+public sealed record SuperResolutionRunResult(int ExitCode, string? Error, string? Log);
 
 /// <summary>Everything one super-resolution attempt runs, fixed before the first process starts.</summary>
-internal sealed record SuperResolutionRunRequest(
+public sealed record SuperResolutionRunRequest(
     string FfmpegPath,
     string EnginePath,
     IReadOnlyList<string> DecoderArguments,
@@ -31,7 +33,7 @@ internal sealed record SuperResolutionRunRequest(
 /// audio: the source's attachments. FFmpeg reads the whole source before it writes the candidate,
 /// so the copy may run silent for <see cref="ReadAllowance"/> on top of the stall limit.
 /// </summary>
-internal sealed record SuperResolutionFinish(IReadOnlyList<string> Arguments, string CandidatePath, TimeSpan ReadAllowance)
+public sealed record SuperResolutionFinish(IReadOnlyList<string> Arguments, string CandidatePath, TimeSpan ReadAllowance)
 {
     /// <summary>A pessimistic read rate for a busy pool, a USB disk or a network share.</summary>
     public const long SlowReadBytesPerSecond = 20L * 1024 * 1024;
@@ -39,33 +41,35 @@ internal sealed record SuperResolutionFinish(IReadOnlyList<string> Arguments, st
     public static TimeSpan AllowanceFor(long sourceBytes) => TimeSpan.FromSeconds((double)Math.Max(0, sourceBytes) / SlowReadBytesPerSecond);
 }
 
-/// <summary>The queue's hooks: free space, pause state, process registration and progress.</summary>
-internal sealed record SuperResolutionRunHooks(
+/// <summary>Host hooks: free space, pause state, process registration, progress and cleanup.</summary>
+public sealed record SuperResolutionRunHooks(
     Func<long?> FreeBytes,
     Func<bool> IsPaused,
     Func<int, IDisposable?> TrackProcess,
     Func<double, Task> ReportProgress,
     Func<int, IDisposable?>? TrackEncoder = null,
     Func<string, bool>? TryReportEngineOutput = null,
-    Action<int, int, int?>? ReportBatchCompleted = null);
+    Action<int, int, int?>? ReportBatchCompleted = null,
+    Action<string>? DeleteDirectory = null);
 
 /// <summary>
-/// The super-resolution pipeline as a bounded stream. The decoder writes PNG pictures to a pipe
-/// that is read one batch at a time; the engine upscales that batch directory to directory; the
-/// upscaled pictures are written in order to a single encoder's stdin; then the batch is deleted.
-/// Only one batch of source and upscaled pictures is ever on disk, whatever the video's length.
-/// Every process is owned: it is killed and awaited before scratch is removed, its log is
-/// bounded, and one pause-aware watchdog stops the attempt when nothing advances.
+/// The super-resolution pipeline as a bounded stream, shared by the server and Windows/Linux
+/// sidecar workers. The decoder writes PNG pictures to a pipe that is read one batch at a time;
+/// the engine upscales that batch directory to directory; the upscaled pictures are written in
+/// order to a single encoder's stdin; then the batch is deleted. Only one batch of source and
+/// upscaled pictures is ever on disk, whatever the video's length. Every process is owned: it is
+/// killed and awaited before scratch is removed, its log is bounded, and one pause-aware watchdog
+/// stops the attempt when nothing advances.
 /// </summary>
-internal static class SuperResolutionPipeline
+public static class SuperResolutionPipeline
 {
     private static readonly TimeSpan WatchdogInterval = TimeSpan.FromSeconds(1);
 
-    public static async Task<QueueDispatcher.FfmpegRun> RunAsync(
+    public static async Task<SuperResolutionRunResult> RunAsync(
         SuperResolutionRunRequest request, SuperResolutionRunHooks hooks, CancellationToken cancellationToken)
     {
         if (SuperResolutionScratch.PrepareAttempt(request.Workspace) is { } refusal)
-            return new QueueDispatcher.FfmpegRun(-1, refusal, null);
+            return new SuperResolutionRunResult(-1, refusal, null);
         using var stalled = new CancellationTokenSource();
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, stalled.Token);
         var token = linked.Token;
@@ -131,8 +135,8 @@ internal static class SuperResolutionPipeline
                     clock.Touch();
                 }
                 written += frames;
-                DeleteQuietly(input);
-                DeleteQuietly(output);
+                DeleteQuietly(input, hooks.DeleteDirectory);
+                DeleteQuietly(output, hooks.DeleteDirectory);
                 hooks.ReportBatchCompleted?.Invoke(batch + 1, written, request.ExpectedFrames);
                 if (request.ExpectedFrames is > 0 and var expected)
                 {
@@ -166,7 +170,7 @@ internal static class SuperResolutionPipeline
                     return Failed($"Adding the source's attachments, such as subtitle fonts, failed with exit code {copy.ExitCode}.", processes);
                 }
             }
-            return new QueueDispatcher.FfmpegRun(0, null, Logs(processes));
+            return new SuperResolutionRunResult(0, null, Logs(processes));
         }
         catch (OperationCanceledException) when (stalled.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
         {
@@ -190,13 +194,13 @@ internal static class SuperResolutionPipeline
             }
             try { await watchdog; } catch (OperationCanceledException) { }
             if (SuperResolutionScratch.MayRemoveAttempt(request.Workspace))
-                DeleteQuietly(request.Workspace);
+                DeleteQuietly(request.Workspace, hooks.DeleteDirectory);
         }
     }
 
-    internal static string FrameName(int index) => "f" + index.ToString("D8", CultureInfo.InvariantCulture) + ".png";
+    public static string FrameName(int index) => "f" + index.ToString("D8", CultureInfo.InvariantCulture) + ".png";
 
-    private static async Task<QueueDispatcher.FfmpegRun?> RunEngineAsync(
+    private static async Task<SuperResolutionRunResult?> RunEngineAsync(
         SuperResolutionRunRequest request, SuperResolutionRunHooks hooks, List<OwnedProcess> processes,
         string input, string output, int writtenBefore, bool reportDevice, ProgressClock clock, CancellationToken token)
     {
@@ -231,7 +235,7 @@ internal static class SuperResolutionPipeline
             hooks.TryReportEngineOutput!.Invoke(engine.Log);
         }
         return engine.ExitCode == 0 ? null
-            : new QueueDispatcher.FfmpegRun(engine.ExitCode, $"The super-resolution engine exited with code {engine.ExitCode}.", engine.Log);
+            : new SuperResolutionRunResult(engine.ExitCode, $"The super-resolution engine exited with code {engine.ExitCode}.", engine.Log);
     }
 
     /// <summary>
@@ -279,7 +283,7 @@ internal static class SuperResolutionPipeline
             await Task.Delay(WatchdogInterval, token);
             if (isPaused())
             {
-                // A paused queue suspends these processes on purpose; silence is not a stall.
+                // A paused queue or worker suspends progress on purpose; silence is not a stall.
                 clock.Touch();
             }
             else if (clock.Idle > limit)
@@ -290,18 +294,22 @@ internal static class SuperResolutionPipeline
         }
     }
 
-    private static QueueDispatcher.FfmpegRun Failed(string error, List<OwnedProcess> processes) => new(-1, error, Logs(processes));
+    private static SuperResolutionRunResult Failed(string error, List<OwnedProcess> processes) => new(-1, error, Logs(processes));
 
     private static string Logs(List<OwnedProcess> processes) =>
         string.Join(Environment.NewLine, processes.Select(process => process.Log).Where(log => log.Length > 0));
 
     private static string Gib(long bytes) => (bytes / (1024.0 * 1024 * 1024)).ToString("0.#", CultureInfo.InvariantCulture);
 
-    private static void DeleteQuietly(string directory)
+    private static void DeleteQuietly(string directory, Action<string>? customDelete)
     {
         try
         {
-            if (Directory.Exists(directory))
+            if (customDelete is not null)
+            {
+                customDelete(directory);
+            }
+            else if (Directory.Exists(directory))
             {
                 Directory.Delete(directory, recursive: true);
             }

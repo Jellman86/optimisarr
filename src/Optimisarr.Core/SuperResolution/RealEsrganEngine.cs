@@ -72,6 +72,8 @@ public sealed class RealEsrganEngine : ISuperResolutionEngine
             "-m", Path.Combine(modelsRoot, ModelFolder),
         };
         if (options.GpuIndex is { } gpu) args.AddRange(["-g", gpu.ToString(CultureInfo.InvariantCulture)]);
+        if (options.TileSize is { } tile && tile > 0) args.AddRange(["-t", tile.ToString(CultureInfo.InvariantCulture)]);
+        if (!string.IsNullOrWhiteSpace(options.ThreadSpec)) args.AddRange(["-j", options.ThreadSpec]);
         args.AddRange(["-f", "png"]);
         return args;
     }
