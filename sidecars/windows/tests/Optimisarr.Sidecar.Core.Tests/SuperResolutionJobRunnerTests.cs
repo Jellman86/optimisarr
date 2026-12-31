@@ -167,7 +167,7 @@ public sealed class SuperResolutionJobRunnerTests : IDisposable
         using var stop = new CancellationTokenSource();
         var started = Path.Combine(_root, "engine", "models", "behaviour-started");
         var running = RunAsync(engine: "hang", token: stop.Token);
-        while (!File.Exists(started) || new FileInfo(started).Length == 0)
+        while (!File.Exists(started))
         {
             Assert.False(running.IsCompleted, "The job ended before its engine started.");
             await Task.Delay(20);

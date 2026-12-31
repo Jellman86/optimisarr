@@ -50,7 +50,13 @@ internal static class FakeMediaTools
         var note = Path.Combine(models, "behaviour");
         var behaviour = File.Exists(note) ? await File.ReadAllTextAsync(note, token) : "";
         if (behaviour == "crash") { await Console.Error.WriteLineAsync("vkQueueSubmit failed -4"); return 255; }
-        if (behaviour == "hang") { await File.WriteAllTextAsync(note + "-started", Environment.ProcessId.ToString(CultureInfo.InvariantCulture), token); await Task.Delay(Timeout.InfiniteTimeSpan, token); }
+        if (behaviour == "hang")
+        {
+            // Renamed into place, because Windows refuses to share a file that is still being written.
+            await File.WriteAllTextAsync(note + "-starting", Environment.ProcessId.ToString(CultureInfo.InvariantCulture), token);
+            File.Move(note + "-starting", note + "-started", overwrite: true);
+            await Task.Delay(Timeout.InfiniteTimeSpan, token);
+        }
         foreach (var picture in Directory.GetFiles(input).Order(StringComparer.Ordinal).Skip(behaviour == "drop" ? 1 : 0))
         {
             var size = PngStreamReader.Dimensions(await File.ReadAllBytesAsync(picture, token));
