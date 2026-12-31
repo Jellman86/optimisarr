@@ -66,6 +66,7 @@ subtitle conversion to Matroska requires protocol 4. MP4 timing corrections and 
 VideoToolbox encodes, which always set one; an older Mac worker keeps receiving work for its other
 encoders. AMD AMF encodes require
 protocol 16; an older worker that proved AMF keeps receiving work for its other encoders.
+Software AV1 encodes with **Stronger adaptive quantisation** on require protocol 19.
 [AI super-resolution](super-resolution.md#on-a-remote-worker) requires protocol 18 on Windows or Linux. Unsupported commands are
 held before a lease is issued, rather than sent to the worker to fail.
 

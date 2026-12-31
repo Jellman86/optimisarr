@@ -105,6 +105,21 @@ struct AssignmentCommandTests {
         }
     }
 
+    @Test("the SVT-AV1 parameters the server sends for stronger adaptive quantisation are accepted")
+    func svtAv1VarianceBoost() throws {
+        _ = try AssignmentCommand.validate(["-i", "{{input}}", "-c:v:0", "libsvtav1", "-svtav1-params",
+            "enable-variance-boost=1:variance-boost-strength=2", "-g", "240", "{{output}}.mkv"], outputExtension: "mkv")
+    }
+
+    @Test("any other SVT-AV1 parameters are refused", arguments: [
+        "enable-variance-boost=1:variance-boost-strength=3", "stats=out.log", ""])
+    func otherSvtAv1Parameters(_ parameters: String) {
+        #expect(throws: AssignmentCommandError.invalidSvtAv1Parameters(parameters)) {
+            _ = try AssignmentCommand.validate(["-i", "{{input}}", "-c:v:0", "libsvtav1", "-svtav1-params", parameters,
+                "{{output}}.mkv"], outputExtension: "mkv")
+        }
+    }
+
     @Test("a command shaped like the server's is accepted and both tokens are substituted")
     func acceptsServerShape() throws {
         let command = try AssignmentCommand.validate(serverCommand, outputExtension: "mp4")
