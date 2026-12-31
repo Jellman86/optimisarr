@@ -89,8 +89,8 @@ public static class TimelineAlignment
     /// </summary>
     public static double? FrameSeconds(string probeOutput)
     {
-        var parts = probeOutput.Trim().Split('/');
-        return parts.Length == 2
+        var parts = SingleStreamValue.Read(probeOutput)?.Split('/');
+        return parts is { Length: 2 }
             && double.TryParse(parts[0], NumberStyles.Float, CultureInfo.InvariantCulture, out var numerator)
             && double.TryParse(parts[1], NumberStyles.Float, CultureInfo.InvariantCulture, out var denominator)
             && numerator > 0 && denominator > 0

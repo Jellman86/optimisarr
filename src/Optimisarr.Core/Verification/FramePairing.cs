@@ -114,7 +114,7 @@ public static class FramePairing
         new(@"trim=start_frame=(?<start>\d+):end_frame=(?<end>\d+)", System.Text.RegularExpressions.RegexOptions.CultureInvariant);
 
     public static int? ParseCount(string output) =>
-        int.TryParse(output.Trim().TrimEnd(','), NumberStyles.None, CultureInfo.InvariantCulture, out var count)
+        int.TryParse(SingleStreamValue.Read(output), NumberStyles.None, CultureInfo.InvariantCulture, out var count)
             ? count
             : null;
 }
