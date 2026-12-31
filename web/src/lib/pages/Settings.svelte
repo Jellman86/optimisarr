@@ -973,7 +973,15 @@ let settings = $state<Settings>({
     backupMessage = null
     importing = true
     try {
-      const snapshot = JSON.parse(await file.text())
+      const text = await file.text()
+      let snapshot: Parameters<typeof api.importSettings>[0]
+      try {
+        snapshot = JSON.parse(text)
+      } catch {
+        // The browser's own message quotes the text it stopped at, which can be part of a token.
+        backupError = i18n.m.settings.validation_import
+        return
+      }
       const result = await api.importSettings(snapshot)
       await counts.refreshPlayback()
       backupMessage = tr(i18n.m.settings.import_done, {
@@ -1872,7 +1880,7 @@ let settings = $state<Settings>({
     </p>
 
     {#if backupError}
-      <div class="callout tone-bad mb-3">{backupError}</div>
+      <div class="callout tone-bad mb-3 whitespace-pre-line [overflow-wrap:anywhere]">{backupError}</div>
     {/if}
     {#if backupMessage}
       <div class="callout tone-ok mb-3">{backupMessage}</div>

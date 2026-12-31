@@ -26,6 +26,26 @@ public sealed class LibraryRequestParserTests
         Assert.Contains("Keyframe interval must be between 1 and 20 seconds", error);
     }
 
+    [Theory]
+    [InlineData("MediaType")]
+    [InlineData("RuleProfile")]
+    [InlineData("HdrHandling")]
+    [InlineData("ImageDownscaleMode")]
+    public void A_choice_that_an_import_would_refuse_cannot_be_saved(string field)
+    {
+        const string noSuchChoice = "999";
+        var request = field switch
+        {
+            "MediaType" => Request() with { MediaType = noSuchChoice },
+            "RuleProfile" => Request() with { RuleProfile = noSuchChoice },
+            "HdrHandling" => Request() with { HdrHandling = noSuchChoice },
+            _ => Request() with { ImageDownscaleMode = noSuchChoice }
+        };
+
+        Assert.False(LibraryRequestParser.TryParse(request, out _, out var error));
+        Assert.NotNull(error);
+    }
+
     [Fact]
     public void Audio_quality_search_requires_an_enabled_explicit_target()
     {

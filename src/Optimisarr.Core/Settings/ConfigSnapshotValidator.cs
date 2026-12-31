@@ -37,20 +37,35 @@ public static class ConfigSnapshotValidator
                 $"(this build supports up to version {ConfigSnapshot.CurrentVersion}).");
         }
 
-        foreach (var key in snapshot.Settings.Keys)
+        foreach (var (key, value) in snapshot.Settings)
         {
             if (!allowedSettingKeys.Contains(key))
             {
                 errors.Add($"Unknown setting key: {key}.");
             }
+            else if (value is null)
+            {
+                errors.Add($"Setting {key} has no value.");
+            }
         }
 
+        var libraryPaths = new Dictionary<string, int>(StringComparer.Ordinal);
         for (var i = 0; i < snapshot.Libraries.Count; i++)
         {
             var library = snapshot.Libraries[i];
             var where = $"Library #{i + 1}";
+            if (library is null)
+            {
+                errors.Add($"{where} is empty.");
+                continue;
+            }
+
             RequireText(library.Name, $"{where} name", errors);
             RequireText(library.Path, $"{where} path", errors);
+            if (!string.IsNullOrWhiteSpace(library.Path) && !libraryPaths.TryAdd(library.Path.Trim(), i + 1))
+            {
+                errors.Add($"{where} has the same path as library #{libraryPaths[library.Path.Trim()]}.");
+            }
             var validMediaType = RequireEnum<MediaType>(
                 library.MediaType, $"{where} media type", errors, out var mediaType);
             var validRuleProfile = RequireEnum<RuleProfile>(
@@ -100,6 +115,10 @@ public static class ConfigSnapshotValidator
             if (library.TrimAudioSilence == true
                 && (library.AudioQualityReportingEnabled == true || library.AudioQualityGateEnabled == true || library.AdaptiveAudioQuality == true))
                 errors.Add($"{where} trims silence, which cannot be combined with audio quality measurement yet.");
+            if (library.WorkPlacement is not null)
+            {
+                RequireEnum<WorkPlacement>(library.WorkPlacement, $"{where} work placement", errors);
+            }
             if (library.NoiseReduction is not null)
             {
                 RequireEnum<Optimisarr.Core.Queue.NoiseReduction>(library.NoiseReduction, $"{where} noise reduction", errors);
@@ -216,38 +235,31 @@ public static class ConfigSnapshotValidator
             }
         }
 
-        for (var i = 0; i < snapshot.ActivityWatchers.Count; i++)
-        {
-            var watcher = snapshot.ActivityWatchers[i];
-            var where = $"Activity watcher #{i + 1}";
-            RequireText(watcher.Name, $"{where} name", errors);
-            RequireText(watcher.BaseUrl, $"{where} base URL", errors);
-            RequireEnum<ActivityWatcherType>(watcher.Type, $"{where} type", errors);
-        }
-
-        for (var i = 0; i < snapshot.NotificationTargets.Count; i++)
-        {
-            var target = snapshot.NotificationTargets[i];
-            var where = $"Notification target #{i + 1}";
-            RequireText(target.Name, $"{where} name", errors);
-            RequireText(target.Url, $"{where} URL", errors);
-            RequireEnum<NotificationType>(target.Type, $"{where} type", errors);
-        }
-
-        for (var i = 0; i < snapshot.ArrConnections.Count; i++)
-        {
-            var connection = snapshot.ArrConnections[i];
-            var where = $"Sonarr/Radarr connection #{i + 1}";
-            RequireText(connection.Name, $"{where} name", errors);
-            RequireText(connection.BaseUrl, $"{where} base URL", errors);
-            RequireEnum<ArrConnectionType>(connection.Type, $"{where} type", errors);
-            if (!Activity.ArrPathMappingRules.TryParse(connection.RemotePathPrefix, connection.LocalPathPrefix, out _))
-            {
-                errors.Add($"{where} path mapping: {Activity.ArrPathMappingRules.Error}");
-            }
-        }
+        ValidateEach(snapshot.ActivityWatchers, "Activity watcher",
+            watcher => ActivityWatcherValidator.Validate(watcher).Errors, errors);
+        ValidateEach(snapshot.NotificationTargets, "Notification target",
+            target => NotificationTargetValidator.Validate(target).Errors, errors);
+        ValidateEach(snapshot.ArrConnections, "Sonarr/Radarr connection",
+            connection => ArrConnectionValidator.Validate(connection).Errors, errors);
 
         return errors.Count == 0 ? ConfigValidationResult.Valid : new ConfigValidationResult(false, errors);
+    }
+
+    private static void ValidateEach<T>(
+        IReadOnlyList<T> entries, string label, Func<T, IReadOnlyList<string>> validate, List<string> errors)
+        where T : class
+    {
+        for (var i = 0; i < entries.Count; i++)
+        {
+            var where = $"{label} #{i + 1}";
+            if (entries[i] is not { } entry)
+            {
+                errors.Add($"{where} is empty.");
+                continue;
+            }
+
+            errors.AddRange(validate(entry).Select(problem => $"{where}: {problem}"));
+        }
     }
 
     private static void RequireText(string? value, string label, List<string> errors)
@@ -275,8 +287,7 @@ public static class ConfigSnapshotValidator
     private static bool RequireEnum<T>(string? value, string label, List<string> errors, out T parsed)
         where T : struct, Enum
     {
-        if (!Enum.TryParse<T>(value, ignoreCase: true, out parsed)
-            || !Enum.IsDefined(parsed))
+        if (!DefinedEnum.TryParse(value, out parsed))
         {
             errors.Add($"{label} is not valid: {value}.");
             return false;

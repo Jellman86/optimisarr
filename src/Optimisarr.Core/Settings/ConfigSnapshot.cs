@@ -131,7 +131,7 @@ public sealed record LibrarySnapshot(
     // Null, including on an older snapshot, means the encoder default those libraries always used.
     int? KeyframeIntervalSeconds = null);
 
-/// <summary>An activity watcher definition, matched on its <see cref="Name"/> when imported.</summary>
+/// <summary>An activity watcher definition, matched by <see cref="ImportedIntegrationMatcher"/> when imported.</summary>
 public sealed record ActivityWatcherSnapshot(
     string Name,
     string Type,
@@ -142,7 +142,7 @@ public sealed record ActivityWatcherSnapshot(
     // Absent from backups made before the setting existed; importing those keeps the stored choice.
     bool? ShowViewerNames = null);
 
-/// <summary>A notification target definition, matched on its <see cref="Name"/> when imported.</summary>
+/// <summary>A notification target definition, matched by <see cref="ImportedIntegrationMatcher"/> when imported.</summary>
 public sealed record NotificationTargetSnapshot(
     string Name,
     string Type,
@@ -153,7 +153,7 @@ public sealed record NotificationTargetSnapshot(
     string? Token = null);
 
 /// <summary>
-/// A Sonarr/Radarr connection definition, matched on its <see cref="Name"/> when imported. The webhook
+/// A Sonarr/Radarr connection definition, matched by <see cref="ImportedIntegrationMatcher"/> when imported. The webhook
 /// password is deliberately absent: only its fingerprint is stored, the webhook URL names the connection's
 /// id, which a restore onto another server does not keep, so the manager has to be given a new URL and
 /// password there anyway, and a backup file should not widen who can feed files into the queue.
