@@ -1108,6 +1108,66 @@ public sealed class WorkerLeaseEndpointTests : IAsyncLifetime
         Assert.DoesNotContain("-hwaccel", arguments);
     }
 
+    [Fact]
+    public async Task A_protocol_18_worker_is_refused_AV1_variance_boost_before_its_source_is_probed()
+    {
+        await EnableRemoteWorkers();
+        var worker = await PairWorker("Previous AV1", 1, ["libsvtav1"], [], protocolMaximum: 18);
+        // Preparation would refuse this source for its failed probe, so any other reason came first.
+        var jobId = await QueueAJob(profile: RuleProfile.ExperimentalAv1, placement: WorkPlacement.WorkerOnly, fileName: "probe-fails.mkv");
+        await UseStrongerAdaptiveQuantisation(jobId);
+
+        using var claim = await worker.PostAsJsonAsync("/api/workers/claim", new { });
+
+        Assert.Equal(HttpStatusCode.NoContent, claim.StatusCode);
+        Assert.Equal(JobStatus.Queued, await StatusOf(jobId));
+        using var check = _api.Services.CreateScope();
+        var workerId = await WorkerIdNamed("Previous AV1");
+        var savedWorker = await check.ServiceProvider.GetRequiredService<OptimisarrDbContext>().Workers.SingleAsync(w => w.Id == workerId);
+        Assert.Contains("protocol 19", savedWorker.LastProblem);
+    }
+
+    [Theory]
+    [InlineData("libsvtav1", false)]
+    [InlineData("av1_nvenc", true)]
+    public async Task A_protocol_18_worker_keeps_the_AV1_jobs_that_need_no_variance_boost(string encoder, bool stronger)
+    {
+        await EnableRemoteWorkers();
+        var worker = await PairWorker("Previous AV1 " + encoder, 1, [encoder], [], protocolMaximum: 18);
+        var jobId = await QueueAJob(profile: RuleProfile.ExperimentalAv1, placement: WorkPlacement.WorkerOnly);
+        if (stronger) await UseStrongerAdaptiveQuantisation(jobId);
+
+        using var claim = await worker.PostAsJsonAsync("/api/workers/claim", new { });
+
+        Assert.Equal(HttpStatusCode.OK, claim.StatusCode);
+        Assert.DoesNotContain("-svtav1-params", await claim.Content.ReadAsStringAsync());
+    }
+
+    [Fact]
+    public async Task A_current_worker_receives_AV1_variance_boost()
+    {
+        await EnableRemoteWorkers();
+        var worker = await PairWorker("Current AV1", 1, ["libsvtav1"], []);
+        await UseStrongerAdaptiveQuantisation(await QueueAJob(profile: RuleProfile.ExperimentalAv1));
+
+        using var claim = await worker.PostAsJsonAsync("/api/workers/claim", new { });
+
+        Assert.Equal(HttpStatusCode.OK, claim.StatusCode);
+        var arguments = (await claim.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("arguments")
+            .EnumerateArray().Select(a => a.GetString()!).ToList();
+        Assert.Equal(EncoderTuningPolicy.SvtAv1VarianceBoost, arguments[arguments.IndexOf("-svtav1-params") + 1]);
+    }
+
+    private async Task UseStrongerAdaptiveQuantisation(int jobId)
+    {
+        using var scope = _api.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<OptimisarrDbContext>();
+        var libraryId = await db.Jobs.Where(j => j.Id == jobId).Select(j => j.LibraryId).SingleAsync();
+        var library = await db.Libraries.SingleAsync(l => l.Id == libraryId);
+        library.StrongerAdaptiveQuantisation = true;
+        await db.SaveChangesAsync();
+    }
+
     private async Task SetKeyframeInterval(int jobId, int seconds)
     {
         using var scope = _api.Services.CreateScope();

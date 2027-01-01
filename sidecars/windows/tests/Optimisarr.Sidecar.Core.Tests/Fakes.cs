@@ -42,6 +42,23 @@ internal sealed class FakeWorkerServer(byte[] source, string sourceHash) : HttpM
     public int RenewCalls;
     /// <summary>The body of the last hand-back, if it had one.</summary>
     public string? ReleaseBody;
+    /// <summary>How many times a call whose path ends this way finds the server away before it is answered.</summary>
+    public readonly Dictionary<string, int> Away = [];
+    /// <summary>What a proxy says in the server's place, with no code of the server's own.</summary>
+    public HttpStatusCode AwayStatus = HttpStatusCode.BadGateway;
+    /// <summary>Whether a hand-back was answered.</summary>
+    public bool Released;
+    /// <summary>What an answered hand-back is told. 409 is a lease the server has already ended.</summary>
+    public HttpStatusCode ReleaseStatus = HttpStatusCode.NoContent;
+    /// <summary>What the server answers a reported measurement of a quality search with.</summary>
+    public string SearchDirection = "{}";
+
+    private bool IsAway(string path)
+    {
+        if (Away.Keys.FirstOrDefault(call => path.EndsWith(call, StringComparison.Ordinal)) is not { } away || Away[away] <= 0) return false;
+        Away[away]--;
+        return true;
+    }
 
     private async Task<HttpResponseMessage> AnswerRenewalAsync(bool answers, CancellationToken cancellationToken)
     {
@@ -64,6 +81,10 @@ internal sealed class FakeWorkerServer(byte[] source, string sourceHash) : HttpM
     {
         var path = request.RequestUri!.AbsolutePath;
         Calls.Add($"{request.Method} {path}");
+        if (IsAway(path))
+        {
+            return Task.FromResult(new HttpResponseMessage(AwayStatus) { Content = new StringContent("404 page not found") });
+        }
         if (path.EndsWith("/release", StringComparison.Ordinal) && request.Content is not null)
         {
             ReleaseBody = request.Content.ReadAsStringAsync(cancellationToken).GetAwaiter().GetResult();
@@ -74,6 +95,14 @@ internal sealed class FakeWorkerServer(byte[] source, string sourceHash) : HttpM
         {
             return AnswerRenewalAsync(answers: true, cancellationToken);
         }
+
+        if (path.EndsWith("/release", StringComparison.Ordinal))
+        {
+            Released = true;
+            return Task.FromResult(new HttpResponseMessage(ReleaseStatus));
+        }
+
+        if (path.EndsWith("/quality-probe", StringComparison.Ordinal)) return Json(SearchDirection);
 
         if (path.EndsWith("/renew", StringComparison.Ordinal))
         {
@@ -281,5 +310,29 @@ internal sealed class FakeMeasuringTranscoder(
 
         // Undo the escaping the sidecar applied for FFmpeg's filter parser.
         return value.Replace(@"\\:", ":", StringComparison.Ordinal).Replace('/', Path.DirectorySeparatorChar);
+    }
+}
+
+/// <summary>
+/// Records the whole-file reads of a job. A stage that renews the lease gives its work a token of its own and ends
+/// it with the stage, so a read left outside one is seen at once, without waiting seconds for a renewal.
+/// </summary>
+internal sealed class StageReads
+{
+    private readonly List<(string Name, CancellationToken Stage)> _reads = [];
+
+    public IEnumerable<string> Names => _reads.Select(read => read.Name);
+
+    public Task<string> HashAsync(string path, CancellationToken token)
+    {
+        Assert.False(token.IsCancellationRequested);
+        _reads.Add((Path.GetFileName(path), token));
+        return JobTransfer.HashAsync(path, token);
+    }
+
+    public void AssertEachHadItsOwnStage()
+    {
+        Assert.All(_reads, read => Assert.True(read.Stage.IsCancellationRequested, $"{read.Name} was read outside a renewing stage"));
+        Assert.Equal(_reads.Count, _reads.Select(read => read.Stage).Distinct().Count());
     }
 }

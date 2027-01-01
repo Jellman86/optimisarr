@@ -161,8 +161,7 @@ public enum TimelineAlignment {
             "-show_entries", "stream=r_frame_rate", "-of", "csv=p=0", file.path,
         ])
         guard result.exitCode == 0 else { return nil }
-        let parts = result.output.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: "/")
-        guard parts.count == 2, let numerator = Double(parts[0]), let denominator = Double(parts[1]),
+        guard let parts = SingleStreamValue.read(result.output)?.split(separator: "/"), parts.count == 2, let numerator = Double(parts[0]), let denominator = Double(parts[1]),
               numerator > 0, denominator > 0
         else { return nil }
         return denominator / numerator

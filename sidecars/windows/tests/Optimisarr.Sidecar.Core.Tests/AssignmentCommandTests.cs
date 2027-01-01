@@ -125,6 +125,42 @@ public sealed class AssignmentCommandTests
         Assert.True(WorkerProtocol.Maximum >= Optimisarr.Core.Workers.WorkerProtocol.MinimumForEncodeCommand(arguments));
     }
 
+    public static TheoryData<string, string> EveryEncoder() => new()
+    {
+        { "h264", "libx264" }, { "hevc", "libx265" }, { "av1", "libsvtav1" },
+        { "h264", "h264_nvenc" }, { "hevc", "hevc_nvenc" }, { "av1", "av1_nvenc" },
+        { "h264", "h264_qsv" }, { "hevc", "hevc_qsv" }, { "av1", "av1_qsv" },
+        { "h264", "h264_amf" }, { "hevc", "hevc_amf" },
+    };
+
+    [Theory]
+    [MemberData(nameof(EveryEncoder))]
+    public void Every_tuning_the_server_can_set_fits_the_advertised_contract(string codec, string encoder)
+    {
+        foreach (var tune in Enum.GetValues<Optimisarr.Core.Queue.ContentTune>())
+        {
+            var spec = new Optimisarr.Core.Queue.TranscodeSpec("{{input}}", "{{output}}.mkv", codec, 24, null, false)
+            {
+                KeyframeIntervalFrames = 240,
+                Tuning = new(tune, MaxBitrateKbps: 20_000, MinBitrateKbps: 500, StrongerAdaptiveQuantisation: true)
+            };
+            var arguments = Optimisarr.Core.Queue.FfmpegCommandBuilder.Build(spec, videoEncoder: encoder);
+
+            Assert.Null(Refuse(arguments));
+            Assert.True(WorkerProtocol.Maximum >= Optimisarr.Core.Workers.WorkerProtocol.MinimumForEncodeCommand(arguments));
+        }
+    }
+
+    [Theory]
+    [InlineData("enable-variance-boost=1:variance-boost-strength=3")]
+    [InlineData("enable-variance-boost=1:variance-boost-strength=2:stats=out")]
+    [InlineData("stats=out.log")]
+    [InlineData("")]
+    public void Only_the_SVT_AV1_parameters_the_server_sends_are_accepted(string parameters)
+    {
+        Assert.NotNull(Refuse(["-i", "{{input}}", "-c:v:0", "libsvtav1", "-svtav1-params", parameters, "{{output}}.mkv"]));
+    }
+
     [Theory]
     [InlineData("1")]
     [InlineData("240")]

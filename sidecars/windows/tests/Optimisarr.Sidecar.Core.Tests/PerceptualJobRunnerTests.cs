@@ -138,11 +138,11 @@ public sealed class PerceptualJobRunnerTests : IDisposable
 
     private JobRunner Runner(Server server, NativeTools tools, FakeMeasuringTranscoder encoder, Preview? preview = null,
         long? disk = long.MaxValue, long? memory = long.MaxValue, Guid? accountedOwner = null,
-        Action<bool, bool>? retirement = null) =>
+        Action<bool, bool>? retirement = null, Func<string, CancellationToken, Task<string>>? hash = null) =>
         new(new(new HttpClient(server)), new(new HttpClient(server)), encoder, Tool, _root, () => null,
             wantsPreview: preview is null ? null : () => true, publishPreview: preview is null ? null : (_, _) => { }, previewExtractor: preview,
             perceptual: new(tools, _ => disk, () => memory, new PerceptualJobResourcePool()),
-            accountedOwner: accountedOwner, reportNativeRetirement: retirement);
+            accountedOwner: accountedOwner, reportNativeRetirement: retirement, hash: hash);
 
     [Theory]
     [InlineData(true)]
@@ -278,6 +278,24 @@ public sealed class PerceptualJobRunnerTests : IDisposable
         Assert.Contains(image ? "62" : "96k", encoder.Arguments!);
         if (image) { Assert.Equal(1, tools.Preparations); Assert.Equal("worker-fixture", tools.Marker); }
         Assert.DoesNotContain(Directory.GetDirectories(_root), path => Path.GetFileName(path) != NativeScratchWorkspace.ControlDirectoryName);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Every_whole_file_read_of_a_native_job_is_in_a_stage_that_renews(bool image)
+    {
+        var assignment = PerceptualJobFixture.Assignment(image); using var server = new Server(assignment);
+        var reads = new StageReads();
+
+        var outcome = await Runner(server, new NativeTools(Tool), new FakeMeasuringTranscoder(), hash: reads.HashAsync)
+            .RunAsync(new("https://server.example", "secret", 1), assignment, default);
+
+        Assert.True(outcome.Delivered, outcome.Detail);
+        // Fetched, then confirmed with the encoder once the setting is chosen, after the encode and after the final check.
+        var encoder = Path.GetFileName(Tool); var candidate = "candidate." + assignment.OutputExtension;
+        Assert.Equal(["source", encoder, "source", encoder, "source", candidate, encoder, "source", candidate], reads.Names);
+        reads.AssertEachHadItsOwnStage();
     }
 
     [Fact]

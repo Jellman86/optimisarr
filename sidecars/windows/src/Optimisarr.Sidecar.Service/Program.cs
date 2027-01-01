@@ -516,7 +516,7 @@ public static class Program
         // One client for control traffic, another for transfers. A whole-video upload must not sit
         // behind the same 30-second timeout as a check-in, and a check-in must not queue behind a
         // 40 GB download on a connection-limited handler.
-        var bulk = new HttpClient { Timeout = Timeout.InfiniteTimeSpan };
+        var bulk = JobTransfer.CreateClient();
         var client = seams?.Client ?? new SidecarClient(new HttpClient { Timeout = TimeSpan.FromSeconds(30) }, new JobLogSpool(Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "Optimisarr", "Sidecar", "job-logs")),
             deviceLog ?? new DeviceLogSpool(Path.Combine(
@@ -574,7 +574,7 @@ public static class Program
         {
             if (WorkFolderProblem() is { } problem)
             {
-                await client.ReleaseForCapacityAsync(pairing, assignment.LeaseId, CancellationToken.None);
+                await ServerRetry.HandBackAsync(() => client.ReleaseForCapacityAsync(pairing, assignment.LeaseId, CancellationToken.None), token);
                 return new JobOutcome(assignment.JobId, Delivered: false, problem, CapacityBlocked: true);
             }
 

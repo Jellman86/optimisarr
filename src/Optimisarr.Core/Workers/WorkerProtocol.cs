@@ -27,7 +27,8 @@ public static class WorkerProtocol
     // Protocol 16 accepts AMD AMF's constant-quality quantisers (-qp_i, -qp_p).
     // Protocol 17 sends the worker's own lines for a job's log.
     // Protocol 18 runs AI super-resolution jobs with proved engines and Vulkan devices.
-    public const int Current = 18;
+    // Protocol 19 accepts SVT-AV1's variance boost (-svtav1-params), for stronger adaptive quantisation.
+    public const int Current = 19;
 
     // Advertise this only once all native runners and strict verification implement the contract.
     public const int PerceptualQualityVersion = 11;
@@ -53,7 +54,11 @@ public static class WorkerProtocol
     /// <summary>Workers that prove and execute AI super-resolution assignments.</summary>
     public const int SuperResolutionVersion = 18;
 
+    /// <summary>SVT-AV1 encodes with stronger adaptive quantisation, set as <c>-svtav1-params</c>.</summary>
+    public const int SvtAv1VarianceBoostVersion = 19;
+
     public static int MinimumForEncodeCommand(IReadOnlyList<string> arguments, MediaKind kind = MediaKind.Video) =>
+        arguments.Contains("-svtav1-params") ? SvtAv1VarianceBoostVersion :
         arguments.Any(argument => argument is "-qp_i" or "-qp_p") ? AmfConstantQualityVersion :
         arguments.Contains("-g") ? KeyframeIntervalVersion :
         arguments.Any(argument => argument.StartsWith("-b:a:", StringComparison.Ordinal)) ? TrackBitrateVersion :

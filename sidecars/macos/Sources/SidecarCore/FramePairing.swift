@@ -40,9 +40,7 @@ enum FramePairing {
             "-show_entries", "stream=nb_read_frames", "-of", "csv=p=0", file.path,
         ])
         guard result.exitCode == 0 else { return nil }
-        var text = result.output.trimmingCharacters(in: .whitespacesAndNewlines)
-        if text.hasSuffix(",") { text.removeLast() }
-        guard let count = Int(text), count >= 0 else { return nil }
+        guard let count = SingleStreamValue.read(result.output).flatMap(Int.init), count >= 0 else { return nil }
         return count
     }
 }

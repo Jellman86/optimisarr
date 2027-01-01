@@ -73,6 +73,9 @@ struct FullVerificationTests {
     @Test("decoded picture counts require one positive finite primary-video count")
     func pictureCounts() {
         #expect(FullVerification.parsePictureCount("400\n") == 400)
+        // FFmpeg 7 and 8 print a transport stream's video once for its programme and once for itself.
+        #expect(FullVerification.parsePictureCount("400\n\n400\n") == 400)
+        #expect(FullVerification.parsePictureCount("400\r\n\r\n400,\r\n") == 400)
         for bad in ["N/A", "0", "-1", "400\n390", "2147483648", "NaN", ""] {
             #expect(FullVerification.parsePictureCount(bad) == nil)
         }

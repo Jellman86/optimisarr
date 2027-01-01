@@ -217,6 +217,20 @@ public sealed class SidecarConcurrencyTests
     }
 
     [Fact]
+    public async Task A_capacity_hand_back_the_server_does_not_answer_is_made_again()
+    {
+        var admission = new ConcurrentScratchAdmission(_root, _ => null, new());
+        var asked = 0;
+        var guarded = admission.Guard((_, _, _) => throw new InvalidOperationException("Nothing should run."),
+            (_, _, _) => ++asked == 1 ? throw new HttpRequestException("The server is restarting.") : Task.CompletedTask);
+
+        var outcome = await guarded(Pairing(), Assignment(sourceBytes: 10 * GiB), CancellationToken.None);
+
+        Assert.Equal(2, asked);
+        Assert.True(outcome.CapacityBlocked);
+    }
+
+    [Fact]
     public async Task A_running_job_holds_its_space_until_it_finishes()
     {
         var pool = new PerceptualJobResourcePool();

@@ -118,7 +118,7 @@ public sealed class PerceptualSearchSessionTests
     {
         var error = await Assert.ThrowsAsync<SidecarException>(() => PerceptualSearchSession.RunAsync(First, _arguments, Source, Measure,
             (_, _) => { _reports++; throw new SidecarException("Restarting", true); }, default, (_, _) => Task.CompletedTask));
-        Assert.True(error.Recoverable); Assert.Equal(5, _reports); Assert.Equal(1, _measurements);
+        Assert.True(error.Recoverable); Assert.Equal(PerceptualSearchSession.MaximumReports, _reports); Assert.Equal(1, _measurements);
     }
 
     [Fact]

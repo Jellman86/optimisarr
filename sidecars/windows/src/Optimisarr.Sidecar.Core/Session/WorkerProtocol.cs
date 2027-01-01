@@ -19,5 +19,6 @@ public static class WorkerProtocol
     // Protocol 16 accepts AMD AMF's constant-quality quantisers (-qp_i, -qp_p).
     // Protocol 17 sends this worker's own lines for a job's log.
     // Protocol 18 runs super-resolution with an engine this worker proved.
-    public const int Maximum = 18;
+    // Protocol 19 accepts SVT-AV1's variance boost (-svtav1-params), for stronger adaptive quantisation.
+    public const int Maximum = 19;
 }
