@@ -38,12 +38,12 @@ public sealed class ServerOutageTests : IDisposable
         FullVerification: strict ? new RemoteVerificationContract(1, Guid.NewGuid(), false) : null,
         MaxCandidateBytes: maximum, MinCandidateBytes: minimum);
 
-    private JobRunner Runner(int exitCode = 0, TimeSpan? leaseLifetime = null)
+    private JobRunner Runner(int exitCode = 0, TimeSpan? leaseLifetime = null, Func<string, CancellationToken, Task<string>>? hash = null)
     {
         var http = new HttpClient(new Arrivals(_server, path => _arriving(path)));
         var pause = TimeSpan.FromMilliseconds(1);
         return new JobRunner(new SidecarClient(http), new JobTransfer(http, pause), new FakeMeasuringTranscoder(exitCode, errorTail: "No space on the encoder")
-            { WriteVmafLogs = true }, Path.Combine(_scratch, "ffmpeg"), _scratch, () => null, leaseLifetime: leaseLifetime, retryPause: pause);
+            { WriteVmafLogs = true }, Path.Combine(_scratch, "ffmpeg"), _scratch, () => null, leaseLifetime: leaseLifetime, retryPause: pause, hash: hash);
     }
 
     private int Calls(string path) => _server.Calls.Count(call => call.EndsWith(path, StringComparison.Ordinal));
@@ -197,6 +197,25 @@ public sealed class ServerOutageTests : IDisposable
         Assert.False(outcome.Delivered);
         Assert.Empty(_server.Delivered);
         Assert.True(_server.Released);
+    }
+
+    [Fact]
+    public async Task A_lease_is_renewed_while_a_whole_film_is_read_to_confirm_it()
+    {
+        // A film of a hundred gigabytes on a hard disk takes longer to read than the server holds a job for.
+        var read = new List<string>();
+        async Task<string> UntilRenewed(string path, CancellationToken token)
+        {
+            read.Add(Path.GetFileName(path));
+            for (var renewed = Calls("/renew"); Calls("/renew") == renewed;) await Task.Delay(20, token);
+            return await JobTransfer.HashAsync(path, token);
+        }
+
+        var outcome = await Runner(hash: UntilRenewed).RunAsync(Pairing(), Job(measure: true, strict: true) with { RenewWithinSeconds = 10 }, CancellationToken.None)
+            .WaitAsync(TimeSpan.FromSeconds(40));
+
+        Assert.True(outcome.Delivered, outcome.Detail);
+        Assert.Equal(["source", "candidate.mkv"], read);
     }
 
     [Fact]

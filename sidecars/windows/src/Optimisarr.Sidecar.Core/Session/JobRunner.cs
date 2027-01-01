@@ -36,7 +36,7 @@ public sealed class JobRunner(
     PerceptualJobRuntime? perceptual = null, Guid? accountedOwner = null,
     Action<bool, bool>? reportNativeRetirement = null, NativeScratchScope? accountingScope = null,
     Action<int, byte[]>? publishArtwork = null, WorkerSuperResolution? superResolution = null, Func<long?>? freeScratchBytes = null, TimeSpan? leaseLifetime = null,
-    TimeSpan? retryPause = null)
+    TimeSpan? retryPause = null, Func<string, CancellationToken, Task<string>>? hash = null)
 {
     /// <summary>How often new log lines go to the server, so a job can be followed as it runs.</summary>
     private static readonly TimeSpan LogInterval = TimeSpan.FromSeconds(3);
@@ -44,6 +44,7 @@ public sealed class JobRunner(
     /// <summary>How long the server holds a job for a worker it cannot hear from.</summary>
     private readonly TimeSpan _leaseLifetime = leaseLifetime ?? Optimisarr.Core.Workers.WorkerLease.Duration;
     private readonly TimeSpan _retryPause = retryPause ?? ServerRetry.DefaultPause;
+    private readonly Func<string, CancellationToken, Task<string>> _hash = hash ?? JobTransfer.HashAsync;
 
     /// <summary>When the server last confirmed each lease. It outlasts a stage, so a new one does not start the count again.</summary>
     private readonly ConcurrentDictionary<Guid, long> _lastHeard = new();
@@ -183,7 +184,7 @@ public sealed class JobRunner(
             // full encode before the server rejected the result for the wrong source hash.
             if (declaredHash is { Length: > 0 })
             {
-                var actual = await JobTransfer.HashAsync(source, cancellationToken);
+                var actual = await HashAsync(pairing, assignment, RemoteStage.FetchingSource, source, cancellationToken);
                 if (!string.Equals(actual, declaredHash, StringComparison.OrdinalIgnoreCase))
                 {
                     await HandBackAsync(assignment, () => client.ReleaseAsync(pairing, assignment.LeaseId, CancellationToken.None), cancellationToken);
@@ -212,7 +213,7 @@ public sealed class JobRunner(
                 if (selected.SourceBlocked)
                     return new(assignment.JobId, false, selected.Reason ?? "Required original assessment is unavailable; full encoding was not started.");
                 encodeArguments = selected.Arguments ?? throw new SidecarException("The search returned no frozen encode command.", false);
-                await ConfirmNativeIdentityAsync(source, declaredHash!, measuredEncoderHash, cancellationToken);
+                await ConfirmNativeIdentityAsync(pairing, assignment, source, declaredHash!, measuredEncoderHash, cancellationToken);
             }
             else if (assignment.Search is { } firstStep)
             {
@@ -244,7 +245,7 @@ public sealed class JobRunner(
                     "FFmpeg reported success but produced no candidate file.");
             }
             Say(assignment, "encode", $"encoded {LogText.Size(new FileInfo(candidate).Length)} in {LogText.Duration(Stopwatch.GetElapsedTime(stageStarted))}");
-            if (nativeSearch) await ConfirmNativeIdentityAsync(source, declaredHash!, measuredEncoderHash, cancellationToken);
+            if (nativeSearch) await ConfirmNativeIdentityAsync(pairing, assignment, source, declaredHash!, measuredEncoderHash, cancellationToken);
             if (assignment.Kind == MediaKind.Image)
             {
                 var markerPrefix = Optimisarr.Core.OptimisationMarker.MetadataKey + "=";
@@ -298,7 +299,7 @@ public sealed class JobRunner(
 
                 if (logs is { Count: > 0 })
                 {
-                    candidateHash = await JobTransfer.HashAsync(candidate, cancellationToken);
+                    candidateHash = await HashAsync(pairing, assignment, RemoteStage.Measuring, candidate, cancellationToken);
                     await ReportAsync(pairing, assignment, RemoteStage.Measuring, cancellationToken,
                         token => OfferQualityAsync(pairing, assignment, boundTo, candidateHash, logs, token),
                         // This server measures any file that arrives without scores, so the encode is still worth sending.
@@ -310,7 +311,7 @@ public sealed class JobRunner(
             if (assignment.FullVerification is { } verification)
             {
                 Say(assignment, "measure", "full verification on this worker");
-                candidateHash ??= await JobTransfer.HashAsync(candidate, cancellationToken);
+                candidateHash ??= await HashAsync(pairing, assignment, RemoteStage.Measuring, candidate, cancellationToken);
                 using var verifyPreviews = StartMeasuringPreviewLoop(previews, source, previewLifetime.Token);
                 var evidence = await WhileRenewing(pairing, assignment, RemoteStage.Measuring, null,
                     cancellationToken, token => native is not null
@@ -318,8 +319,8 @@ public sealed class JobRunner(
                         : FullVerification.MeasureAsync(ffmpegPath, source, candidate, verification, declaredHash ?? string.Empty, candidateHash, token, measurementFfmpegPath));
                 if (nativeSearch)
                 {
-                    await ConfirmNativeIdentityAsync(source, declaredHash!, measuredEncoderHash, cancellationToken);
-                    if (!string.Equals(candidateHash, await JobTransfer.HashAsync(candidate, cancellationToken), StringComparison.OrdinalIgnoreCase))
+                    await ConfirmNativeIdentityAsync(pairing, assignment, source, declaredHash!, measuredEncoderHash, cancellationToken);
+                    if (!string.Equals(candidateHash, await HashAsync(pairing, assignment, RemoteStage.Measuring, candidate, cancellationToken), StringComparison.OrdinalIgnoreCase))
                         throw new SidecarException("The verified candidate changed before delivery.", false);
                 }
                 await ReportAsync(pairing, assignment, RemoteStage.Measuring, cancellationToken,
@@ -536,12 +537,17 @@ public sealed class JobRunner(
     private static string Tail(string? log) =>
         string.Join('\n', (log ?? "").Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).TakeLast(12));
 
-    private async Task ConfirmNativeIdentityAsync(string source, string sourceHash, string? encoderHash, CancellationToken token)
+    /// <summary>Reads a whole film, which can take longer than the server holds a job for, so the lease is renewed meanwhile.</summary>
+    private Task<string> HashAsync(StoredPairing pairing, Assignment assignment, RemoteStage stage, string path, CancellationToken cancellationToken) =>
+        WhileRenewing(pairing, assignment, stage, null, cancellationToken, token => _hash(path, token));
+
+    private async Task ConfirmNativeIdentityAsync(
+        StoredPairing pairing, Assignment assignment, string source, string sourceHash, string? encoderHash, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         if (encoderHash is not { Length: 64 } || !encoderHash.All(Uri.IsHexDigit)
-            || !string.Equals(encoderHash, await JobTransfer.HashAsync(ffmpegPath, token), StringComparison.OrdinalIgnoreCase)
-            || !string.Equals(sourceHash, await JobTransfer.HashAsync(source, token), StringComparison.OrdinalIgnoreCase))
+            || !string.Equals(encoderHash, await HashAsync(pairing, assignment, RemoteStage.Measuring, ffmpegPath, token), StringComparison.OrdinalIgnoreCase)
+            || !string.Equals(sourceHash, await HashAsync(pairing, assignment, RemoteStage.Measuring, source, token), StringComparison.OrdinalIgnoreCase))
             throw new SidecarException("The original or encoder changed after quality measurement; the candidate was not delivered.", false);
     }
 

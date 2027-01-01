@@ -416,6 +416,7 @@ public struct JobRunner: WorkExecutor {
     private let leaseLifetime: TimeInterval
     private let runner: TranscodeRunner
     private let leadProbe: CommandRunner
+    private let hash: @Sendable (URL) throws -> String
     private let scratchRoot: URL
     private let chunkBytes: Int64
     private let previewSampler: FramePreviewSampler?
@@ -466,6 +467,7 @@ public struct JobRunner: WorkExecutor {
         nativeMountParent: URL? = nil,
         nativeWorkspace: (@Sendable (URL, NativeScratchScope) -> NativeDiskCapacity?)? = nil,
         leaseLifetime: TimeInterval = JobRunner.defaultLeaseLifetime,
+        hash: (@Sendable (URL) throws -> String)? = nil,
         sleep: @escaping @Sendable (TimeInterval) async throws -> Void = { seconds in
             try await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
         }
@@ -480,6 +482,7 @@ public struct JobRunner: WorkExecutor {
         self.ffmpeg = ffmpeg
         self.ffprobe = ffprobe
         self.leaseLifetime = leaseLifetime
+        self.hash = hash ?? Self.sha256(of:)
         self.runner = runner
         self.leadProbe = leadProbe
         self.scratchRoot = scratchRoot
@@ -1364,7 +1367,7 @@ public struct JobRunner: WorkExecutor {
                 progress(stage)
             }
         }
-        let actualSourceHash = try Self.sha256(of: source)
+        let actualSourceHash = try await hashWhileRenewing(source, assignment, pairing: pairing, progress: latest.get)
         guard actualSourceHash.caseInsensitiveCompare(declaredSourceHash) == .orderedSame else {
             return await release(assignment, pairing: pairing,
                 reason: "The source did not arrive intact (hash mismatch), so it was not encoded.")
@@ -1463,7 +1466,7 @@ public struct JobRunner: WorkExecutor {
                 reason: "Compression ceiling: finished candidate was below the \(minimum)-byte floor.")
         }
 
-        let candidateHash = try Self.sha256(of: candidate)
+        let candidateHash = try await hashWhileRenewing(candidate, assignment, pairing: pairing, progress: latest.get)
 
         // The server's measurement, run here and returned as the raw logs. Measuring is the one
         // part of verification this machine may contribute, and it is only an offer: if it
@@ -1597,6 +1600,13 @@ public struct JobRunner: WorkExecutor {
         report: @escaping @Sendable () async throws -> Void
     ) async throws {
         try await whileRenewingLease(assignment, pairing: pairing, progress: progress) { try await persisting(report) }
+    }
+
+    /// Reads a whole film, which can take longer than the server holds a job for, so the lease is renewed meanwhile.
+    private func hashWhileRenewing(
+        _ file: URL, _ assignment: Assignment, pairing: StoredPairing, progress: @escaping @Sendable () -> JobProgress
+    ) async throws -> String {
+        try await whileRenewingLease(assignment, pairing: pairing, progress: progress) { [hash] in try hash(file) }
     }
 
     /// Streams the file through SHA-256 so a multi-gigabyte source is never held in memory.

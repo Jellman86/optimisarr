@@ -244,6 +244,13 @@ private final class SuspendedSourceTransfer: Sendable {
     }
 }
 
+final class FilesRead: @unchecked Sendable {
+    private let lock = NSLock()
+    private var files: [String] = []
+    var names: [String] { lock.withLock { files } }
+    func add(_ file: URL) { lock.withLock { files.append(file.lastPathComponent) } }
+}
+
 /// Answers the worker routes the way Optimisarr does, and records what it was sent, so the whole
 /// claim-fetch-encode-deliver flow can be walked without a server or an ffmpeg.
 final class FakeWorkerServer: HTTPTransport, @unchecked Sendable {
@@ -1100,6 +1107,37 @@ struct JobRunnerTests {
             Issue.record("expected the candidate to be delivered, got \(outcome)")
             return
         }
+    }
+
+    @Test("the lease is renewed while a whole film is read to confirm it")
+    func renewsWhileHashing() async throws {
+        // A film of a hundred gigabytes on a hard disk takes longer to read than the server holds a job for.
+        let server = FakeWorkerServer(sourceBytes: Data(repeating: 1, count: 64))
+        let read = FilesRead()
+        let runner = JobRunner(
+            client: SidecarClient(transport: server),
+            ffmpeg: URL(fileURLWithPath: "/usr/bin/true"),
+            runner: FakeTranscodeRunner(),
+            scratchRoot: scratch(),
+            hash: { file in
+                read.add(file)
+                let renewed = server.renewals
+                let deadline = Date().addingTimeInterval(20)
+                while server.renewals == renewed {
+                    guard Date() < deadline else { throw SidecarError.transferFailed(reason: "the lease was not renewed") }
+                    Thread.sleep(forTimeInterval: 0.01)
+                }
+                return try JobRunner.sha256(of: file)
+            },
+            sleep: { _ in try await Task.sleep(nanoseconds: 50_000_000) })
+
+        let outcome = await runner.execute(assignment(), pairing: pairing) { _ in }
+
+        guard case .delivered = outcome else {
+            Issue.record("expected the candidate to be delivered, got \(outcome)")
+            return
+        }
+        #expect(read.names.map { $0.split(separator: ".").first } == ["source", "candidate"])
     }
 
     @Test("a proxy's own not-found page while the server restarts does not end the job")
