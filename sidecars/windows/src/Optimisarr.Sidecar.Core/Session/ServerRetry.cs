@@ -1,5 +1,7 @@
 using System.Diagnostics;
 using System.Net;
+using Optimisarr.Core.Logging;
+using Optimisarr.Core.Workers;
 
 namespace Optimisarr.Sidecar.Core.Session;
 
@@ -9,7 +11,7 @@ namespace Optimisarr.Sidecar.Core.Session;
 /// <para>For use under the lease's renewal loop, which ends the wait once the server has been away for as
 /// long as it holds a job. The limit here only ends a request that keeps failing while renewals succeed.</para>
 /// </summary>
-internal static class ServerRetry
+public static class ServerRetry
 {
     /// <summary>How long to wait before asking a restarting server again.</summary>
     public static readonly TimeSpan DefaultPause = TimeSpan.FromSeconds(3);
@@ -28,8 +30,10 @@ internal static class ServerRetry
             {
                 return await request();
             }
-            catch (Exception problem) when (MayPass(problem) && !token.IsCancellationRequested)
+            catch (Exception problem) when (MayPass(problem))
             {
+                // Whatever the last request died of, the wait was ended from outside.
+                token.ThrowIfCancellationRequested();
                 if (reached?.Invoke() is { } now && now > furthest)
                 {
                     furthest = now;
@@ -49,6 +53,39 @@ internal static class ServerRetry
             await Task.Delay(pause, token);
         }
     }
+
+    /// <summary>
+    /// Hands a job back, asking again while the server is away for as long as it could still be holding the
+    /// job for this worker. After that the lease has lapsed and the server has taken the job back by itself.
+    /// Only a hand-back cut short because this worker is stopping is an error.
+    /// </summary>
+    /// <param name="held">How much longer the server could hold the job. It is always asked once.</param>
+    public static async Task HandBackAsync(Func<Task> release, CancellationToken stopping, TimeSpan? held = null, TimeSpan? pause = null)
+    {
+        var started = Stopwatch.GetTimestamp();
+        for (var waited = false; ; waited = true)
+        {
+            try
+            {
+                await release();
+                return;
+            }
+            catch (Exception problem) when (MayPass(problem) && !stopping.IsCancellationRequested)
+            {
+                if (!waited) SayWaiting(problem.Message);
+                if (Stopwatch.GetElapsedTime(started) >= (held ?? WorkerLease.Duration))
+                {
+                    JobLogWriter.Say("connection", "The server was away for longer than it holds a job, so the job could not be handed back", JobLogLevel.Warning);
+                    return;
+                }
+            }
+            // Stopping ends the wait, not the hand-back: it gets one more try.
+            await Task.Delay(pause ?? DefaultPause, stopping).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+        }
+    }
+
+    internal static void SayWaiting(string why) =>
+        JobLogWriter.Say("connection", $"The server did not answer and will be asked again: {why}", JobLogLevel.Warning);
 
     /// <summary>Whether the same request may be answered a little later.</summary>
     public static bool MayPass(Exception problem) => problem switch

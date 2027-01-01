@@ -1,4 +1,5 @@
 using System.Net;
+using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text;
 using Optimisarr.Core.Workers;
@@ -15,6 +16,9 @@ public sealed class ServerOutageTests : IDisposable
     private static readonly byte[] Source = Encoding.UTF8.GetBytes("source-bytes");
     private readonly string _scratch = Path.Combine(Path.GetTempPath(), "optimisarr-outage", Guid.NewGuid().ToString("N"));
     private readonly FakeWorkerServer _server = new(Source, Convert.ToHexString(SHA256.HashData(Source)).ToLowerInvariant());
+
+    /// <summary>Runs as each request arrives, before the server answers it.</summary>
+    private Func<string, Task> _arriving = _ => Task.CompletedTask;
 
     public ServerOutageTests() => Directory.CreateDirectory(_scratch);
 
@@ -36,7 +40,7 @@ public sealed class ServerOutageTests : IDisposable
 
     private JobRunner Runner(int exitCode = 0, TimeSpan? leaseLifetime = null)
     {
-        var http = new HttpClient(_server);
+        var http = new HttpClient(new Arrivals(_server, path => _arriving(path)));
         var pause = TimeSpan.FromMilliseconds(1);
         return new JobRunner(new SidecarClient(http), new JobTransfer(http, pause), new FakeMeasuringTranscoder(exitCode, errorTail: "No space on the encoder")
             { WriteVmafLogs = true }, Path.Combine(_scratch, "ffmpeg"), _scratch, () => null, leaseLifetime: leaseLifetime, retryPause: pause);
@@ -103,20 +107,55 @@ public sealed class ServerOutageTests : IDisposable
         // An exception here marks the result as unacknowledged, which blocks a planned shutdown until a restart.
         _server.Away["/release"] = int.MaxValue;
 
-        var outcome = await Runner(exitCode: 1, leaseLifetime: TimeSpan.FromMilliseconds(200)).RunAsync(Pairing(), Job(), CancellationToken.None);
+        var outcome = await Runner(exitCode: 1, leaseLifetime: TimeSpan.FromSeconds(3)).RunAsync(Pairing(), Job(), CancellationToken.None);
 
         Assert.True(Calls("/release") > 1);
         Assert.Contains("FFmpeg exited with code 1", outcome.Detail);
     }
 
     [Fact]
+    public async Task A_lease_that_ran_out_while_the_server_was_away_is_not_waited_for_a_second_time()
+    {
+        // The wait holds a job slot and its working space, and the server may already be offering the job again.
+        _server.Away["/verification"] = _server.Away["/release"] = int.MaxValue;
+        _server.RenewStatus = HttpStatusCode.BadGateway;
+
+        var outcome = await Runner(leaseLifetime: TimeSpan.FromSeconds(4)).RunAsync(Pairing(), Job(strict: true) with { RenewWithinSeconds = 10 }, CancellationToken.None);
+
+        Assert.False(outcome.Delivered);
+        Assert.Equal(1, Calls("/release"));
+    }
+
+    [Fact]
+    public async Task A_report_that_fails_after_its_lease_has_ended_still_hands_the_job_back()
+    {
+        // Connecting to a machine that is switched off can take longer to fail than the lease takes to end.
+        _server.RenewStatus = HttpStatusCode.Conflict;
+        _server.RenewCode = "worker.lease.notHeld";
+        _arriving = async path =>
+        {
+            if (!path.EndsWith("/size-budget-exceeded", StringComparison.Ordinal)) return;
+            while (Calls("/renew") == 0) await Task.Delay(20);
+            await Task.Delay(500);
+            throw new HttpRequestException("No route to host");
+        };
+
+        var outcome = await Runner().RunAsync(Pairing(), Job(maximum: 1) with { RenewWithinSeconds = 10 }, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(30));
+
+        Assert.False(outcome.Delivered);
+        Assert.Equal(1, Calls("/release"));
+    }
+
+    [Fact]
     public async Task A_hand_back_cut_short_by_stopping_the_worker_is_not_reported_as_heard()
     {
         _server.Away["/release"] = int.MaxValue;
-        using var stopping = new CancellationTokenSource(TimeSpan.FromMilliseconds(500));
+        using var stopping = new CancellationTokenSource();
+        _arriving = path => path.EndsWith("/release", StringComparison.Ordinal) && Calls("/release") == 1 ? stopping.CancelAsync() : Task.CompletedTask;
 
-        await Assert.ThrowsAnyAsync<Exception>(() => Runner(exitCode: 1).RunAsync(Pairing(), Job(), stopping.Token).WaitAsync(TimeSpan.FromSeconds(20)));
+        await Assert.ThrowsAsync<HttpRequestException>(() => Runner(exitCode: 1).RunAsync(Pairing(), Job(), stopping.Token).WaitAsync(TimeSpan.FromSeconds(20)));
 
+        Assert.Equal(2, Calls("/release"));
         Assert.False(_server.Released);
     }
 
@@ -242,6 +281,26 @@ public sealed class ServerOutageTests : IDisposable
         else
         {
             await Assert.ThrowsAsync<SidecarException>(() => fetch);
+        }
+    }
+
+    [Fact]
+    public void A_transfer_with_no_time_limit_notices_a_server_that_has_gone()
+    {
+        using var socket = JobTransfer.OpenSocket();
+
+        Assert.NotEqual(0, socket.GetSocketOption(SocketOptionLevel.Socket, SocketOptionName.KeepAlive));
+        Assert.Equal(30, socket.GetSocketOption(SocketOptionLevel.Tcp, SocketOptionName.TcpKeepAliveTime));
+        Assert.Equal(10, socket.GetSocketOption(SocketOptionLevel.Tcp, SocketOptionName.TcpKeepAliveInterval));
+        Assert.Equal(3, socket.GetSocketOption(SocketOptionLevel.Tcp, SocketOptionName.TcpKeepAliveRetryCount));
+    }
+
+    private sealed class Arrivals(HttpMessageHandler server, Func<string, Task> arriving) : DelegatingHandler(server)
+    {
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            await arriving(request.RequestUri!.AbsolutePath);
+            return await base.SendAsync(request, cancellationToken);
         }
     }
 

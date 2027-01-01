@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Http.Headers;
+using System.Net.Sockets;
 using System.Security.Cryptography;
 using Optimisarr.Core.Logging;
 
@@ -39,6 +40,41 @@ public sealed class JobTransfer(
     /// </summary>
     private readonly TimeSpan _longestSilence = longestSilence ?? TimeSpan.FromMinutes(1);
     private readonly int _maxInsufficientStorageAttempts = Math.Max(1, maxInsufficientStorageAttempts);
+
+    /// <summary>
+    /// A client for whole films. It has no time limit, because the server may read a film from end to end
+    /// before it answers. The connection is checked instead, so a machine that lost its power or its
+    /// network ends the wait after a minute, and one that is busy does not.
+    /// </summary>
+    public static HttpClient CreateClient() => new(new SocketsHttpHandler
+    {
+        ConnectCallback = async (context, cancellationToken) =>
+        {
+            var socket = OpenSocket();
+            try
+            {
+                await socket.ConnectAsync(context.DnsEndPoint, cancellationToken);
+                return new NetworkStream(socket, ownsSocket: true);
+            }
+            catch
+            {
+                socket.Dispose();
+                throw;
+            }
+        },
+    })
+    { Timeout = Timeout.InfiniteTimeSpan };
+
+    /// <summary>Asks a silent peer whether it is still there after 30 seconds, and gives it up after three more tries.</summary>
+    internal static Socket OpenSocket()
+    {
+        var socket = new Socket(SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };
+        socket.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.KeepAlive, true);
+        socket.SetSocketOption(SocketOptionLevel.Tcp, SocketOptionName.TcpKeepAliveTime, 30);
+        socket.SetSocketOption(SocketOptionLevel.Tcp, SocketOptionName.TcpKeepAliveInterval, 10);
+        socket.SetSocketOption(SocketOptionLevel.Tcp, SocketOptionName.TcpKeepAliveRetryCount, 3);
+        return socket;
+    }
 
     /// <summary>
     /// Fetches the source for a held lease, resuming from whatever is already on disk, and returns

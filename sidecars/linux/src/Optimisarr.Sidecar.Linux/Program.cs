@@ -77,7 +77,7 @@ if (web is not null)
 }
 var metricsTask = metrics.RunAsync(token);
 using var control = new HttpClient { Timeout = TimeSpan.FromSeconds(30) };
-using var bulk = new HttpClient { Timeout = Timeout.InfiniteTimeSpan };
+using var bulk = JobTransfer.CreateClient();
 var client = new SidecarClient(control, new JobLogSpool(Path.Combine(options.Config, "job-logs")), deviceLog);
 var store = new FileCredentialStore(options.Config);
 var runner = new JobRunner(client, new JobTransfer(bulk), new ProcessTranscoder(), options.Ffmpeg,
@@ -186,7 +186,7 @@ async Task<JobOutcome> RunJobAsync(StoredPairing pairing, Assignment assignment,
     var required = assignment.RequiredScratchBytes ?? (assignment.SourceBytes is > 0 and <= long.MaxValue / 2 ? assignment.SourceBytes * 2 : long.MaxValue);
     if (assignment.SourceBytes <= 0 || required <= 0 || FreeBytes() < required)
     {
-        await client.ReleaseAsync(pairing, assignment.LeaseId, ct);
+        await ServerRetry.HandBackAsync(() => client.ReleaseAsync(pairing, assignment.LeaseId, CancellationToken.None), ct);
         return new JobOutcome(assignment.JobId, false, "Insufficient scratch capacity or invalid source size.", CapacityBlocked: true);
     }
     dashboard.Start(assignment);

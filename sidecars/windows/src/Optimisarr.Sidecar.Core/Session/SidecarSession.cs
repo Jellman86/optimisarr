@@ -246,12 +246,17 @@ public sealed class SidecarSession(
                     && !cancellationToken.IsCancellationRequested
                     && await client.ClaimAsync(pairing, cancellationToken) is { } assignment)
                 {
+                    // The server took this job back while it was away from this worker, and offers it again
+                    // before the first run has found out. Kept, the new lease would hold a job nobody runs.
+                    var stillEnding = IsRunning(assignment.JobId);
                     // A pause can arrive while the claim request is in flight.
-                    if (IsPaused || ShutdownArmed)
+                    if (stillEnding || IsPaused || ShutdownArmed)
                     {
                         try
                         {
-                            await client.ReleaseAsync(pairing, assignment.LeaseId, cancellationToken);
+                            await (stillEnding
+                                ? client.ReleaseForInterruptionAsync(pairing, assignment.LeaseId, cancellationToken)
+                                : client.ReleaseAsync(pairing, assignment.LeaseId, cancellationToken));
                         }
                         catch (Exception error)
                         {
@@ -332,6 +337,11 @@ public sealed class SidecarSession(
         get { lock (_jobs) { return _jobs.Count; } }
     }
 
+    private bool IsRunning(int jobId)
+    {
+        lock (_jobs) { return _jobs.ContainsKey(jobId); }
+    }
+
     /// <summary>
     /// Starts a job alongside the loop and forgets about it until it finishes.
     ///
@@ -349,14 +359,9 @@ public sealed class SidecarSession(
     {
         lock (_jobs)
         {
-            // The server should never offer the same job twice, but a worker that ran it twice
-            // would encode the same title into two files and deliver whichever finished last.
-            if (_jobs.ContainsKey(assignment.JobId))
-            {
-                return;
-            }
-
-            _jobs[assignment.JobId] = Task.CompletedTask;
+            // Throws for a job already running: run twice, it would be encoded into two files and
+            // whichever finished last would be delivered. The caller has handed such an offer back.
+            _jobs.Add(assignment.JobId, Task.CompletedTask);
         }
 
         Set(SidecarState.Working, $"Job {assignment.JobId}: {assignment.Title}");

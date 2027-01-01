@@ -582,6 +582,30 @@ public sealed class ConcurrentSidecarSessionTests
     }
 
     [Fact]
+    public async Task A_job_offered_again_while_its_first_run_is_still_ending_is_handed_back()
+    {
+        // The server took the job back while it was away from this worker. Kept, the new lease would hold
+        // the job for five minutes with nothing running.
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var handler = new Handler((HttpStatusCode.OK, Beat), (HttpStatusCode.OK, Assignment(1)), (HttpStatusCode.OK, Beat),
+            (HttpStatusCode.OK, Assignment(1)), (HttpStatusCode.NoContent, ""), (HttpStatusCode.OK, Beat), (HttpStatusCode.NoContent, ""));
+        var runs = 0;
+        var session = Session(handler, maxConcurrency: 2, runJob: async (_, assignment, _) =>
+        {
+            Interlocked.Increment(ref runs);
+            await gate.Task;
+            return new JobOutcome(assignment.JobId, Delivered: false, "done");
+        }, stopAfterBeats: 3);
+        handler.BeforeClaimReply = () => { if (handler.Beats == 3) gate.TrySetResult(); };
+
+        await session.RunAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(30));
+
+        Assert.Equal(1, runs);
+        Assert.Equal(["heartbeat", "claim", "heartbeat", "claim", "interrupted"], handler.Requests.Take(5));
+        Assert.False(session.HasUnacknowledgedResult);
+    }
+
+    [Fact]
     public async Task A_second_job_is_claimed_at_the_next_check_in_not_the_same_one()
     {
         // The server judges every claim in a round against the free space last reported. A second

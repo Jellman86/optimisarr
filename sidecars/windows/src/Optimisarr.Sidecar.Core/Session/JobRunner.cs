@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using Optimisarr.Core.Verification;
 using Optimisarr.Core.Domain;
@@ -44,9 +45,13 @@ public sealed class JobRunner(
     private readonly TimeSpan _leaseLifetime = leaseLifetime ?? Optimisarr.Core.Workers.WorkerLease.Duration;
     private readonly TimeSpan _retryPause = retryPause ?? ServerRetry.DefaultPause;
 
+    /// <summary>When the server last confirmed each lease. It outlasts a stage, so a new one does not start the count again.</summary>
+    private readonly ConcurrentDictionary<Guid, long> _lastHeard = new();
+
     public async Task<JobOutcome> RunAsync(
         StoredPairing pairing, Assignment assignment, CancellationToken cancellationToken)
     {
+        _lastHeard[assignment.LeaseId] = Stopwatch.GetTimestamp();
         using var finished = new CancellationTokenSource();
         var log = client.Log.Open(assignment.LeaseId, pairing.Credential);
         var sending = SendLogWhileRunningAsync(pairing, assignment.LeaseId, finished.Token);
@@ -68,6 +73,7 @@ public sealed class JobRunner(
         }
         finally
         {
+            _lastHeard.TryRemove(assignment.LeaseId, out _);
             log.Dispose();
             await finished.CancelAsync();
             await sending;
@@ -123,7 +129,7 @@ public sealed class JobRunner(
             // Settled before the source is fetched, so a job this worker cannot run costs no transfer.
             if ((assignment.RefuseMediaContract() ?? RefuseSuperResolution(assignment)) is { } contractRefusal)
             {
-                await HandBackAsync(() => client.ReleaseAsync(pairing, assignment.LeaseId, CancellationToken.None), cancellationToken);
+                await HandBackAsync(assignment, () => client.ReleaseAsync(pairing, assignment.LeaseId, CancellationToken.None), cancellationToken);
                 return new JobOutcome(assignment.JobId, false, contractRefusal);
             }
             if (nativeSearch)
@@ -137,7 +143,7 @@ public sealed class JobRunner(
                 reservation = native.Reserve(assignment, scratchRoot);
                 if (reservation is null)
                 {
-                    await HandBackAsync(() => client.ReleaseForCapacityAsync(pairing, assignment.LeaseId, CancellationToken.None), cancellationToken);
+                    await HandBackAsync(assignment, () => client.ReleaseForCapacityAsync(pairing, assignment.LeaseId, CancellationToken.None), cancellationToken);
                     return new(assignment.JobId, false, "The worker cannot confirm enough free memory and working space for this quality-first job.", CapacityBlocked: true);
                 }
                 nativeWorkspace ??= NativeScratchWorkspace.CreateJob(scratchRoot, assignment.JobId, assignment.LeaseId);
@@ -151,7 +157,7 @@ public sealed class JobRunner(
                 // at its folder could have been put there to be written through.
                 if (JobScratch.Create(scratch) is { } refusal)
                 {
-                    await HandBackAsync(() => client.ReleaseForCapacityAsync(pairing, assignment.LeaseId, CancellationToken.None), cancellationToken);
+                    await HandBackAsync(assignment, () => client.ReleaseForCapacityAsync(pairing, assignment.LeaseId, CancellationToken.None), cancellationToken);
                     return new JobOutcome(assignment.JobId, false, refusal, CapacityBlocked: true);
                 }
                 ownsScratch = true;
@@ -180,7 +186,7 @@ public sealed class JobRunner(
                 var actual = await JobTransfer.HashAsync(source, cancellationToken);
                 if (!string.Equals(actual, declaredHash, StringComparison.OrdinalIgnoreCase))
                 {
-                    await HandBackAsync(() => client.ReleaseAsync(pairing, assignment.LeaseId, CancellationToken.None), cancellationToken);
+                    await HandBackAsync(assignment, () => client.ReleaseAsync(pairing, assignment.LeaseId, CancellationToken.None), cancellationToken);
                     return new JobOutcome(assignment.JobId, false,
                         "The source did not arrive intact (hash mismatch), so it was not encoded.");
                 }
@@ -215,7 +221,7 @@ public sealed class JobRunner(
                     pairing, assignment, firstStep, scratch, source, cancellationToken);
                 if (settled.Arguments is not { Count: > 0 } chosen)
                 {
-                    await HandBackAsync(() => client.ReleaseAsync(pairing, assignment.LeaseId, CancellationToken.None), cancellationToken);
+                    await HandBackAsync(assignment, () => client.ReleaseAsync(pairing, assignment.LeaseId, CancellationToken.None), cancellationToken);
                     return new JobOutcome(assignment.JobId, false, settled.Reason ?? "The search chose no quality.");
                 }
 
@@ -233,7 +239,7 @@ public sealed class JobRunner(
 
             if (!File.Exists(candidate))
             {
-                await HandBackAsync(() => client.ReleaseAsync(pairing, assignment.LeaseId, CancellationToken.None), cancellationToken);
+                await HandBackAsync(assignment, () => client.ReleaseAsync(pairing, assignment.LeaseId, CancellationToken.None), cancellationToken);
                 return new JobOutcome(assignment.JobId, false,
                     "FFmpeg reported success but produced no candidate file.");
             }
@@ -341,26 +347,26 @@ public sealed class JobRunner(
         {
             // The helper may outlive a crashed native parent. Its surviving control channel
             // returns the lease before exit; stopping is not an opinion about the media file.
-            await HandBackAsync(() => client.ReleaseForInterruptionAsync(pairing, assignment.LeaseId, CancellationToken.None), cancellationToken);
+            await HandBackAsync(assignment, () => client.ReleaseForInterruptionAsync(pairing, assignment.LeaseId, CancellationToken.None), cancellationToken);
             return new(assignment.JobId, false, "Native work was interrupted; the server acknowledged the hand-back.");
         }
         catch (SidecarException exception) when (exception.CapacityBlocked)
         {
             // Server staging storage or local capacity is exhausted; hand the lease back via
             // /capacity-unavailable so partial staging is freed without recording a refusal opinion.
-            await HandBackAsync(() => client.ReleaseForCapacityAsync(pairing, assignment.LeaseId, CancellationToken.None), cancellationToken);
+            await HandBackAsync(assignment, () => client.ReleaseForCapacityAsync(pairing, assignment.LeaseId, CancellationToken.None), cancellationToken);
             return new JobOutcome(assignment.JobId, false, exception.Message, CapacityBlocked: true);
         }
         catch (SidecarException exception)
         {
             // The lease is gone, or the server refused the result. Giving it back is best effort:
             // if the lease has lapsed the server has already reclaimed it anyway.
-            await HandBackAsync(() => client.ReleaseAsync(pairing, assignment.LeaseId, CancellationToken.None), cancellationToken);
+            await HandBackAsync(assignment, () => client.ReleaseAsync(pairing, assignment.LeaseId, CancellationToken.None), cancellationToken);
             return new JobOutcome(assignment.JobId, false, exception.Message);
         }
         catch (Exception error) when (nativeSearch && error is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
         {
-            await HandBackAsync(() => client.ReleaseForCapacityAsync(pairing, assignment.LeaseId, CancellationToken.None), cancellationToken);
+            await HandBackAsync(assignment, () => client.ReleaseForCapacityAsync(pairing, assignment.LeaseId, CancellationToken.None), cancellationToken);
             return new(assignment.JobId, false, "The native workspace or tools became unavailable; the original was kept.", CapacityBlocked: true);
         }
         finally
@@ -396,7 +402,7 @@ public sealed class JobRunner(
         // nobody wrote. See AssignmentCommand.
         if (AssignmentCommand.Refuse(encodeArguments, assignment.OutputExtension, allowLinuxDevices) is { } refused)
         {
-            await HandBackAsync(() => client.ReleaseAsync(pairing, assignment.LeaseId, CancellationToken.None), cancellationToken);
+            await HandBackAsync(assignment, () => client.ReleaseAsync(pairing, assignment.LeaseId, CancellationToken.None), cancellationToken);
             return new JobOutcome(assignment.JobId, false, $"The encode command was refused. {refused.Reason}");
         }
 
@@ -425,7 +431,7 @@ public sealed class JobRunner(
 
         if (!result.Succeeded)
         {
-            await HandBackAsync(() => client.ReleaseAfterFailureAsync(pairing, assignment.LeaseId,
+            await HandBackAsync(assignment, () => client.ReleaseAfterFailureAsync(pairing, assignment.LeaseId,
                 $"FFmpeg exited with code {result.ExitCode}.\n{result.ErrorTail}", CancellationToken.None), cancellationToken);
             return new JobOutcome(assignment.JobId, false,
                 $"FFmpeg exited with code {result.ExitCode}. {FirstLine(result.ErrorTail)}");
@@ -515,14 +521,14 @@ public sealed class JobRunner(
         var problem = result.Error ?? "Super-resolution failed.";
         if (result.OutOfSpace && upscaled == 0)
         {
-            await HandBackAsync(() => client.ReleaseForCapacityAsync(pairing, assignment.LeaseId, CancellationToken.None), cancellationToken);
+            await HandBackAsync(assignment, () => client.ReleaseForCapacityAsync(pairing, assignment.LeaseId, CancellationToken.None), cancellationToken);
             return new JobOutcome(assignment.JobId, false, problem, CapacityBlocked: true);
         }
         // A capacity return is offered again every ten minutes. A film that outgrew its estimate would then
         // fetch the source and spend the same hours on the GPU each time, so this counts as a failure: the
         // wait grows with every one, and three workers failing it ends the offers.
         if (result.OutOfSpace) problem = $"The working space ran out after {upscaled} upscaled pictures. {problem}";
-        await HandBackAsync(() => client.ReleaseAfterFailureAsync(pairing, assignment.LeaseId, $"{problem}\n{Tail(result.Log)}", CancellationToken.None), cancellationToken);
+        await HandBackAsync(assignment, () => client.ReleaseAfterFailureAsync(pairing, assignment.LeaseId, $"{problem}\n{Tail(result.Log)}", CancellationToken.None), cancellationToken);
         return new JobOutcome(assignment.JobId, false, problem);
     }
 
@@ -1000,7 +1006,7 @@ public sealed class JobRunner(
         {
             try
             {
-                return await ServerRetry.RunAsync(async () => { await send(token); return true; }, _retryPause, _leaseLifetime, SayWaiting, token);
+                return await ServerRetry.RunAsync(async () => { await send(token); return true; }, _retryPause, _leaseLifetime, ServerRetry.SayWaiting, token);
             }
             catch (SidecarException problem) when (unsent is not null)
             {
@@ -1009,37 +1015,12 @@ public sealed class JobRunner(
             }
         });
 
-    /// <summary>
-    /// Hands the job back, waiting for a server that is away for as long as it could still be holding the
-    /// job for this worker. After that the lease has lapsed and the server has taken the job back by
-    /// itself. Only a hand-back cut short because this worker is stopping is an error.
-    /// </summary>
-    private async Task HandBackAsync(Func<Task> release, CancellationToken stopping)
-    {
-        var started = Stopwatch.GetTimestamp();
-        for (var waited = false; ; waited = true)
-        {
-            try
-            {
-                await release();
-                return;
-            }
-            catch (Exception problem) when (ServerRetry.MayPass(problem) && !stopping.IsCancellationRequested)
-            {
-                if (!waited) SayWaiting(problem.Message);
-                if (Stopwatch.GetElapsedTime(started) >= _leaseLifetime)
-                {
-                    JobLogWriter.Say("connection", "The server was away for longer than it holds a job, so the job could not be handed back", JobLogLevel.Warning);
-                    return;
-                }
-            }
-            // Stopping ends the wait, not the hand-back: it gets one more try.
-            await Task.Delay(_retryPause, stopping).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
-        }
-    }
+    /// <summary>Hands the job back while the server could still be holding it, which is counted from when the lease was last heard of.</summary>
+    private Task HandBackAsync(Assignment assignment, Func<Task> release, CancellationToken stopping) =>
+        ServerRetry.HandBackAsync(release, stopping, _leaseLifetime - SinceHeard(assignment), _retryPause);
 
-    private static void SayWaiting(string why) =>
-        JobLogWriter.Say("connection", $"The server did not answer and will be asked again: {why}", JobLogLevel.Warning);
+    private TimeSpan SinceHeard(Assignment assignment) =>
+        _lastHeard.TryGetValue(assignment.LeaseId, out var heard) ? Stopwatch.GetElapsedTime(heard) : TimeSpan.Zero;
 
     /// <summary>
     /// Runs one stage while keeping the lease alive, and stops the stage the moment the lease is
@@ -1066,7 +1047,6 @@ public sealed class JobRunner(
         var window = _leaseLifetime;
         var renewing = Task.Run(async () =>
         {
-            var lastRenewed = DateTimeOffset.UtcNow;
             var outOfTouch = false;
             while (!stageCancelled.IsCancellationRequested)
             {
@@ -1077,7 +1057,7 @@ public sealed class JobRunner(
                     await client.RenewAsync(
                         pairing, assignment.LeaseId, stage, encodedSeconds?.Invoke(), load(),
                         stageCancelled.Token);
-                    lastRenewed = DateTimeOffset.UtcNow;
+                    _lastHeard[assignment.LeaseId] = Stopwatch.GetTimestamp();
                     if (outOfTouch) JobLogWriter.Say("connection", "Back in touch with the server");
                     outOfTouch = false;
                     continue;
@@ -1106,7 +1086,7 @@ public sealed class JobRunner(
                     // has now been since one landed does.
                 }
 
-                if (DateTimeOffset.UtcNow - lastRenewed >= window)
+                if (SinceHeard(assignment) >= window)
                 {
                     await stageCancelled.CancelAsync();
                     return;
