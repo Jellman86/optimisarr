@@ -1614,10 +1614,13 @@ public struct JobRunner: WorkExecutor {
         let handle = try FileHandle(forReadingFrom: file)
         defer { try? handle.close() }
         var hasher = SHA256()
-        while let chunk = try handle.read(upToCount: 1 << 20), !chunk.isEmpty {
+        // FileHandle leaves each chunk to an autorelease pool, which would otherwise keep them all until the film was read.
+        while try autoreleasepool(invoking: {
+            guard let chunk = try handle.read(upToCount: 1 << 20), !chunk.isEmpty else { return false }
             try Task.checkCancellation()
             hasher.update(data: chunk)
-        }
+            return true
+        }) {}
         return hasher.finalize().map { String(format: "%02x", $0) }.joined()
     }
 

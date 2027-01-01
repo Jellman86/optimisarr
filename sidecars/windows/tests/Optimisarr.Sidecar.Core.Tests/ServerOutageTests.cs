@@ -207,7 +207,7 @@ public sealed class ServerOutageTests : IDisposable
         async Task<string> UntilRenewed(string path, CancellationToken token)
         {
             read.Add(Path.GetFileName(path));
-            for (var renewed = Calls("/renew"); Calls("/renew") == renewed;) await Task.Delay(20, token);
+            for (var renewed = Volatile.Read(ref _server.RenewCalls); Volatile.Read(ref _server.RenewCalls) == renewed;) await Task.Delay(20, token);
             return await JobTransfer.HashAsync(path, token);
         }
 
@@ -216,6 +216,18 @@ public sealed class ServerOutageTests : IDisposable
 
         Assert.True(outcome.Delivered, outcome.Detail);
         Assert.Equal(["source", "candidate.mkv"], read);
+    }
+
+    [Fact]
+    public async Task A_candidate_checked_without_scores_is_read_in_a_stage_that_renews()
+    {
+        var reads = new StageReads();
+
+        var outcome = await Runner(hash: reads.HashAsync).RunAsync(Pairing(), Job(strict: true), CancellationToken.None);
+
+        Assert.True(outcome.Delivered, outcome.Detail);
+        Assert.Equal(["source", "candidate.mkv"], reads.Names);
+        reads.AssertEachHadItsOwnStage();
     }
 
     [Fact]

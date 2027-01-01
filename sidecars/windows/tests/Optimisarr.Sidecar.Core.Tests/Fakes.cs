@@ -312,3 +312,27 @@ internal sealed class FakeMeasuringTranscoder(
         return value.Replace(@"\\:", ":", StringComparison.Ordinal).Replace('/', Path.DirectorySeparatorChar);
     }
 }
+
+/// <summary>
+/// Records the whole-file reads of a job. A stage that renews the lease gives its work a token of its own and ends
+/// it with the stage, so a read left outside one is seen at once, without waiting seconds for a renewal.
+/// </summary>
+internal sealed class StageReads
+{
+    private readonly List<(string Name, CancellationToken Stage)> _reads = [];
+
+    public IEnumerable<string> Names => _reads.Select(read => read.Name);
+
+    public Task<string> HashAsync(string path, CancellationToken token)
+    {
+        Assert.False(token.IsCancellationRequested);
+        _reads.Add((Path.GetFileName(path), token));
+        return JobTransfer.HashAsync(path, token);
+    }
+
+    public void AssertEachHadItsOwnStage()
+    {
+        Assert.All(_reads, read => Assert.True(read.Stage.IsCancellationRequested, $"{read.Name} was read outside a renewing stage"));
+        Assert.Equal(_reads.Count, _reads.Select(read => read.Stage).Distinct().Count());
+    }
+}
