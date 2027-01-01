@@ -1,0 +1,255 @@
+using System.Net;
+using System.Security.Cryptography;
+using System.Text;
+using Optimisarr.Core.Workers;
+using Optimisarr.Sidecar.Core.Session;
+
+namespace Optimisarr.Sidecar.Core.Tests;
+
+/// <summary>
+/// A server that restarts just as a worker has something to tell it. The server holds the job for five
+/// minutes, so nothing finished in that time may be thrown away because one request went unanswered.
+/// </summary>
+public sealed class ServerOutageTests : IDisposable
+{
+    private static readonly byte[] Source = Encoding.UTF8.GetBytes("source-bytes");
+    private readonly string _scratch = Path.Combine(Path.GetTempPath(), "optimisarr-outage", Guid.NewGuid().ToString("N"));
+    private readonly FakeWorkerServer _server = new(Source, Convert.ToHexString(SHA256.HashData(Source)).ToLowerInvariant());
+
+    public ServerOutageTests() => Directory.CreateDirectory(_scratch);
+
+    public void Dispose() => Directory.Delete(_scratch, recursive: true);
+
+    private static StoredPairing Pairing() => new("https://server.example.com", "secret", 7);
+
+    private static readonly IReadOnlyList<string> Encode = ["-i", "{{input}}", "-c:v", "hevc_nvenc", "{{output}}.mkv"];
+
+    private static QualityRequirement Quality(bool measure) => new(measure, "vmaf_v0.6.1", 1, false, 85, 70, !measure ? [] :
+        [["-i", "{{distorted}}", "-i", "{{reference}}", "-lavfi", "[0:v]null[d];[1:v]null[r];[d][r]libvmaf=log_path={{log}}:shortest=1", "-f", "null", "-"]]);
+
+    private static Assignment Job(bool measure = false, bool search = false, bool strict = false, long? maximum = null, long? minimum = null) => new(
+        LeaseId: Guid.NewGuid(), JobId: 12, Title: "A film", SourceBytes: Source.Length, VideoEncoder: "hevc_nvenc", Vmaf: "Cpu",
+        ExpiresUtc: DateTimeOffset.UtcNow.AddMinutes(5), RenewWithinSeconds: 120, Arguments: Encode, OutputExtension: ".mkv", Quality: Quality(measure),
+        Search: search ? new Session.AdaptiveSearchStep(24, [Encode], Quality(measure: true)) : null,
+        FullVerification: strict ? new RemoteVerificationContract(1, Guid.NewGuid(), false) : null,
+        MaxCandidateBytes: maximum, MinCandidateBytes: minimum);
+
+    private JobRunner Runner(int exitCode = 0, TimeSpan? leaseLifetime = null)
+    {
+        var http = new HttpClient(_server);
+        var pause = TimeSpan.FromMilliseconds(1);
+        return new JobRunner(new SidecarClient(http), new JobTransfer(http, pause), new FakeMeasuringTranscoder(exitCode, errorTail: "No space on the encoder")
+            { WriteVmafLogs = true }, Path.Combine(_scratch, "ffmpeg"), _scratch, () => null, leaseLifetime: leaseLifetime, retryPause: pause);
+    }
+
+    private int Calls(string path) => _server.Calls.Count(call => call.EndsWith(path, StringComparison.Ordinal));
+
+    [Theory]
+    [MemberData(nameof(CallsThatAStageEndsWith))]
+    public async Task A_stage_that_ends_while_the_server_is_away_still_gets_its_answer(string call, HttpStatusCode away)
+    {
+        _server.Away[call] = 3;
+        _server.AwayStatus = away;
+        _server.SearchDirection = """{"selectedQuality":24,"arguments":["-i","{{input}}","-c:v","hevc_nvenc","{{output}}.mkv"]}""";
+        var job = Job(measure: call == "/quality", search: call == "/quality-probe", strict: call == "/verification",
+            maximum: call == "/size-budget-exceeded" ? 1 : null, minimum: call == "/size-budget-undershot" ? 1_000_000 : null);
+
+        var outcome = await Runner().RunAsync(Pairing(), job, CancellationToken.None);
+
+        Assert.Equal(0, _server.Away[call]);
+        Assert.True(Calls(call) >= 4, $"asked {Calls(call)} time(s)");
+        Assert.False(_server.Released, outcome.Detail);
+        if (call.StartsWith("/size-budget", StringComparison.Ordinal))
+        {
+            Assert.Contains("byte", outcome.Detail);
+            return;
+        }
+        Assert.True(outcome.Delivered, outcome.Detail);
+        Assert.Equal("encoded-bytes", Encoding.UTF8.GetString(_server.Delivered));
+        if (call == "/quality") Assert.NotNull(_server.QualityBody);
+    }
+
+    public static TheoryData<string, HttpStatusCode> CallsThatAStageEndsWith()
+    {
+        var data = new TheoryData<string, HttpStatusCode>();
+        foreach (var call in (string[])["/source", "/quality-probe", "/quality", "/verification", "/size-budget-exceeded", "/size-budget-undershot",
+            "/result/offset", "/result", "/result/complete"])
+        {
+            data.Add(call, HttpStatusCode.BadGateway);
+            // Some proxies have no route to a container that is restarting, and say so with their own 404.
+            data.Add(call, HttpStatusCode.NotFound);
+        }
+        return data;
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.BadGateway)]
+    [InlineData(HttpStatusCode.NotFound)]
+    public async Task A_job_that_fails_while_the_server_is_away_is_handed_back_with_its_reason(HttpStatusCode away)
+    {
+        _server.Away["/release"] = 3;
+        _server.AwayStatus = away;
+
+        var outcome = await Runner(exitCode: 1).RunAsync(Pairing(), Job(), CancellationToken.None);
+
+        Assert.True(_server.Released);
+        Assert.Contains("No space on the encoder", _server.ReleaseBody);
+        Assert.Contains("FFmpeg exited with code 1", outcome.Detail);
+    }
+
+    [Fact]
+    public async Task A_hand_back_the_server_never_hears_is_over_once_it_cannot_still_hold_the_job()
+    {
+        // An exception here marks the result as unacknowledged, which blocks a planned shutdown until a restart.
+        _server.Away["/release"] = int.MaxValue;
+
+        var outcome = await Runner(exitCode: 1, leaseLifetime: TimeSpan.FromMilliseconds(200)).RunAsync(Pairing(), Job(), CancellationToken.None);
+
+        Assert.True(Calls("/release") > 1);
+        Assert.Contains("FFmpeg exited with code 1", outcome.Detail);
+    }
+
+    [Fact]
+    public async Task A_hand_back_cut_short_by_stopping_the_worker_is_not_reported_as_heard()
+    {
+        _server.Away["/release"] = int.MaxValue;
+        using var stopping = new CancellationTokenSource(TimeSpan.FromMilliseconds(500));
+
+        await Assert.ThrowsAnyAsync<Exception>(() => Runner(exitCode: 1).RunAsync(Pairing(), Job(), stopping.Token).WaitAsync(TimeSpan.FromSeconds(20)));
+
+        Assert.False(_server.Released);
+    }
+
+    [Fact]
+    public async Task A_job_the_server_has_already_taken_back_leaves_nothing_to_hand_back()
+    {
+        _server.ReleaseStatus = HttpStatusCode.Conflict;
+
+        var outcome = await Runner(exitCode: 1).RunAsync(Pairing(), Job(), CancellationToken.None);
+
+        Assert.Equal(1, Calls("/release"));
+        Assert.Contains("FFmpeg exited with code 1", outcome.Detail);
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.InternalServerError)]
+    [InlineData(HttpStatusCode.Forbidden)]
+    [InlineData(HttpStatusCode.UnprocessableEntity)]
+    public async Task Scores_that_cannot_be_sent_do_not_stop_a_server_that_measures_for_itself(HttpStatusCode status)
+    {
+        _server.QualityStatus = status;
+
+        var outcome = await Runner(leaseLifetime: TimeSpan.FromMilliseconds(200)).RunAsync(Pairing(), Job(measure: true), CancellationToken.None);
+
+        Assert.True(outcome.Delivered, outcome.Detail);
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.InternalServerError)]
+    [InlineData(HttpStatusCode.Forbidden)]
+    [InlineData(HttpStatusCode.UnprocessableEntity)]
+    public async Task Scores_that_cannot_be_sent_hand_the_job_back_to_a_server_that_leaves_measuring_to_its_workers(HttpStatusCode status)
+    {
+        // Delivered without its scores, the file would fail on a server that never measures it itself.
+        _server.QualityStatus = status;
+
+        var outcome = await Runner(leaseLifetime: TimeSpan.FromMilliseconds(200)).RunAsync(Pairing(), Job(measure: true, strict: true), CancellationToken.None);
+
+        Assert.False(outcome.Delivered);
+        Assert.Empty(_server.Delivered);
+        Assert.True(_server.Released);
+    }
+
+    [Fact]
+    public async Task A_lease_the_server_ends_stops_the_wait_for_an_answer()
+    {
+        _server.Away["/verification"] = int.MaxValue;
+        _server.RenewStatus = HttpStatusCode.Conflict;
+        _server.RenewCode = "worker.lease.notHeld";
+
+        var outcome = await Runner().RunAsync(Pairing(), Job(strict: true) with { RenewWithinSeconds = 1 }, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(30));
+
+        Assert.False(outcome.Delivered);
+        Assert.Empty(_server.Delivered);
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.NotFound)]
+    [InlineData(HttpStatusCode.Conflict)]
+    [InlineData(HttpStatusCode.Unauthorized)]
+    public async Task A_source_the_server_itself_refuses_is_not_asked_for_again(HttpStatusCode status)
+    {
+        using var http = new HttpClient(new Answers(_ => new HttpResponseMessage(status)
+            { Content = new StringContent("""{"code":"worker.source.missing","error":"Gone."}""", Encoding.UTF8, "application/json") }));
+
+        var problem = await Assert.ThrowsAsync<SidecarException>(() => new JobTransfer(http, TimeSpan.FromMilliseconds(1))
+            .FetchSourceAsync(Pairing(), Guid.NewGuid(), Path.Combine(_scratch, "source")).WaitAsync(TimeSpan.FromSeconds(10)));
+
+        Assert.False(problem.Recoverable);
+    }
+
+    [Fact]
+    public async Task A_download_cut_off_part_way_carries_on_from_what_has_arrived()
+    {
+        var asked = new List<long?>();
+        using var http = new HttpClient(new Answers(request =>
+        {
+            var from = request.Headers.Range?.Ranges.Single().From;
+            asked.Add(from);
+            var response = new HttpResponseMessage(from is null ? HttpStatusCode.OK : HttpStatusCode.PartialContent)
+            {
+                Content = from is null ? new StreamContent(new CutOff(Source[..5])) : new ByteArrayContent(Source[(int)from..]),
+            };
+            response.Headers.Add("X-Optimisarr-Source-Sha256", "declared");
+            return response;
+        }));
+        var destination = Path.Combine(_scratch, "source");
+
+        var hash = await new JobTransfer(http, TimeSpan.FromMilliseconds(1)).FetchSourceAsync(Pairing(), Guid.NewGuid(), destination);
+
+        Assert.Equal([null, 5], asked);
+        Assert.Equal(Source, await File.ReadAllBytesAsync(destination));
+        Assert.Equal("declared", hash);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_download_is_given_up_only_when_nothing_new_has_arrived_for_as_long_as_the_server_holds_a_job(bool moves)
+    {
+        // Hours of a large film can be cut off more than once. Only the time since the last new byte counts.
+        using var http = new HttpClient(new Answers(request =>
+        {
+            var from = (int)(request.Headers.Range?.Ranges.Single().From ?? 0);
+            return new HttpResponseMessage(from == 0 ? HttpStatusCode.OK : HttpStatusCode.PartialContent)
+            {
+                Content = from + 1 == Source.Length ? new ByteArrayContent(Source[from..]) : new StreamContent(new CutOff(moves ? [Source[from]] : [])),
+            };
+        }));
+        var destination = Path.Combine(_scratch, "source");
+        var fetch = new JobTransfer(http, TimeSpan.FromMilliseconds(40), retryLimit: TimeSpan.FromMilliseconds(100))
+            .FetchSourceAsync(Pairing(), Guid.NewGuid(), destination).WaitAsync(TimeSpan.FromSeconds(20));
+
+        if (moves)
+        {
+            await fetch;
+            Assert.Equal(Source, await File.ReadAllBytesAsync(destination));
+        }
+        else
+        {
+            await Assert.ThrowsAsync<SidecarException>(() => fetch);
+        }
+    }
+
+    private sealed class Answers(Func<HttpRequestMessage, HttpResponseMessage> answer) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) => Task.FromResult(answer(request));
+    }
+
+    /// <summary>A response whose connection drops once these bytes have been read.</summary>
+    private sealed class CutOff(byte[] bytes) : MemoryStream(bytes)
+    {
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default) =>
+            Position < Length ? base.ReadAsync(buffer, cancellationToken) : throw new HttpIOException(HttpRequestError.ResponseEnded);
+    }
+}

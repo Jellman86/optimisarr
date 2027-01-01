@@ -7,6 +7,9 @@ namespace Optimisarr.Sidecar.Core.Session;
 /// <summary>Consumes server-selected probes and checks every direction against the claim and the actual raw evidence.</summary>
 public static class PerceptualSearchSession
 {
+    /// <summary>Enough, at no more than fifteen seconds apart, to outlast a server away for as long as it holds a job.</summary>
+    internal const int MaximumReports = 24;
+
     public static async Task<PerceptualSearchDirection> RunAsync(RemotePerceptualSearchStep first,
         IReadOnlyList<string> assignedArguments, string sourceHash,
         Func<RemotePerceptualSearchStep, CancellationToken, Task<RemotePerceptualProbeReport>> measure,
@@ -80,10 +83,10 @@ public static class PerceptualSearchSession
         {
             token.ThrowIfCancellationRequested();
             try { return await report(evidence, token); }
-            catch (SidecarException error) when (error.Recoverable && attempt < 4)
+            catch (SidecarException error) when (error.Recoverable && attempt < MaximumReports - 1)
             {
                 if (wait is not null) await wait(attempt, token);
-                else await Task.Delay(TimeSpan.FromSeconds(1 << attempt), token);
+                else await Task.Delay(TimeSpan.FromSeconds(Math.Min(15, 1 << attempt)), token);
             }
         }
     }

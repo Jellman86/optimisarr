@@ -61,7 +61,7 @@ public sealed class CandidateMeasurementTests : IDisposable
 
     private (FakeWorkerServer Server, JobRunner Runner, FakeMeasuringTranscoder Transcoder) Build(
         string? probeOutput = LeadProbe, bool writeLogs = true, HttpStatusCode quality = HttpStatusCode.OK,
-        string? measurementFfmpeg = null, TimeSpan? answerLimit = null)
+        string? measurementFfmpeg = null, TimeSpan? answerLimit = null, TimeSpan? leaseLifetime = null)
     {
         var server = new FakeWorkerServer(SourceBytes, Sha256(SourceBytes)) { QualityStatus = quality };
         var http = new HttpClient(server) { Timeout = answerLimit ?? TimeSpan.FromSeconds(100) };
@@ -72,7 +72,7 @@ public sealed class CandidateMeasurementTests : IDisposable
         };
         var runner = new JobRunner(
             new SidecarClient(http), new JobTransfer(http), transcoder,
-            FfmpegBesideAProbe(), _scratch, () => null, measurementFfmpegPath: measurementFfmpeg);
+            FfmpegBesideAProbe(), _scratch, () => null, measurementFfmpegPath: measurementFfmpeg, leaseLifetime: leaseLifetime);
         return (server, runner, transcoder);
     }
 
@@ -329,7 +329,7 @@ public sealed class CandidateMeasurementTests : IDisposable
     [Fact]
     public async Task A_server_that_never_answers_the_evidence_still_gets_its_candidate()
     {
-        var (server, runner, _) = Build(answerLimit: TimeSpan.FromSeconds(1));
+        var (server, runner, _) = Build(answerLimit: TimeSpan.FromSeconds(1), leaseLifetime: TimeSpan.FromSeconds(2));
         server.QualityUnanswered = true;
 
         var outcome = await runner.RunAsync(Pairing(), Measured(), CancellationToken.None);

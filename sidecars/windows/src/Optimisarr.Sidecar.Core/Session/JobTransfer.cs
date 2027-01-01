@@ -20,7 +20,8 @@ namespace Optimisarr.Sidecar.Core.Session;
 public sealed class JobTransfer(
     HttpClient http,
     TimeSpan? retryPause = null,
-    int maxInsufficientStorageAttempts = 5)
+    int maxInsufficientStorageAttempts = 5,
+    TimeSpan? retryLimit = null)
 {
     private const string SourceHashHeader = "X-Optimisarr-Source-Sha256";
     private const string CandidateHashHeader = "X-Optimisarr-Candidate-Sha256";
@@ -29,20 +30,31 @@ public sealed class JobTransfer(
     /// <summary>How much is sent per request. Small enough that a dropped connection costs little.</summary>
     private const int ChunkBytes = 8 * 1024 * 1024;
 
-    private readonly TimeSpan _retryPause = retryPause ?? DefaultRetryPause;
+    private readonly TimeSpan _retryPause = retryPause ?? ServerRetry.DefaultPause;
+    private readonly TimeSpan _retryLimit = retryLimit ?? Optimisarr.Core.Workers.WorkerLease.Duration;
     private readonly int _maxInsufficientStorageAttempts = Math.Max(1, maxInsufficientStorageAttempts);
 
     /// <summary>
     /// Fetches the source for a held lease, resuming from whatever is already on disk, and returns
-    /// the hash the server declared for it.
+    /// the hash the server declared for it. Carries on after a server that went away part way.
     /// </summary>
-    public async Task<string?> FetchSourceAsync(
+    public Task<string?> FetchSourceAsync(
         StoredPairing pairing,
         Guid leaseId,
         string destination,
         IProgress<(long Received, long Total)>? progress = null,
         CancellationToken cancellationToken = default,
-        long? expectedBytes = null)
+        long? expectedBytes = null) =>
+        RetryingAsync("Receiving", () => FetchOnceAsync(pairing, leaseId, destination, progress, expectedBytes, cancellationToken), cancellationToken,
+            () => File.Exists(destination) ? new FileInfo(destination).Length : 0);
+
+    private async Task<string?> FetchOnceAsync(
+        StoredPairing pairing,
+        Guid leaseId,
+        string destination,
+        IProgress<(long Received, long Total)>? progress,
+        long? expectedBytes,
+        CancellationToken cancellationToken)
     {
         var already = File.Exists(destination) ? new FileInfo(destination).Length : 0;
         if (expectedBytes is <= 0 || expectedBytes is { } expected && already > expected)
@@ -73,9 +85,7 @@ public sealed class JobTransfer(
         {
             throw new SidecarException(
                 $"Fetching the source failed (HTTP {(int)response.StatusCode}).",
-                // A lease that has lapsed or been taken away is not worth retrying; anything else
-                // may simply be a server that blinked.
-                recoverable: response.StatusCode is not (HttpStatusCode.Conflict or HttpStatusCode.Forbidden));
+                recoverable: await SidecarClient.MayPassAsync(response, cancellationToken));
         }
 
         // A server that ignored the range header sends the whole file: start again rather than
@@ -107,7 +117,7 @@ public sealed class JobTransfer(
             while (true)
             {
                 var capacity = expectedBytes is { } limit && limit - received < buffer.Length ? (int)(limit - received) + 1 : buffer.Length;
-                read = await stream.ReadAsync(buffer.AsMemory(0, capacity), cancellationToken);
+                read = await ReadFromServerAsync(stream, buffer.AsMemory(0, capacity), cancellationToken);
                 if (read == 0) break;
                 if (expectedBytes is { } maximum && read > maximum - received)
                     throw new SidecarException("The source transfer exceeded its assigned byte budget.", recoverable: false);
@@ -120,6 +130,19 @@ public sealed class JobTransfer(
         }
 
         return DeclaredHash(response);
+    }
+
+    /// <summary>A dropped connection is the server's trouble. A full disk here raises the same exception, and is not.</summary>
+    private static async Task<int> ReadFromServerAsync(Stream stream, Memory<byte> buffer, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await stream.ReadAsync(buffer, cancellationToken);
+        }
+        catch (IOException problem)
+        {
+            throw new SidecarException($"The connection was lost while receiving the source: {problem.Message}", recoverable: true);
+        }
     }
 
     /// <summary>
@@ -143,7 +166,7 @@ public sealed class JobTransfer(
         candidateSha256 ??= await HashAsync(candidatePath, cancellationToken);
         var total = new FileInfo(candidatePath).Length;
         var offsetStorageFailures = 0;
-        var offset = await RetryingAsync(
+        var offset = await RetryingAsync("Sending",
             () => HeldBytesAsync(pairing, leaseId, () => ++offsetStorageFailures, () => offsetStorageFailures = 0, cancellationToken),
             cancellationToken);
 
@@ -162,7 +185,7 @@ public sealed class JobTransfer(
                 }
 
                 var storageFailures = 0;
-                var status = await RetryingAsync(
+                var status = await RetryingAsync("Sending",
                     async () =>
                     {
                         using var chunk = new HttpRequestMessage(
@@ -192,7 +215,7 @@ public sealed class JobTransfer(
                         }
 
                         storageFailures = 0;
-                        if (!response.IsSuccessStatusCode && WorthAnotherAttempt(response.StatusCode))
+                        if (await SidecarClient.MayPassAsync(response, cancellationToken))
                         {
                             throw new SidecarException(
                                 $"Delivering the candidate failed (HTTP {(int)response.StatusCode}).",
@@ -209,7 +232,7 @@ public sealed class JobTransfer(
                     // wins. It says what it actually holds, so seek there and carry on rather than
                     // failing the whole delivery over a resumable disagreement.
                     var resumeStorageFailures = 0;
-                    offset = await RetryingAsync(
+                    offset = await RetryingAsync("Sending",
                         () => HeldBytesAsync(pairing, leaseId, () => ++resumeStorageFailures, () => resumeStorageFailures = 0, cancellationToken),
                         cancellationToken);
                     file.Seek(offset, SeekOrigin.Begin);
@@ -228,7 +251,7 @@ public sealed class JobTransfer(
         }
 
         var completeStorageFailures = 0;
-        await RetryingAsync(
+        await RetryingAsync("Sending",
             async () =>
             {
                 using var complete = new HttpRequestMessage(
@@ -264,7 +287,7 @@ public sealed class JobTransfer(
                 // already on the server and only the word that says so is missing.
                 throw new SidecarException(
                     $"The server refused the delivered candidate (HTTP {(int)finished.StatusCode}).",
-                    recoverable: WorthAnotherAttempt(finished.StatusCode));
+                    recoverable: await SidecarClient.MayPassAsync(finished, cancellationToken));
             },
             cancellationToken);
     }
@@ -272,53 +295,10 @@ public sealed class JobTransfer(
     private static bool IsSuccess(HttpStatusCode status) =>
         (int)status is >= 200 and <= 299;
 
-    /// <summary>How long to wait before offering a restarting server the same bytes again.</summary>
-    private static readonly TimeSpan DefaultRetryPause = TimeSpan.FromSeconds(3);
-
-    /// <summary>
-    /// Repeats one step of the delivery until it succeeds, is refused for a reason worth
-    /// respecting, or the job is cancelled.
-    ///
-    /// <para>Cancellation is the bound, and it comes from the lease's renewal loop: once no
-    /// renewal has landed for as long as the server granted the lease for, the stage is cancelled
-    /// and this stops with it. There is one rule about how long work may go unwitnessed and it
-    /// lives there, not here.</para>
-    /// </summary>
-    private async Task<T> RetryingAsync<T>(
-        Func<Task<T>> step, CancellationToken cancellationToken)
-    {
-        for (var waited = false; ; waited = true)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            try
-            {
-                return await step();
-            }
-            catch (SidecarException problem) when (problem.Recoverable)
-            {
-                SayWaiting(waited, problem.Message);
-                await Task.Delay(_retryPause, cancellationToken);
-            }
-            catch (HttpRequestException problem)
-            {
-                SayWaiting(waited, problem.Message);
-                // The server is not answering at all, which is what a restart looks like from here
-                // before the proxy starts returning 502s.
-                await Task.Delay(_retryPause, cancellationToken);
-            }
-            catch (TaskCanceledException) when (!cancellationToken.IsCancellationRequested)
-            {
-                // A per-request timeout, not the job being cancelled.
-                await Task.Delay(_retryPause, cancellationToken);
-            }
-        }
-    }
-
-    /// <summary>Once for each step that has to wait, not once for every try.</summary>
-    private static void SayWaiting(bool alreadySaid, string why)
-    {
-        if (!alreadySaid) JobLogWriter.Say("transfer", $"Sending was interrupted and will be tried again: {why}", JobLogLevel.Warning);
-    }
+    /// <summary>Repeats one step of a transfer until it succeeds or is refused for a reason worth respecting.</summary>
+    private Task<T> RetryingAsync<T>(string doing, Func<Task<T>> step, CancellationToken cancellationToken, Func<long>? reached = null) =>
+        ServerRetry.RunAsync(step, _retryPause, _retryLimit,
+            why => JobLogWriter.Say("transfer", $"{doing} was interrupted and will be tried again: {why}", JobLogLevel.Warning), cancellationToken, reached);
 
     private async Task<long> HeldBytesAsync(
         StoredPairing pairing,
@@ -333,14 +313,6 @@ public sealed class JobTransfer(
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", pairing.Credential);
 
         using var response = await http.SendAsync(request, cancellationToken);
-        if (response.StatusCode == HttpStatusCode.NotFound)
-        {
-            resetStorageFailures();
-            // An older server offers no resumable delivery at all, so it holds nothing and the
-            // whole file goes up. That is the one honest zero.
-            return 0;
-        }
-
         if (response.StatusCode == HttpStatusCode.InsufficientStorage)
         {
             if (recordStorageFailure() >= _maxInsufficientStorageAttempts)
@@ -364,7 +336,7 @@ public sealed class JobTransfer(
             // beginning — tens of gigabytes, over a question that was never answered.
             throw new SidecarException(
                 $"The server would not say how much of the candidate it holds (HTTP {(int)response.StatusCode}).",
-                recoverable: WorthAnotherAttempt(response.StatusCode));
+                recoverable: await SidecarClient.MayPassAsync(response, cancellationToken));
         }
 
         var body = await response.Content.ReadAsStringAsync(cancellationToken);
@@ -372,21 +344,6 @@ public sealed class JobTransfer(
         var held = document.RootElement.TryGetProperty("bytes", out var bytes) ? bytes.GetInt64() : 0;
         return held;
     }
-
-    /// <summary>
-    /// Whether a failed delivery attempt is worth making again against the same lease.
-    ///
-    /// <para>A restarting container answers 502 through its proxy for a few seconds. Delivery is
-    /// resumable — the server says how much it holds — so a blink costs a pause and nothing else.
-    /// Terminal client/protocol refusals (including 413 Payload Too Large) must never retry.</para>
-    /// </summary>
-    private static bool WorthAnotherAttempt(HttpStatusCode status) =>
-        status is not (HttpStatusCode.Conflict
-            or HttpStatusCode.Forbidden
-            or HttpStatusCode.Unauthorized
-            or HttpStatusCode.NotFound
-            or HttpStatusCode.BadRequest
-            or HttpStatusCode.RequestEntityTooLarge);
 
     private static string? DeclaredHash(HttpResponseMessage response) =>
         response.Headers.TryGetValues(SourceHashHeader, out var values)
