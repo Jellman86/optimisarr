@@ -43,8 +43,9 @@ public sealed class JobTransfer(
 
     /// <summary>
     /// A client for whole films. It has no time limit, because the server may read a film from end to end
-    /// before it answers. The connection is checked instead, so a machine that lost its power or its
-    /// network ends the wait after a minute, and one that is busy does not.
+    /// before it answers. The connection is checked instead, so waiting for a machine that lost its power or
+    /// its network ends after about a minute, and waiting for a busy one does not. Bytes still being sent are
+    /// not covered: the system sends those again by itself, and a machine that has restarted refuses them.
     /// </summary>
     public static HttpClient CreateClient() => new(new SocketsHttpHandler
     {
@@ -72,7 +73,9 @@ public sealed class JobTransfer(
         socket.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.KeepAlive, true);
         socket.SetSocketOption(SocketOptionLevel.Tcp, SocketOptionName.TcpKeepAliveTime, 30);
         socket.SetSocketOption(SocketOptionLevel.Tcp, SocketOptionName.TcpKeepAliveInterval, 10);
-        socket.SetSocketOption(SocketOptionLevel.Tcp, SocketOptionName.TcpKeepAliveRetryCount, 3);
+        // Windows Server 2016 is older than this option and keeps its own count of ten.
+        if (!OperatingSystem.IsWindows() || OperatingSystem.IsWindowsVersionAtLeast(10, 0, 15063))
+            socket.SetSocketOption(SocketOptionLevel.Tcp, SocketOptionName.TcpKeepAliveRetryCount, 3);
         return socket;
     }
 
