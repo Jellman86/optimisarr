@@ -395,7 +395,7 @@ public sealed class SidecarClient(HttpClient http, JobLogSpool? log = null, Devi
             using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, deadline.Token);
             if (response.StatusCode != HttpStatusCode.OK)
                 throw new SidecarException($"Reporting a perceptual measurement failed (HTTP {(int)response.StatusCode}).",
-                    recoverable: (int)response.StatusCode >= 500 || response.StatusCode is HttpStatusCode.RequestTimeout or HttpStatusCode.TooManyRequests);
+                    recoverable: await MayPassAsync(response, deadline.Token));
             const int maximum = 64 * 1024;
             if (response.Content.Headers.ContentLength > maximum)
                 throw new SidecarException("The perceptual search response exceeds its read budget.", recoverable: false);
@@ -459,7 +459,7 @@ public sealed class SidecarClient(HttpClient http, JobLogSpool? log = null, Devi
                 HttpStatusCode.Forbidden => "That lease belongs to another worker.",
                 _ => $"Reporting a measurement failed (HTTP {(int)response.StatusCode}).",
             },
-            recoverable: false);
+            recoverable: await MayPassAsync(response, cancellationToken));
     }
 
     public async Task ReportVerificationAsync(
@@ -474,17 +474,17 @@ public sealed class SidecarClient(HttpClient http, JobLogSpool? log = null, Devi
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", pairing.Credential);
         using var response = await http.SendAsync(request, cancellationToken);
         if (!response.IsSuccessStatusCode)
-            throw new SidecarException($"Full verification evidence was refused (HTTP {(int)response.StatusCode}).", recoverable: false);
+            throw new SidecarException($"Full verification evidence was refused (HTTP {(int)response.StatusCode}).",
+                recoverable: await MayPassAsync(response, cancellationToken));
     }
 
     /// <summary>
     /// Offers the server this machine's measurement of the finished candidate, bound to both
     /// hashes so it can only ever be read as evidence about these exact bytes.
     ///
-    /// <para>An offer, not a claim. A refusal is not a job failure: the server simply measures for
-    /// itself, which is what it did before any worker could measure at all. So this reports the
-    /// outcome rather than throwing — a candidate that encoded perfectly well must not be handed
-    /// back because the server would not take a score for it.</para>
+    /// <para>An offer, not a claim. False when the server looked at the scores and declined them, which is
+    /// not a job failure: a candidate that encoded perfectly well must not be handed back because the
+    /// server would not take a score for it. Throws when the server never gave an answer.</para>
     /// </summary>
     public async Task<bool> ReportQualityAsync(
         StoredPairing pairing,
@@ -501,16 +501,14 @@ public sealed class SidecarClient(HttpClient http, JobLogSpool? log = null, Devi
         };
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", pairing.Credential);
 
-        try
+        using var response = await http.SendAsync(request, cancellationToken);
+        return response.StatusCode switch
         {
-            using var response = await http.SendAsync(request, cancellationToken);
-            return response.StatusCode == HttpStatusCode.OK;
-        }
-        // An offer the server never heard is one it did not accept.
-        catch (Exception error) when (error is HttpRequestException or OperationCanceledException && !cancellationToken.IsCancellationRequested)
-        {
-            return false;
-        }
+            HttpStatusCode.OK => true,
+            HttpStatusCode.BadRequest or HttpStatusCode.Conflict or HttpStatusCode.RequestEntityTooLarge => false,
+            _ => throw new SidecarException($"The quality evidence could not be sent (HTTP {(int)response.StatusCode}).",
+                recoverable: await MayPassAsync(response, cancellationToken)),
+        };
     }
 
     /// <summary>Gives a job back, so it returns to the queue at once rather than waiting to lapse.</summary>
@@ -542,8 +540,8 @@ public sealed class SidecarClient(HttpClient http, JobLogSpool? log = null, Devi
         }
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", pairing.Credential);
         using var response = await http.SendAsync(request, cancellationToken);
-        // Nothing is left to hand back once the job was removed on the server.
-        if (await LeaseWasRemovedAsync(response, cancellationToken)) return;
+        // Nothing is left to hand back once the job was removed on the server, or the lease has ended.
+        if (response.StatusCode == HttpStatusCode.Conflict || await LeaseWasRemovedAsync(response, cancellationToken)) return;
         // A shutdown request must distinguish an acknowledged hand-back from a lease that may
         // still be held. The runner preserves its original failure reason in the returned outcome.
         response.EnsureSuccessStatusCode();
@@ -559,7 +557,9 @@ public sealed class SidecarClient(HttpClient http, JobLogSpool? log = null, Devi
         };
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", pairing.Credential);
         using var response = await http.SendAsync(request, cancellationToken);
-        response.EnsureSuccessStatusCode();
+        if (!response.IsSuccessStatusCode)
+            throw new SidecarException($"Reporting an oversized result failed (HTTP {(int)response.StatusCode}).",
+                recoverable: await MayPassAsync(response, cancellationToken));
     }
 
     public async Task ReportSizeBudgetUndershotAsync(
@@ -572,7 +572,9 @@ public sealed class SidecarClient(HttpClient http, JobLogSpool? log = null, Devi
         };
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", pairing.Credential);
         using var response = await http.SendAsync(request, cancellationToken);
-        response.EnsureSuccessStatusCode();
+        if (!response.IsSuccessStatusCode)
+            throw new SidecarException($"Reporting an undersized result failed (HTTP {(int)response.StatusCode}).",
+                recoverable: await MayPassAsync(response, cancellationToken));
     }
 
     private sealed record HeartbeatResponse(
@@ -673,6 +675,14 @@ public sealed class SidecarClient(HttpClient http, JobLogSpool? log = null, Devi
     /// </summary>
     private static async Task<bool> LeaseWasRemovedAsync(HttpResponseMessage response, CancellationToken cancellationToken) =>
         response.StatusCode == HttpStatusCode.NotFound && await CodeAsync(response, cancellationToken) == "worker.lease.notFound";
+
+    /// <summary>
+    /// Whether the same request may be answered a little later: the server was away, or a proxy in front of
+    /// it answered in its place. The server's own 404 carries a code and is final.
+    /// </summary>
+    internal static async Task<bool> MayPassAsync(HttpResponseMessage response, CancellationToken cancellationToken) =>
+        ServerRetry.MayPass(response.StatusCode)
+        && (response.StatusCode != HttpStatusCode.NotFound || await CodeAsync(response, cancellationToken) is null);
 
     private static async Task<string?> CodeAsync(HttpResponseMessage response, CancellationToken cancellationToken)
     {

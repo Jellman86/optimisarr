@@ -99,7 +99,7 @@ public sealed class ConcurrentScratchAdmission(
             {
                 // Not the caller's token: a stopping service must still give the lease back now
                 // rather than leave the job stranded until it lapses.
-                await releaseForCapacity(pairing, assignment.LeaseId, CancellationToken.None);
+                await ServerRetry.HandBackAsync(() => releaseForCapacity(pairing, assignment.LeaseId, CancellationToken.None), token);
                 return new JobOutcome(assignment.JobId, Delivered: false, refusal!, CapacityBlocked: true);
             }
 

@@ -45,7 +45,7 @@ internal static class NativeHostExecutor
         }
         var assignment = request.Assignment!.Value.Deserialize<Assignment>(NativeHostProtocol.Json)!;
         using var control = new HttpClient { Timeout = TimeSpan.FromSeconds(20) };
-        using var transfers = new HttpClient { Timeout = Timeout.InfiniteTimeSpan };
+        using var transfers = JobTransfer.CreateClient();
         var client = new SidecarClient(control);
         var runtime = PerceptualJobRuntime.Native(request.FfmpegPath, freeMemory: () => request.GrantedMemoryBytes);
         bool? workspaceCreated = null, resourcesRetired = null;
