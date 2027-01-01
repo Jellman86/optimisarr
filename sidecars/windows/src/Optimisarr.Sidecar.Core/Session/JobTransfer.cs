@@ -21,7 +21,8 @@ public sealed class JobTransfer(
     HttpClient http,
     TimeSpan? retryPause = null,
     int maxInsufficientStorageAttempts = 5,
-    TimeSpan? retryLimit = null)
+    TimeSpan? retryLimit = null,
+    TimeSpan? longestSilence = null)
 {
     private const string SourceHashHeader = "X-Optimisarr-Source-Sha256";
     private const string CandidateHashHeader = "X-Optimisarr-Candidate-Sha256";
@@ -32,6 +33,11 @@ public sealed class JobTransfer(
 
     private readonly TimeSpan _retryPause = retryPause ?? ServerRetry.DefaultPause;
     private readonly TimeSpan _retryLimit = retryLimit ?? Optimisarr.Core.Workers.WorkerLease.Duration;
+    /// <summary>
+    /// How long a download may bring nothing. A server that lost its power never closes the connection, and
+    /// the lease is renewed again once it is back, so nothing else would end the wait. Asking again loses nothing.
+    /// </summary>
+    private readonly TimeSpan _longestSilence = longestSilence ?? TimeSpan.FromMinutes(1);
     private readonly int _maxInsufficientStorageAttempts = Math.Max(1, maxInsufficientStorageAttempts);
 
     /// <summary>
@@ -112,12 +118,13 @@ public sealed class JobTransfer(
         await using (var stream = await response.Content.ReadAsStreamAsync(cancellationToken))
         {
             var buffer = new byte[ChunkBytes];
+            using var silence = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             var received = appending ? already : 0;
             int read;
             while (true)
             {
                 var capacity = expectedBytes is { } limit && limit - received < buffer.Length ? (int)(limit - received) + 1 : buffer.Length;
-                read = await ReadFromServerAsync(stream, buffer.AsMemory(0, capacity), cancellationToken);
+                read = await ReadFromServerAsync(stream, buffer.AsMemory(0, capacity), silence, cancellationToken);
                 if (read == 0) break;
                 if (expectedBytes is { } maximum && read > maximum - received)
                     throw new SidecarException("The source transfer exceeded its assigned byte budget.", recoverable: false);
@@ -133,11 +140,19 @@ public sealed class JobTransfer(
     }
 
     /// <summary>A dropped connection is the server's trouble. A full disk here raises the same exception, and is not.</summary>
-    private static async Task<int> ReadFromServerAsync(Stream stream, Memory<byte> buffer, CancellationToken cancellationToken)
+    private async Task<int> ReadFromServerAsync(Stream stream, Memory<byte> buffer, CancellationTokenSource silence, CancellationToken cancellationToken)
     {
         try
         {
-            return await stream.ReadAsync(buffer, cancellationToken);
+            silence.CancelAfter(_longestSilence);
+            var read = await stream.ReadAsync(buffer, silence.Token);
+            // Writing to a slow disk is not the server's silence.
+            silence.CancelAfter(Timeout.InfiniteTimeSpan);
+            return read;
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            throw new SidecarException($"Nothing more of the source arrived for {LogText.Duration(_longestSilence)}.", recoverable: true);
         }
         catch (IOException problem)
         {

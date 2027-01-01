@@ -188,9 +188,12 @@ public sealed class ServerOutageTests : IDisposable
         Assert.False(problem.Recoverable);
     }
 
-    [Fact]
-    public async Task A_download_cut_off_part_way_carries_on_from_what_has_arrived()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_download_cut_off_part_way_carries_on_from_what_has_arrived(bool silently)
     {
+        // A server that loses its power never closes the connection, so nothing says that no more will come.
         var asked = new List<long?>();
         using var http = new HttpClient(new Answers(request =>
         {
@@ -198,14 +201,15 @@ public sealed class ServerOutageTests : IDisposable
             asked.Add(from);
             var response = new HttpResponseMessage(from is null ? HttpStatusCode.OK : HttpStatusCode.PartialContent)
             {
-                Content = from is null ? new StreamContent(new CutOff(Source[..5])) : new ByteArrayContent(Source[(int)from..]),
+                Content = from is null ? new StreamContent(new CutOff(Source[..5], silently)) : new ByteArrayContent(Source[(int)from..]),
             };
             response.Headers.Add("X-Optimisarr-Source-Sha256", "declared");
             return response;
         }));
         var destination = Path.Combine(_scratch, "source");
 
-        var hash = await new JobTransfer(http, TimeSpan.FromMilliseconds(1)).FetchSourceAsync(Pairing(), Guid.NewGuid(), destination);
+        var hash = await new JobTransfer(http, TimeSpan.FromMilliseconds(1), longestSilence: TimeSpan.FromMilliseconds(300))
+            .FetchSourceAsync(Pairing(), Guid.NewGuid(), destination).WaitAsync(TimeSpan.FromSeconds(20));
 
         Assert.Equal([null, 5], asked);
         Assert.Equal(Source, await File.ReadAllBytesAsync(destination));
@@ -246,10 +250,14 @@ public sealed class ServerOutageTests : IDisposable
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) => Task.FromResult(answer(request));
     }
 
-    /// <summary>A response whose connection drops once these bytes have been read.</summary>
-    private sealed class CutOff(byte[] bytes) : MemoryStream(bytes)
+    /// <summary>A response whose connection drops, or falls silent for good, once these bytes have been read.</summary>
+    private sealed class CutOff(byte[] bytes, bool silently = false) : MemoryStream(bytes)
     {
-        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default) =>
-            Position < Length ? base.ReadAsync(buffer, cancellationToken) : throw new HttpIOException(HttpRequestError.ResponseEnded);
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            if (Position < Length) return await base.ReadAsync(buffer, cancellationToken);
+            if (silently) await Task.Delay(Timeout.Infinite, cancellationToken);
+            throw new HttpIOException(HttpRequestError.ResponseEnded);
+        }
     }
 }
