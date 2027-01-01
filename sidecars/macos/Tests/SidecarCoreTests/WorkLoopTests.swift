@@ -244,6 +244,13 @@ private final class SuspendedSourceTransfer: Sendable {
     }
 }
 
+final class FilesRead: @unchecked Sendable {
+    private let lock = NSLock()
+    private var files: [String] = []
+    var names: [String] { lock.withLock { files } }
+    func add(_ file: URL) { lock.withLock { files.append(file.lastPathComponent) } }
+}
+
 /// Answers the worker routes the way Optimisarr does, and records what it was sent, so the whole
 /// claim-fetch-encode-deliver flow can be walked without a server or an ffmpeg.
 final class FakeWorkerServer: HTTPTransport, @unchecked Sendable {
@@ -273,6 +280,7 @@ final class FakeWorkerServer: HTTPTransport, @unchecked Sendable {
     private(set) var sizeBudgetFailed = false
     private(set) var sizeBudgetUndershot = false
     private(set) var renewals = 0
+    var renewalsSoFar: Int { lock.withLock { renewals } }
     private(set) var qualityReport: [String: Any]?
     /// What the search answers, in order: the worker is told what to measure next until told to stop.
     var probeAnswers: [[String: Any]] = []
@@ -1100,6 +1108,66 @@ struct JobRunnerTests {
             Issue.record("expected the candidate to be delivered, got \(outcome)")
             return
         }
+    }
+
+    @Test("confirming a film does not hold it in memory")
+    func hashingKeepsMemoryFlat() throws {
+        let size = 512 << 20
+        let film = scratch().appendingPathComponent("film")
+        try FileManager.default.createDirectory(at: film.deletingLastPathComponent(), withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: film.deletingLastPathComponent()) }
+        #expect(FileManager.default.createFile(atPath: film.path, contents: nil))
+        let handle = try FileHandle(forWritingTo: film)
+        try handle.truncate(atOffset: UInt64(size))
+        try handle.close()
+
+        let before = try memoryInUse()
+        let hash = try JobRunner.sha256(of: film)
+        let held = try memoryInUse() - before
+
+        #expect(hash == "9acca8e8c22201155389f65abbf6bc9723edc7384ead80503839f49dcc56d767")
+        #expect(held < size / 4, "\(held >> 20) MB still held after reading \(size >> 20) MB")
+    }
+
+    private func memoryInUse() throws -> Int {
+        var info = task_vm_info_data_t()
+        var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<integer_t>.size)
+        let result = withUnsafeMutablePointer(to: &info) {
+            $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count) }
+        }
+        try #require(result == KERN_SUCCESS)
+        return Int(info.phys_footprint)
+    }
+
+    @Test("the lease is renewed while a whole film is read to confirm it")
+    func renewsWhileHashing() async throws {
+        // A film of a hundred gigabytes on a hard disk takes longer to read than the server holds a job for.
+        let server = FakeWorkerServer(sourceBytes: Data(repeating: 1, count: 64))
+        let read = FilesRead()
+        let runner = JobRunner(
+            client: SidecarClient(transport: server),
+            ffmpeg: URL(fileURLWithPath: "/usr/bin/true"),
+            runner: FakeTranscodeRunner(),
+            scratchRoot: scratch(),
+            hash: { file in
+                read.add(file)
+                let renewed = server.renewalsSoFar
+                let deadline = Date().addingTimeInterval(20)
+                while server.renewalsSoFar == renewed {
+                    guard Date() < deadline else { throw SidecarError.transferFailed(reason: "the lease was not renewed") }
+                    Thread.sleep(forTimeInterval: 0.01)
+                }
+                return try JobRunner.sha256(of: file)
+            },
+            sleep: { _ in try await Task.sleep(nanoseconds: 50_000_000) })
+
+        let outcome = await runner.execute(assignment(), pairing: pairing) { _ in }
+
+        guard case .delivered = outcome else {
+            Issue.record("expected the candidate to be delivered, got \(outcome)")
+            return
+        }
+        #expect(read.names.map { $0.split(separator: ".").first } == ["source", "candidate"])
     }
 
     @Test("a proxy's own not-found page while the server restarts does not end the job")
