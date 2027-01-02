@@ -190,7 +190,7 @@ the feature for the deployment; an unset variable leaves it available.
 
 Work placement is per library: **Libraries → Configure → Schedule & replace →
 Where this library's work may run**. Choose **Here or on a worker**, **Only on this server**,
-**Prefer a worker**, or **Only on workers**. **Verify entirely on the sidecar** defaults on for
+**Prefer a worker**, or **Only on workers**. **Workers check what they encode** defaults on for
 new installations; existing settings are preserved. You can change it in **Settings → Files & safety → Remote workers**.
 
 See [Remote workers and sidecars](remote-workers.md) for installation, the ten-minute preference
@@ -411,7 +411,7 @@ When an explicit saved bitrate matches the profile default, the control explains
 remains saved. Choose **Default** to clear that override and follow future profile changes.
 
 Presets do not enable or change the audio quality gate. They use fixed bitrate unless the
-separate experimental **Audio quality first** control is enabled. Copied video audio is unchanged.
+separate experimental **Choose the bitrate for me** choice is used. Copied video audio is unchanged.
 For explicitly re-encoded video audio, configure the separate soundtrack report and gate below.
 
 ![Audio encoding settings showing named presets, the actual Opus bitrate and output format](../images/optimisarr-audio-encoding-presets-dark.png)

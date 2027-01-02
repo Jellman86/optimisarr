@@ -377,3 +377,15 @@ test('a narrow tablet still reads Inventory as two-line rows without the Format 
   expect(rows.length).toBeGreaterThan(0)
   for (const row of rows) expect(row.cells.length).toBe(3)
 })
+
+test('closing an explanation and opening About answer a thumb in a 44px square on a phone', async ({ page }) => {
+  await open(page, '/libraries/1/configure/images', PHONE)
+  await page.getByRole('button', { name: 'More about this', exact: true }).first().click()
+  const popover = page.locator('.more-popover:popover-open')
+  const close = (await popover.getByRole('button', { name: 'Close', exact: true }).boundingBox())!
+  expect(Math.min(close.width, close.height)).toBeGreaterThanOrEqual(44)
+  await page.keyboard.press('Escape')
+  await page.getByRole('button', { name: 'Open menu' }).click()
+  const about = (await page.getByRole('complementary').getByRole('button', { name: 'About', exact: true }).boundingBox())!
+  expect(Math.min(about.width, about.height)).toBeGreaterThanOrEqual(44)
+})

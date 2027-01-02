@@ -46,7 +46,7 @@ models; this can add up to two minutes to that job's finalisation. Child process
 when that budget expires or the job is cancelled. Missing models, unreadable files, mismatched
 frames and incomplete pairs are recorded explicitly. Completed pairs survive a later timeout.
 
-**This opt-in adds server CPU decoding even when “Verify entirely on the sidecar” is enabled.**
+**This opt-in adds server CPU decoding even when “Workers check what they encode” is enabled.**
 That setting still governs all authoritative verification: missing worker evidence fails as before,
 and research is never its fallback. The research location is recorded separately as `Server`.
 No sidecar protocol or installer upgrade is needed for this collection mode. Keep the variable
