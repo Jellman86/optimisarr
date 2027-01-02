@@ -80,12 +80,11 @@ def xyz(*values):
     return b'XYZ \0\0\0\0' + b''.join(struct.pack('>i', round(v * 65536)) for v in values)
 
 
-def display_p3(curve, extra=(), blue=None, primaries=1.0):
+def display_p3(curve, extra=(), blue=None, primaries=1.0, colorants=((0.51512, 0.2412, -0.00105), (0.29198, 0.69225, 0.04189), (0.1571, 0.06657, 0.78407))):
     adaptation = (1.04788, 0.02292, -0.0502, 0.02959, 0.99048, -0.01706, -0.00923, 0.01508, 0.75168)
     return profile(b'RGB ', [(b'chad', b'sf32' + xyz(*adaptation)[4:]),
-                             *((name, xyz(*(v * primaries for v in values))) for name, values in [
-                                 (b'rXYZ', (0.51512, 0.2412, -0.00105)), (b'gXYZ', (0.29198, 0.69225, 0.04189)),
-                                 (b'bXYZ', (0.1571, 0.06657, 0.78407))]),
+                             *((name, xyz(*(v * primaries for v in values)))
+                               for name, values in zip((b'rXYZ', b'gXYZ', b'bXYZ'), colorants)),
                              (b'rTRC', curve), (b'gTRC', curve), (b'bTRC', blue or curve), *extra])
 
 
@@ -350,7 +349,11 @@ class NativeImageQualityTests(unittest.TestCase):
             ('raised black', display_p3(table(lambda x: 0.1 + 0.9 * gamma(x)))),
             ('tiny primaries', display_p3(ROUNDED_SRGB_CURVE, primaries=0.001)),
             ('half-size primaries', display_p3(ROUNDED_SRGB_CURVE, primaries=0.5)),
-            ('negative primaries', display_p3(ROUNDED_SRGB_CURVE, primaries=-1))])
+            ('negative primaries', display_p3(ROUNDED_SRGB_CURVE, primaries=-1)),
+            ('HLG clipped at its own white', display_p3(table(lambda x: min(1, hlg(x) / hlg(0.75))))),
+            ('curve clipped from three quarters', display_p3(table(lambda x: min(1, gamma(x / 0.76))))),
+            ('staircase', display_p3(table(lambda x: gamma(math.floor(x * 8) / 8)))),
+            ('three equal primaries', display_p3(ROUNDED_SRGB_CURVE, colorants=(tuple(v / 3 for v in D50),) * 3))])
         self.assert_unavailable([('flat grey-scale curve', grey(table(lambda x: 1)))], grey=True)
 
     def test_incomplete_jpeg_icc_and_conflicting_png_colour_are_unavailable(self):

@@ -29,8 +29,9 @@ upright before comparison. Declared ICC, cICP, gamma, chromaticities and EXIF mu
 valid and unambiguous. Untagged RGB uses sRGB. libjxl names a profile's tone curve only when it
 is very close to one of its own, so a curve without a name is read with Little CMS. It counts as SDR
 when all of this holds: half the signal gives at least an eighth of the light on every channel (gamma
-3 or less; HLG gives a twelfth, PQ a hundredth); the curve rises all the way from black to white; the
-primaries add up to white; and the profile has no lookup table or cICP tag. Grey profiles must connect
+3 or less; HLG gives a twelfth, PQ a hundredth); the curve rises at each of 32 equal steps from black
+to white; the primaries are three different colours that add up to white; and the profile has no lookup
+table or cICP tag. Grey profiles must connect
 through XYZ. A JPEG may start with any segment; FFmpeg starts with a comment when the source has no
 colour profile. PNG profile/text/EXIF metadata shares
 a combined 4 MiB budget, counting container bytes and expanded compressed payloads.

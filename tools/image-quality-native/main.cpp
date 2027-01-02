@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -140,27 +141,34 @@ bool IsSdrCurve(const cmsToneCurve* curve) {
     const auto light = [curve](cmsFloat32Number signal) { return cmsEvalToneCurveFloat(curve, signal); };
     // A flat, clipped or upside-down curve gives different pixels the same colour, so a ruined
     // candidate could score as a perfect one.
+    constexpr int kSteps = 32;
+    for (int step = 0; step < kSteps; ++step)
+        if (light(static_cast<cmsFloat32Number>(step + 1) / kSteps) <= light(static_cast<cmsFloat32Number>(step) / kSteps)) return false;
     return std::abs(light(0.0f)) <= kEndTolerance && std::abs(light(1.0f) - 1.0f) <= kEndTolerance
-        && light(0.25f) > light(0.0f) && light(0.5f) > light(0.25f)
-        && light(0.75f) > light(0.5f) && light(1.0f) > light(0.75f)
         && light(0.5f) >= kLeastSdrLightAtHalfSignal;
 }
 
-// The three primaries must add up to the white of the profile connection space. When they do
-// not, every colour is dimmed or inverted and the score would hide the damage.
-bool PrimariesAddUpToWhite(cmsHPROFILE profile) {
-    constexpr double kTolerance = 0.05;
-    cmsCIEXYZ white{0, 0, 0};
-    for (const auto tag : {cmsSigRedColorantTag, cmsSigGreenColorantTag, cmsSigBlueColorantTag}) {
-        const auto* primary = static_cast<const cmsCIEXYZ*>(cmsReadTag(profile, tag));
+// The three primaries must add up to the white of the profile connection space, and must be three
+// different colours. Otherwise every colour is dimmed, inverted or turned into grey, and the score
+// would hide the damage.
+bool HasUsablePrimaries(cmsHPROFILE profile) {
+    constexpr double kWhiteTolerance = 0.05;
+    // The volume the primaries span: 0.14 to 0.44 for real profiles, 0 when they share a plane.
+    constexpr double kLeastVolume = 0.05;
+    std::array<cmsCIEXYZ, 3> primaries;
+    constexpr std::array kTags = {cmsSigRedColorantTag, cmsSigGreenColorantTag, cmsSigBlueColorantTag};
+    for (size_t i = 0; i < kTags.size(); ++i) {
+        const auto* primary = static_cast<const cmsCIEXYZ*>(cmsReadTag(profile, kTags[i]));
         if (primary == nullptr) return false;
-        white.X += primary->X;
-        white.Y += primary->Y;
-        white.Z += primary->Z;
+        primaries[i] = *primary;
     }
-    const auto* expected = cmsD50_XYZ();
-    return std::abs(white.X - expected->X) <= kTolerance && std::abs(white.Y - expected->Y) <= kTolerance
-        && std::abs(white.Z - expected->Z) <= kTolerance;
+    const auto& [red, green, blue] = primaries;
+    const auto* white = cmsD50_XYZ();
+    const double volume = red.X * (green.Y * blue.Z - green.Z * blue.Y)
+        - red.Y * (green.X * blue.Z - green.Z * blue.X) + red.Z * (green.X * blue.Y - green.Y * blue.X);
+    return std::abs(red.X + green.X + blue.X - white->X) <= kWhiteTolerance
+        && std::abs(red.Y + green.Y + blue.Y - white->Y) <= kWhiteTolerance
+        && std::abs(red.Z + green.Z + blue.Z - white->Z) <= kWhiteTolerance && volume >= kLeastVolume;
 }
 
 bool HasUnnamedSdrCurve(const std::vector<uint8_t>& icc) {
@@ -178,7 +186,7 @@ bool HasUnnamedSdrCurve(const std::vector<uint8_t>& icc) {
     // A grey curve gives lightness, not light, when the profile connects through Lab.
     if (cmsGetColorSpace(profile.get()) == cmsSigGrayData)
         return cmsGetPCS(profile.get()) == cmsSigXYZData && has_sdr_curve(cmsSigGrayTRCTag);
-    return PrimariesAddUpToWhite(profile.get()) && has_sdr_curve(cmsSigRedTRCTag)
+    return HasUsablePrimaries(profile.get()) && has_sdr_curve(cmsSigRedTRCTag)
         && has_sdr_curve(cmsSigGreenTRCTag) && has_sdr_curve(cmsSigBlueTRCTag);
 }
 
