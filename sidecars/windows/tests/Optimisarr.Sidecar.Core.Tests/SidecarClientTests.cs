@@ -533,10 +533,10 @@ public sealed class AssignmentShapeTests
     }
 
     [Theory]
-    // What the server answers for an address it does not know: nothing but the status.
+    // An older server without this address answers 405 with an empty body.
     [InlineData(HttpStatusCode.MethodNotAllowed, "", false)]
-    [InlineData(HttpStatusCode.NotFound, "", false)]
-    // What proxies say while the server behind them restarts.
+    // What proxies say while the server behind them restarts, including an empty 404.
+    [InlineData(HttpStatusCode.NotFound, "", true)]
     [InlineData(HttpStatusCode.NotFound, "<html><body><h1>404 Not Found</h1></body></html>", true)]
     [InlineData(HttpStatusCode.NotFound, "404 page not found\n", true)]
     [InlineData(HttpStatusCode.MethodNotAllowed, "<html><body><h1>405 Not Allowed</h1></body></html>", true)]

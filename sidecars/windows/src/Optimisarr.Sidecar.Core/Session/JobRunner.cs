@@ -45,8 +45,10 @@ public sealed class JobRunner(
     private readonly TimeSpan _leaseLifetime = leaseLifetime ?? Optimisarr.Core.Workers.WorkerLease.Duration;
     private readonly TimeSpan _retryPause = retryPause ?? ServerRetry.DefaultPause;
 
-    /// <summary>Half of what a stopping session waits for its jobs, so their files are removed in that time too.</summary>
-    private readonly TimeSpan _stoppingLimit = stoppingLimit ?? TimeSpan.FromSeconds(10);
+    /// <summary>
+    /// Fits inside a default 10-second container stop with room to end running tools and remove working files.
+    /// </summary>
+    private readonly TimeSpan _stoppingLimit = stoppingLimit ?? TimeSpan.FromSeconds(5);
     private readonly Func<string, CancellationToken, Task<string>> _hash = hash ?? JobTransfer.HashAsync;
 
     /// <summary>When the server last confirmed each lease. It outlasts a stage, so a new one does not start the count again.</summary>
@@ -353,8 +355,10 @@ public sealed class JobRunner(
         {
             // The helper may outlive a crashed native parent. Its surviving control channel
             // returns the lease before exit; stopping is not an opinion about the media file.
-            await HandBackAsync(assignment, () => client.ReleaseForInterruptionAsync(pairing, assignment.LeaseId, CancellationToken.None), cancellationToken);
-            return new(assignment.JobId, false, "Native work was interrupted; the server acknowledged the hand-back.");
+            var acknowledged = await HandBackWhileStoppingAsync(pairing, assignment);
+            return new(assignment.JobId, false, acknowledged
+                ? "Native work was interrupted; the server acknowledged the hand-back."
+                : "Native work was interrupted; the server could not be reached, so it holds the job until its lease ends.");
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -1043,16 +1047,18 @@ public sealed class JobRunner(
     /// Hands the job back because this worker is stopping, which is no opinion about the file. It is asked only
     /// once: without an answer the server takes the job back by itself when the lease ends.
     /// </summary>
-    private async Task HandBackWhileStoppingAsync(StoredPairing pairing, Assignment assignment)
+    private async Task<bool> HandBackWhileStoppingAsync(StoredPairing pairing, Assignment assignment)
     {
         using var limit = new CancellationTokenSource(_stoppingLimit);
         try
         {
             await client.ReleaseForInterruptionAsync(pairing, assignment.LeaseId, limit.Token);
+            return true;
         }
         catch (Exception problem) when (problem is HttpRequestException or OperationCanceledException or IOException)
         {
             JobLogWriter.Say("connection", $"The job could not be handed back, so the server holds it until its lease ends: {problem.Message}", JobLogLevel.Warning);
+            return false;
         }
     }
 

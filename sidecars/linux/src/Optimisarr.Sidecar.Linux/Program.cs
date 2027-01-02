@@ -178,7 +178,12 @@ finally
     cancellation.Cancel();
     await metricsTask;
     File.Delete(health);
-    if (web is not null) await web.StopAsync(CancellationToken.None);
+    if (web is not null)
+    {
+        using var webStop = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+        try { await web.StopAsync(webStop.Token); }
+        catch (OperationCanceledException) { }
+    }
 }
 
 async Task<JobOutcome> RunJobAsync(StoredPairing pairing, Assignment assignment, CancellationToken ct)

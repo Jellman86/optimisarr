@@ -172,9 +172,95 @@ public sealed partial class WorkerResultUploadTests
 
             // A worker stops sending its own log for good after this answer, so it must never be mistaken for a proxy's.
             using var unknown = await worker.PostAsJsonAsync("/api/workers/leases/an-address-of-a-later-version", new { });
-            Assert.True(unknown.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.MethodNotAllowed, unknown.StatusCode.ToString());
+            Assert.Equal(HttpStatusCode.MethodNotAllowed, unknown.StatusCode);
             Assert.Empty(await unknown.Content.ReadAsStringAsync());
         }
         finally { Directory.Delete(folder, recursive: true); }
+    }
+
+    [Fact]
+    public async Task A_job_cancelled_during_delivery_stops_sending_at_once()
+    {
+        await EnableRemoteWorkers();
+        using var worker = await PairWorker("Cancelled during delivery");
+        await QueueAJob();
+        var (leaseId, sourceHash) = await ClaimAndFetch(worker);
+        var connection = new WorkerConnection();
+        var cancelled = 0;
+        // Cancel after the initial offset query so the real PATCH hits 409 worker.result.jobNotLeased.
+        connection.Arriving = call =>
+        {
+            if (!call.StartsWith("PATCH", StringComparison.Ordinal) || Interlocked.Exchange(ref cancelled, 1) != 0) return;
+            using var scope = _api.Services.CreateScope();
+            var db = scope.ServiceProvider.GetRequiredService<OptimisarrDbContext>();
+            var lease = db.JobLeases.Include(l => l.Job).Single(l => l.Id == Guid.Parse(leaseId));
+            lease.Job!.Status = JobStatus.Cancelled;
+            db.SaveChanges();
+        };
+
+        var problem = await Assert.ThrowsAsync<SidecarException>(() => DeliverThroughAsync(worker, connection, leaseId, sourceHash));
+
+        Assert.False(problem.Recoverable);
+        Assert.Equal(1, connection.Count("/result"));
+    }
+
+    /// <summary>An encode that writes known candidate bytes to the assigned output path.</summary>
+    private sealed class WrittenCandidateEncode(byte[] bytes) : ITranscoder
+    {
+        public async Task<TranscodeResult> RunAsync(string ffmpeg, IReadOnlyList<string> arguments, IProgress<double>? encodedSeconds,
+            CancellationToken cancellationToken, OutputSizeBudget? sizeBudget = null)
+        {
+            await File.WriteAllBytesAsync(arguments[^1], bytes, cancellationToken);
+            return new TranscodeResult(0, "");
+        }
+
+        public Task<ProbeResult> ProbeAsync(string ffprobe, IReadOnlyList<string> arguments, CancellationToken cancellationToken) =>
+            Task.FromResult(new ProbeResult(1, ""));
+    }
+
+    /// <summary>Cancels the worker's stop token right after /result/complete returns from the server.</summary>
+    private sealed class StopAfterComplete(CancellationTokenSource stopping) : DelegatingHandler
+    {
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            var response = await base.SendAsync(request, cancellationToken);
+            if (request.RequestUri!.AbsolutePath.EndsWith("/result/complete", StringComparison.Ordinal))
+            {
+                await stopping.CancelAsync();
+                cancellationToken.ThrowIfCancellationRequested();
+            }
+            return response;
+        }
+    }
+
+    [Fact]
+    public async Task Stopping_just_after_completion_commits_does_not_give_the_finished_job_back()
+    {
+        await EnableRemoteWorkers();
+        using var worker = await PairWorker("Stopped after complete");
+        await QueueAJob();
+        var scratch = Directory.CreateTempSubdirectory("optimisarr-stopped-complete-").FullName;
+        try
+        {
+            var connection = new WorkerConnection();
+            using var stopping = new CancellationTokenSource();
+            using var http = _api.CreateDefaultClient(connection, new StopAfterComplete(stopping));
+            var pairing = new StoredPairing(http.BaseAddress!.ToString(), worker.DefaultRequestHeaders.Authorization!.Parameter!, 1);
+            var client = new SidecarClient(http);
+            var assignment = (await client.ClaimAsync(pairing))!;
+            var runner = new JobRunner(client, new JobTransfer(http, TimeSpan.FromMilliseconds(20)),
+                new WrittenCandidateEncode(CandidateBytes), "ffmpeg", scratch, () => null);
+
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+                runner.RunAsync(pairing, assignment with { Search = null }, stopping.Token));
+
+            Assert.Equal(1, connection.Count("/result/complete"));
+            Assert.Equal(1, connection.Count("/interrupted"));
+            using var scope = _api.Services.CreateScope();
+            var lease = await scope.ServiceProvider.GetRequiredService<OptimisarrDbContext>().JobLeases.AsNoTracking()
+                .Include(l => l.Job).SingleAsync(l => l.Id == assignment.LeaseId);
+            Assert.Equal((LeaseState.Completed, JobStatus.AwaitingVerification), (lease.State, lease.Job!.Status));
+        }
+        finally { Directory.Delete(scratch, recursive: true); }
     }
 }

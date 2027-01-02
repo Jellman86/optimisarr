@@ -1,3 +1,4 @@
+using Optimisarr.Core.Workers;
 using Optimisarr.Sidecar.Core.Session;
 
 namespace Optimisarr.Sidecar.Linux;
@@ -9,7 +10,8 @@ public static class ArrivingJob
     public static async Task<JobOutcome?> RefuseAsync(
         SidecarClient client, StoredPairing pairing, Assignment assignment, long freeBytes, CancellationToken stopping)
     {
-        var required = assignment.RequiredScratchBytes ?? (assignment.SourceBytes <= long.MaxValue / 2 ? assignment.SourceBytes * 2 : null);
+        var required = assignment.RequiredScratchBytes
+            ?? WorkerScratchBudget.RequiredBytes(assignment.SourceBytes, assignment.MaxCandidateBytes, null);
         if (assignment.SourceBytes <= 0 || required is not > 0)
         {
             await ServerRetry.HandBackAsync(() => client.ReleaseAsync(pairing, assignment.LeaseId, CancellationToken.None), stopping);

@@ -657,8 +657,8 @@ public sealed class SidecarClient(HttpClient http, JobLogSpool? log = null, Devi
                 using var response = await http.SendAsync(request, bounded.Token);
                 if (response.IsSuccessStatusCode || response.StatusCode is HttpStatusCode.BadRequest or HttpStatusCode.RequestEntityTooLarge)
                     DeviceLog.Sent(batch);
-                // A server without this address answers with the status alone. A page or a sentence comes from a proxy.
-                else if (response.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.MethodNotAllowed
+                // An older server without this address answers 405 with an empty body. A 404 or any body can come from a proxy.
+                else if (response.StatusCode == HttpStatusCode.MethodNotAllowed
                     && (await response.Content.ReadAsByteArrayAsync(bounded.Token)).Length == 0)
                 {
                     DeviceLog.MarkUnsupported();
