@@ -75,6 +75,8 @@ target_include_directories(image_metric SYSTEM PUBLIC "${libjxl_SOURCE_DIR}")
 target_link_libraries(image_metric PUBLIC jxl_extras-internal jxl_gauss_blur jxl_tool)
 add_executable(optimisarr-image-quality main.cpp)
 target_link_libraries(optimisarr-image-quality PRIVATE image_metric webpdemux)
+# libjxl's colour management already links the pinned Little CMS; main.cpp reads tone curves with it.
+target_include_directories(optimisarr-image-quality SYSTEM PRIVATE "${libjxl_SOURCE_DIR}/third_party/lcms/include")
 # libpng already links the pinned zlib; expose its headers for bounded metadata inflation.
 target_include_directories(optimisarr-image-quality SYSTEM PRIVATE "${libjxl_SOURCE_DIR}/third_party/zlib"
     "${CMAKE_CURRENT_BINARY_DIR}/jxl/third_party/zlib")

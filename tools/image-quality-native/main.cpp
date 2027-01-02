@@ -13,11 +13,13 @@
 #include <jxl/cms.h>
 #include "lib/extras/codec_in_out.h"
 #include "lib/extras/dec/decode.h"
+#include "lib/extras/dec/jpg.h"
 #include "lib/extras/packed_image_convert.h"
 #include "lib/jxl/base/exif.h"
 #include "lib/extras/size_constraints.h"
 #include "tools/ssimulacra2.h"
 #include "tools/no_memory_manager.h"
+#include "lcms2.h"
 #include "webp/decode.h"
 #include "webp/demux.h"
 #include "zlib.h"
@@ -127,14 +129,38 @@ void ApplyOrientation(jxl::extras::PackedPixelFile& ppf, uint16_t orientation) {
     ppf.info.orientation = JXL_ORIENT_IDENTITY;
 }
 
-bool IsQualifiedSdrProfile(const jxl::ColorEncoding& color) {
+// libjxl names a tone curve only when it matches one of its own exactly. Ordinary curves miss:
+// the Display P3 profile in years of iPhone photos rounds its sRGB curve, and monitor profiles
+// carry measured gamma tables. Half the signal is at least an eighth of the light on any of them
+// (gamma 3 or less), against a twelfth for HLG and a hundredth for PQ, which stay refused.
+bool HasUnnamedSdrCurve(const std::vector<uint8_t>& icc) {
+    constexpr cmsFloat32Number kLeastSdrLightAtHalfSignal = 0.125f;
+    const std::unique_ptr<void, decltype(&cmsCloseProfile)> profile(
+        cmsOpenProfileFromMem(icc.data(), static_cast<cmsUInt32Number>(icc.size())), cmsCloseProfile);
+    if (!profile) return false;
+    // A lookup table would be used instead of the curves, and cicp can declare PQ or HLG.
+    constexpr auto kCicpTag = static_cast<cmsTagSignature>(0x63696370);
+    for (const auto tag : {cmsSigAToB0Tag, cmsSigAToB1Tag, cmsSigAToB2Tag, cmsSigDToB0Tag, cmsSigDToB1Tag,
+                           cmsSigDToB2Tag, cmsSigDToB3Tag, kCicpTag})
+        if (cmsIsTag(profile.get(), tag)) return false;
+    const std::vector<cmsTagSignature> curves = cmsGetColorSpace(profile.get()) == cmsSigGrayData
+        ? std::vector<cmsTagSignature>{cmsSigGrayTRCTag}
+        : std::vector<cmsTagSignature>{cmsSigRedTRCTag, cmsSigGreenTRCTag, cmsSigBlueTRCTag};
+    return std::all_of(curves.begin(), curves.end(), [&](cmsTagSignature tag) {
+        const auto* curve = static_cast<const cmsToneCurve*>(cmsReadTag(profile.get(), tag));
+        return curve != nullptr && cmsEvalToneCurveFloat(curve, 0.5f) >= kLeastSdrLightAtHalfSignal;
+    });
+}
+
+bool IsQualifiedSdrProfile(const jxl::ColorEncoding& color, const std::vector<uint8_t>& icc) {
     if (color.IsCMYK()) return false;
     if (!color.IsGray() && color.GetColorSpace() != jxl::ColorSpace::kRGB) return false;
     if (color.IsSRGB()) return true;
     // Valid SDR ICC profiles (such as Apple Display P3 or Adobe RGB) are transformed to
     // LinearSRGB through LittleCMS2 inside ComputeSSIMULACRA2. Reject explicit HDR transfers.
     if (!color.HaveFields()) return !color.ICC().empty();
-    return !color.Tf().IsPQ() && !color.Tf().IsHLG() && !color.Tf().IsUnknown();
+    if (color.Tf().IsUnknown()) return HasUnnamedSdrCurve(icc);
+    return !color.Tf().IsPQ() && !color.Tf().IsHLG();
 }
 
 size_t CheckCompressedMetadata(const uint8_t* data, size_t size, size_t budget) {
@@ -290,9 +316,14 @@ jxl::extras::PackedPixelFile Decode(const std::vector<uint8_t>& bytes) {
         const auto flags = WebPDemuxGetI(demux.get(), WEBP_FF_FORMAT_FLAGS);
         Require(((flags & ICCP_FLAG) != 0) == !ppf.icc.empty() && ((flags & EXIF_FLAG) != 0) == !ppf.metadata.exif.empty(), "Missing or undeclared WebP metadata.");
         if (!ppf.icc.empty()) ppf.primary_color_representation = jxl::extras::PackedPixelFile::kIccIsPrimary;
+    } else if (bytes[0] == 0xff && bytes[1] == 0xd8 && bytes[2] == 0xff) {
+        // libjxl's own detection knows a JPEG only by five of the segments it can start with. FFmpeg
+        // starts with a comment when the source has no colour profile or pixel aspect.
+        ppf.info.uses_original_profile = JXL_TRUE;
+        ppf.info.orientation = JXL_ORIENT_IDENTITY;
+        Require(static_cast<bool>(jxl::extras::DecodeImageJPG(jxl::Bytes(bytes), jxl::extras::ColorHints(), &ppf, &constraints)), "Image decode failed.");
     } else {
-        const auto codec = jxl::extras::DetectCodec(jxl::Bytes(bytes));
-        Require(codec == jxl::extras::Codec::kPNG || codec == jxl::extras::Codec::kJPG,
+        Require(jxl::extras::DetectCodec(jxl::Bytes(bytes)) == jxl::extras::Codec::kPNG,
                 "Only PNG, JPEG and WebP SDR still images are qualified.");
         Require(static_cast<bool>(jxl::extras::DecodeBytes(jxl::Bytes(bytes), jxl::extras::ColorHints(), &ppf, &constraints)), "Image decode failed.");
     }
@@ -317,7 +348,7 @@ jxl::extras::PackedPixelFile Decode(const std::vector<uint8_t>& bytes) {
     } else {
         Require(static_cast<bool>(color.FromExternal(ppf.color_encoding)), "Invalid colour encoding.");
     }
-    Require(IsQualifiedSdrProfile(color), "Only recognised SDR RGB colour profiles are qualified.");
+    Require(IsQualifiedSdrProfile(color, ppf.icc), "Only recognised SDR RGB colour profiles are qualified.");
     return ppf;
 }
 

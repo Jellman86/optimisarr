@@ -941,7 +941,8 @@ budget, including container bytes and expanded payloads; JPEG/WebP profiles are
 limited to 4 MiB each. Dimensions must be at least 8 by 8 and at most 26
 megapixels (covering modern 24 MP smartphone photos). Valid EXIF orientations 1
 through 8 are normalised upright before comparison, and sRGB as well as valid SDR
-RGB ICC profiles such as Apple Display P3 are qualified via lcms2. HEIC/HEIF
+RGB ICC profiles such as Apple Display P3 (also the older one in photos from earlier
+iPhones) are qualified via lcms2. HEIC/HEIF
 originals are decoded to temporary lossless 8-bit PNGs with their ICC profile
 preserved and EXIF stripped for scoring. Animation, resizing, HDR (PQ/HLG),
 CMYK, higher bit depths, and malformed or ambiguous metadata remain unavailable.

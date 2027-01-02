@@ -1,6 +1,7 @@
 """Synthetic fixtures exercise native decoding and metric coverage without private media."""
 import binascii
 import json
+import math
 import shutil
 from pathlib import Path
 import struct
@@ -31,6 +32,57 @@ def png(path, damaged=False, alpha=False, extra=b'', width=96, height=64, depth=
                 rows.extend(bytes([value]) if depth == 8 else struct.pack('>H', value * 257))
     path.write_bytes(b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', width, height, depth, 6 if alpha else 2, 0, 0, 0))
                      + extra + chunk(b'IDAT', zlib.compress(rows)) + chunk(b'IEND', b''))
+
+
+def para(*values):
+    return b'para\0\0\0\0\0\3\0\0' + b''.join(struct.pack('>i', round(v * 65536)) for v in values)
+
+
+def table(curve, entries=1024):
+    return b'curv\0\0\0\0' + struct.pack('>I', entries) + b''.join(
+        struct.pack('>H', round(65535 * curve(i / (entries - 1)))) for i in range(entries))
+
+
+def pq(signal):
+    m1, m2, c1, c2, c3 = 2610 / 16384, 2523 / 32, 3424 / 4096, 2413 / 128, 2392 / 128
+    power = signal ** (1 / m2)
+    return (max(power - c1, 0) / (c2 - c3 * power)) ** (1 / m1)
+
+
+def hlg(signal):
+    a, b, c = 0.17883277, 0.28466892, 0.55991073
+    return signal ** 2 / 3 if signal <= 0.5 else (math.exp((signal - c) / a) + b) / 12
+
+
+D50 = (0xf6d6 / 65536, 1.0, 0xd32d / 65536)
+SRGB_CURVE = para(2.39999, 0.94786, 0.05214, 0.07739, 0.04045)
+# The Display P3 profile Apple shipped in 2015, in years of iPhone photos, rounds the same curve.
+ROUNDED_SRGB_CURVE = para(2.39999, 0.948, 0.052, 0.077, 0.039)
+
+
+def display_p3(curve, extra=()):
+    def xyz(*values):
+        return b'XYZ \0\0\0\0' + b''.join(struct.pack('>i', round(v * 65536)) for v in values)
+
+    def text(value):
+        return b'mluc\0\0\0\0\0\0\0\1\0\0\0\x0cenUS' + struct.pack('>II', len(value) * 2, 28) + value.encode('utf-16-be')
+    adaptation = (1.04788, 0.02292, -0.0502, 0.02959, 0.99048, -0.01706, -0.00923, 0.01508, 0.75168)
+    tags = [(b'desc', text('Synthetic P3')), (b'cprt', text('Public domain')), (b'wtpt', xyz(*D50)),
+            (b'chad', b'sf32' + xyz(*adaptation)[4:]),
+            (b'rXYZ', xyz(0.51512, 0.2412, -0.00105)), (b'gXYZ', xyz(0.29198, 0.69225, 0.04189)),
+            (b'bXYZ', xyz(0.1571, 0.06657, 0.78407)), (b'rTRC', curve), (b'gTRC', curve), (b'bTRC', curve), *extra]
+    offset, directory, body = 132 + 12 * len(tags), b'', b''
+    for name, data in tags:
+        directory += struct.pack('>4sII', name, offset + len(body), len(data))
+        body += data + b'\0' * (-len(data) % 4)
+    header = (struct.pack('>I4sI4s4s4s6H4s', offset + len(body), b'\0' * 4, 0x04000000, b'mntr', b'RGB ', b'XYZ ',
+                          2015, 1, 1, 0, 0, 0, b'acsp') + b'\0' * 28
+              + b''.join(struct.pack('>i', round(v * 65536)) for v in D50))
+    return header.ljust(128, b'\0') + struct.pack('>I', len(tags)) + directory + body
+
+
+def iccp(profile):
+    return chunk(b'iCCP', b'profile\0\0' + zlib.compress(profile))
 
 
 class NativeImageQualityTests(unittest.TestCase):
@@ -207,6 +259,46 @@ class NativeImageQualityTests(unittest.TestCase):
             with self.subTest(name=name):
                 shutil.copyfile(Path(__file__).with_name('fixtures') / name, self.candidate)
                 self.assertAlmostEqual(self.measure()['score'], expected, delta=0.005)
+
+    def test_a_jpeg_is_measured_whichever_segment_it_starts_with(self):
+        # FFmpeg starts a JPEG with its comment when the source has no colour profile or pixel
+        # aspect; other encoders start with a Photoshop segment or a Huffman table.
+        jpeg = (Path(__file__).with_name('fixtures') / 'colour.jpg').read_bytes()
+        self.assertEqual(jpeg[2:4], b'\xff\xe0')
+        bare = jpeg[:2] + jpeg[4 + struct.unpack('>H', jpeg[4:6])[0]:]
+        for name, start in [('comment', b'\xff\xfe\0\x10Lavc62.11.103\0'), ('photoshop', b'\xff\xed\0\4ab'),
+                            ('fill byte', b'\xff\xff\xfe\0\4ab')]:
+            with self.subTest(start=name):
+                self.candidate.write_bytes(bare[:2] + start + bare[2:])
+                self.assertAlmostEqual(self.measure()['score'], 44.7604820629, delta=0.005)
+        self.candidate.write_bytes(bare[:2] + b'not a marker' + bare[2:])
+        self.measure(success=False)
+
+    def damaged_score(self, profile):
+        extra = iccp(profile)
+        png(self.reference, extra=extra)
+        png(self.candidate, extra=extra)
+        self.assertAlmostEqual(self.measure()['score'], 100, places=6)
+        shutil.copyfile(Path(__file__).with_name('fixtures') / 'colour.jpg', self.candidate)
+        return self.measure()['score']
+
+    def test_old_and_new_iphone_display_p3_photos_score_alike(self):
+        self.assertAlmostEqual(self.damaged_score(display_p3(ROUNDED_SRGB_CURVE)),
+                               self.damaged_score(display_p3(SRGB_CURVE)), delta=0.05)
+
+    def test_an_sdr_curve_without_a_name_is_measured(self):
+        named = self.damaged_score(display_p3(b'curv\0\0\0\0\0\0\0\1\x02\x33'))
+        self.assertAlmostEqual(self.damaged_score(display_p3(table(lambda x: x ** (0x233 / 256)))), named, delta=0.05)
+        self.damaged_score(display_p3(table(lambda x: ((100 * x + 16) / 116) ** 3 if x > 0.08 else 100 * x / 903.3)))
+
+    def test_a_profile_that_could_be_hdr_stays_unavailable(self):
+        for name, profile in [('PQ table', display_p3(table(pq))), ('HLG table', display_p3(table(hlg))),
+                              ('declared PQ', display_p3(ROUNDED_SRGB_CURVE, [(b'cicp', b'cicp\0\0\0\0\x0c\x10\0\1')])),
+                              ('lookup table', display_p3(ROUNDED_SRGB_CURVE, [(b'A2B0', b'mft2' + b'\0' * 48)]))]:
+            with self.subTest(profile=name):
+                png(self.reference, extra=iccp(profile))
+                png(self.candidate, extra=iccp(profile))
+                self.measure(success=False)
 
     def test_incomplete_jpeg_icc_and_conflicting_png_colour_are_unavailable(self):
         jpeg = (Path(__file__).with_name('fixtures') / 'colour.jpg').read_bytes()
