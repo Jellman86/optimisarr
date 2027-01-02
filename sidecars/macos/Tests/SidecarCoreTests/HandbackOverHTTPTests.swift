@@ -254,4 +254,31 @@ struct SessionOverHTTPTests {
         let claims = new.count("/claim")
         try await waitFor(timeout: 20, "the new server to be asked for work") { new.count("/claim") > claims }
     }
+
+    @Test("a job offered again that cannot be handed back holds off new work, unless the server says its lease has ended",
+          arguments: [(502, true), (409, false)])
+    func jobOfferedAgain(status: Int, unconfirmed: Bool) async throws {
+        // The server gave up on a Mac it had not heard from, then offered the job to the same Mac.
+        let server = try await LoopbackServer { asked, before in
+            if asked.hasSuffix("/heartbeat") { return Self.beat }
+            if asked.hasSuffix("/claim") { return before < 2 ? Self.claimed : .noContent }
+            return asked.hasSuffix("/interrupted") ? .proxyPage(status) : .noContent
+        }
+        defer { server.stop() }
+        let executor = HangingExecutor()
+        let session = session(server, concurrency: 2) { _ in executor }
+        session.restore()
+        defer { session.unpair() }
+        try await waitFor(timeout: 20, "the second offer to be handed back") { server.count("/interrupted") > 0 }
+        let beats = server.count("/heartbeat")
+        try await waitFor(timeout: 20, "more check-ins") { server.count("/heartbeat") >= beats + 4 }
+
+        #expect(executor.startedCount == 1 && !executor.cancelled)
+        #expect((server.count("/claim") == 2) == unconfirmed)
+        if unconfirmed {
+            guard case .unconfirmed(12, _) = session.lastOutcome else {
+                Issue.record("expected an unconfirmed hand-back, got \(String(describing: session.lastOutcome))"); return
+            }
+        }
+    }
 }
