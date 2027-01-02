@@ -1400,6 +1400,53 @@ public sealed class WorkerLeaseEndpointTests : IAsyncLifetime
         Assert.Single(await db.JobLeases.AsNoTracking().Where(l => l.JobId == jobId && l.State == LeaseState.Held).ToListAsync());
     }
 
+    [Theory]
+    [InlineData("interrupted", null)]
+    [InlineData("capacity-unavailable", null)]
+    [InlineData("size-budget-exceeded", 5_000_000L)]
+    [InlineData("size-budget-undershot", 1L)]
+    public async Task A_late_report_about_an_ended_claim_leaves_the_job_with_the_worker_that_claimed_it_since(
+        string report, long? observedBytes)
+    {
+        await EnableRemoteWorkers();
+        var first = await PairCapableWorker("Earlier");
+        var second = await PairCapableWorker("Later");
+        var jobId = await QueueAJob();
+        using var claimed = await first.PostAsJsonAsync("/api/workers/claim", new { });
+        var oldLease = (await claimed.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("leaseId").GetGuid();
+        using (var released = await first.PostAsJsonAsync($"/api/workers/leases/{oldLease}/release", new { }))
+        {
+            Assert.Equal(HttpStatusCode.NoContent, released.StatusCode);
+        }
+        using (var scope = _api.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<OptimisarrDbContext>();
+            var lease = await db.JobLeases.SingleAsync(l => l.Id == oldLease);
+            lease.MaxCandidateBytes = 1_000_000;
+            lease.MinCandidateBytes = 1_000;
+            await db.SaveChangesAsync();
+        }
+        using var reclaimed = await second.PostAsJsonAsync("/api/workers/claim", new { });
+        Assert.Equal(HttpStatusCode.OK, reclaimed.StatusCode);
+        var newLease = (await reclaimed.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("leaseId").GetGuid();
+
+        using var late = await first.PostAsJsonAsync($"/api/workers/leases/{oldLease}/{report}", new { observedBytes });
+
+        Assert.Equal(HttpStatusCode.NoContent, late.StatusCode);
+        using (var scope = _api.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<OptimisarrDbContext>();
+            var job = await db.Jobs.AsNoTracking().SingleAsync(j => j.Id == jobId);
+            Assert.Equal(JobStatus.Leased, job.Status);
+            Assert.Null(job.ErrorMessage);
+            var old = await db.JobLeases.AsNoTracking().SingleAsync(l => l.Id == oldLease);
+            Assert.Equal(LeaseState.Released, old.State);
+            Assert.Null(old.EndReason);
+        }
+        using var renewed = await second.PostAsJsonAsync($"/api/workers/leases/{newLease}/renew", new { });
+        Assert.Equal(HttpStatusCode.OK, renewed.StatusCode);
+    }
+
     [Fact]
     public async Task A_report_in_an_unreadable_charset_is_a_plain_release()
     {
