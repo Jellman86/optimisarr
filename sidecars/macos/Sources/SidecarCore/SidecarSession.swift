@@ -796,7 +796,7 @@ public final class SidecarSession: ObservableObject {
                         self.jobStorage[jobId] = storage
                     }
                 }
-                self.finish(outcome, jobId: jobId, workerId: workerId)
+                self.finish(outcome, jobId: jobId, pairing: pairing, workerId: workerId)
             }
             // Native execution is single-flight. Refresh its grants on the next heartbeat
             // before another offer can acquire an unnecessary capacity cooldown.
@@ -946,9 +946,10 @@ public final class SidecarSession: ObservableObject {
         status = .working(jobId: first, progress: progress)
     }
 
-    private func finish(_ outcome: JobOutcome, jobId: Int, workerId: Int) {
+    private func finish(_ outcome: JobOutcome, jobId: Int, pairing: StoredPairing, workerId: Int) {
         lastOutcome = outcome
-        if case .unconfirmed = outcome { unconfirmedUntil = Date().addingTimeInterval(leaseLifetime) }
+        // A server this Mac has since been unpaired from says nothing about the jobs of the one it works for now.
+        if case .unconfirmed = outcome, self.pairing == pairing { unconfirmedUntil = Date().addingTimeInterval(leaseLifetime) }
         if case .capacityBlocked = outcome { capacityBackoff.block() }
         jobTasks[jobId] = nil
         activeJobs[jobId] = nil
@@ -970,7 +971,7 @@ public final class SidecarSession: ObservableObject {
             refreshWorkingStatus()
             return
         }
-        if pairing != nil {
+        if self.pairing != nil {
             status = .connected(workerId: workerId, lastCheckIn: Date())
         }
     }

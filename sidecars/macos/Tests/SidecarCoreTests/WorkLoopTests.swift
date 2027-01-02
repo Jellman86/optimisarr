@@ -1402,7 +1402,7 @@ struct JobRunnerTests {
     @Test("quitting does not wait for a server that is away")
     func quittingDuringAHandBack() async throws {
         let server = FakeWorkerServer(sourceBytes: Data(repeating: 1, count: 64))
-        server.away = ["/release": .max]
+        server.away = ["/interrupted": .max]
         let runner = JobRunner(
             client: SidecarClient(transport: server),
             ffmpeg: URL(fileURLWithPath: "/usr/bin/true"),
@@ -1415,6 +1415,30 @@ struct JobRunnerTests {
 
         guard case .unconfirmed = await job.value else { Issue.record("expected the hand-back to stay unconfirmed"); return }
         #expect(Date().timeIntervalSince(started) < 20)
+    }
+
+    @Test("quitting while a failed job waits to be handed back asks once more, and still says what went wrong")
+    func quittingWhileHandingBack() async throws {
+        let server = FakeWorkerServer(sourceBytes: Data(repeating: 1, count: 64))
+        server.away = ["/release": 1]
+        let waiting = AsyncStream<Void>.makeStream()
+        let runner = JobRunner(
+            client: SidecarClient(transport: server),
+            ffmpeg: URL(fileURLWithPath: "/usr/bin/true"),
+            runner: FakeTranscodeRunner(exitCode: 1),
+            scratchRoot: scratch(),
+            // The only pause this short is the one after the first failed hand-back.
+            sleep: { seconds in
+                if seconds == 2 { waiting.continuation.finish() }
+                try await Task.sleep(nanoseconds: 30_000_000_000)
+            })
+        let job = Task { await runner.execute(assignment(), pairing: pairing) { _ in } }
+        for await _ in waiting.stream {}
+        job.cancel()
+
+        guard case let .released(_, reason) = await job.value else { Issue.record("expected the hand-back to arrive"); return }
+        #expect(server.released)
+        #expect(reason.contains("ffmpeg exited with code 1"))
     }
 
     @Test("losing the lease mid-encode stops the work rather than finishing it for nobody")

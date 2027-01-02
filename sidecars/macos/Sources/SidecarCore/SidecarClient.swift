@@ -602,8 +602,25 @@ public struct SidecarClient: Sendable {
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
             request.httpBody = try JSONSerialization.data(withJSONObject: ["failure": Self.boundedFailure(failure)])
         }
-        let (data, response) = try await perform(request)
+        let (data, response) = try await outlastingAStop(request)
         try Self.checkLease(response.statusCode, data)
+    }
+
+    /// How long a hand-back may still take once this Mac is stopping, which sleeping and quitting wait for.
+    private static let stoppingLimit: TimeInterval = 5
+
+    /// Sends a hand-back so that stopping does not cut it short. `URLSession` ends the requests of a cancelled
+    /// task before they leave, and the server would then hold the job until its lease lapses.
+    private func outlastingAStop(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+        let sending = Task.detached { try await perform(request) }
+        return try await withTaskCancellationHandler {
+            try await sending.value
+        } onCancel: {
+            Task.detached {
+                try? await Task.sleep(for: .seconds(Self.stoppingLimit))
+                sending.cancel()
+            }
+        }
     }
 
     public func reportSizeBudgetExceeded(

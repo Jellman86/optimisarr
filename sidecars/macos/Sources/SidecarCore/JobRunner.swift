@@ -1561,14 +1561,23 @@ public struct JobRunner: WorkExecutor {
 
     /// Hands the job back, waiting for a server that is away for as long as it could still be holding
     /// the job for this Mac. After that the lease has lapsed and the server has reclaimed the job, so
-    /// it is over here too. Only a hand-back cut short, by quitting or unpairing, stays unconfirmed.
+    /// it is over here too. Only a hand-back cut short, by sleeping, quitting or unpairing, stays unconfirmed.
     private func release(
         _ assignment: Assignment, pairing: StoredPairing, reason: String, failure: String? = nil,
         capacityUnavailable: Bool = false
     ) async -> JobOutcome {
+        // Stopping says nothing about the file, and an encoder that was stopped looks just like one that
+        // failed. Told of a failure, the server would hold it against the file and keep it from this Mac.
+        let interrupted = Task.isCancelled
+        let reason = interrupted ? "The job was cancelled on this machine." : reason
         var failures = 0
         while true {
             do {
+                if interrupted {
+                    try await client.releaseForInterruption(
+                        serverAddress: pairing.serverAddress, credential: pairing.credential, leaseId: assignment.leaseId)
+                    return .released(jobId: assignment.jobId, reason: reason)
+                }
                 try await client.release(
                     serverAddress: pairing.serverAddress, credential: pairing.credential,
                     leaseId: assignment.leaseId, capacityUnavailable: capacityUnavailable, failure: failure)
@@ -1582,12 +1591,12 @@ public struct JobRunner: WorkExecutor {
                     return .leaseLost(jobId: assignment.jobId,
                         reason: "\(reason) The server was away for longer than it holds a job, so the job could not be handed back.")
                 }
-                failures += 1
-                do {
-                    try await sleep(min(30, Double(failures) * 2))
-                } catch {
+                guard !Task.isCancelled else {
                     return .unconfirmed(jobId: assignment.jobId, reason: "\(reason) The hand-back was not acknowledged.")
                 }
+                failures += 1
+                // Stopping ends the wait, not the hand-back: it gets one more try.
+                try? await sleep(min(30, Double(failures) * 2))
             }
         }
     }

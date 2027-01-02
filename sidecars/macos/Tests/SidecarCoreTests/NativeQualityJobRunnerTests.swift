@@ -356,12 +356,20 @@ struct NativeQualityJobRunnerTests {
         let helper = NativeExchangeFixture(budget: budget) { _ in
             Issue.record("Unknown capacity cannot start native media work"); throw NativeQualityHostError()
         }
-        let transport = NativeInterruptionFixture(status: 204, cancelCapacity: true)
+        let start = NativeCleanupGate()
+        let transport = NativeInterruptionFixture(status: 204)
         let runner = NativeQualityJobRunner(client: SidecarClient(transport: transport), tools: tools, helper: helper,
             scratchRoot: root, memoryBudget: budget, runtime: try helper.runtime(), availableMemory: { nil },
             workspace: { _, _ in NativeDiskCapacity(volume: "cancel-capacity", availableBytes: 100_000) })
         let assignment = try #require(Assignment.decode(NativeQualityAssignmentTests.wire()))
-        let result = await Task { await runner.execute(assignment, pairing: pairing) { _ in } }.value
+        let job = Task {
+            await start.wait()
+            return await runner.execute(assignment, pairing: pairing) { _ in }
+        }
+        transport.stopsAtCapacityHandback(job.cancel)
+        try await waitFor("the cancellation fixture to be ready") { start.waiting }
+        start.finish()
+        let result = await job.value
         guard case .released = result else { Issue.record("Cancelled capacity transport must acknowledge interruption"); return }
         #expect(transport.lastPath?.hasSuffix("/interrupted") == true)
         #expect(budget.reservedBytes == 0 && !helper.requests.contains("run"))
@@ -586,14 +594,16 @@ private final class NativeInterruptionFixture: HTTPTransport, @unchecked Sendabl
     private var path: String?
     var lastPath: String? { gate.withLock { path } }
     let status: Int
-    let cancelCapacity: Bool
-    init(status: Int, cancelCapacity: Bool = false) { self.status = status; self.cancelCapacity = cancelCapacity }
+    private var stop: (@Sendable () -> Void)?
+    init(status: Int) { self.status = status }
+    /// Stops the job itself, not whichever task happens to be sending for it, and then loses the request.
+    func stopsAtCapacityHandback(_ stop: @escaping @Sendable () -> Void) { gate.withLock { self.stop = stop } }
     func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
         // URLSession cancels requests inherited from a cancelled task; a permissive stub hid it.
         try Task.checkCancellation()
         gate.withLock { path = request.url!.path }
-        if cancelCapacity && request.url!.path.hasSuffix("/capacity-unavailable") {
-            withUnsafeCurrentTask { $0?.cancel() }
+        if request.url!.path.hasSuffix("/capacity-unavailable"), let stop = gate.withLock({ stop }) {
+            stop()
             throw CancellationError()
         }
         return (Data(), HTTPURLResponse(url: request.url!, statusCode: request.url!.path.hasSuffix("/renew") ? 204 : status,
