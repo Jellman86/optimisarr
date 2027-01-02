@@ -76,4 +76,46 @@ struct JobOverHTTPTests {
         #expect(!server.requests.contains("POST /api/workers/leases/\(lease)/result"))
         #expect(server.count("/result/offset") == 1)
     }
+
+    @Test("one clock covers every stage, so a job ends once the server has been away for as long as it holds one")
+    func stagesShareOneClock() async throws {
+        let root = temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        // Renewals never arrive. No stage is as long as the lease, but together they are twice as long.
+        let server = try await LoopbackServer { asked, _ in
+            if asked.hasSuffix("/source") { return originalReply }
+            if asked.hasSuffix("/renew") { return .proxyPage(502) }
+            if asked.hasSuffix("/result/offset") { return .json(200, #"{"bytes":15}"#) }
+            return asked.hasSuffix("/complete") ? .json(202, #"{"jobId":12,"bytes":15,"candidateSha256":"x"}"#) : .noContent
+        }
+        defer { server.stop() }
+        let read = FilesRead()
+
+        let outcome = await runner(root, transcoder: FakeTranscodeRunner(delay: 1), leaseLifetime: 1.5) { file in
+            read.add(file)
+            Thread.sleep(forTimeInterval: 1)
+            return try JobRunner.sha256(of: file)
+        }.execute(videoJob(), pairing: pairing(server)) { _ in }
+
+        #expect(server.count("/renew") > 0, "the test proves nothing if no renewal was attempted")
+        guard case .leaseLost = outcome else { Issue.record("expected the lease to be over, got \(outcome)"); return }
+        #expect(read.names == ["source"])
+        #expect(server.count("/complete") == 0)
+    }
+
+    @Test("a hand-back waits only for what is left of the lease")
+    func handBackSharesTheClock() async throws {
+        let root = temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let server = try await LoopbackServer { asked, _ in asked.hasSuffix("/source") ? originalReply : .proxyPage(502) }
+        defer { server.stop() }
+
+        let started = Date()
+        let outcome = await runner(root, transcoder: FakeTranscodeRunner(exitCode: 1, delay: 3), leaseLifetime: 4)
+            .execute(videoJob(), pairing: pairing(server)) { _ in }
+
+        guard case .leaseLost = outcome else { Issue.record("expected the lease to be over, got \(outcome)"); return }
+        #expect(server.count("/release") > 0)
+        #expect(Date().timeIntervalSince(started) < 6.5)
+    }
 }
