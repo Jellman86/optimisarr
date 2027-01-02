@@ -171,33 +171,44 @@ bool HasUsablePrimaries(cmsHPROFILE profile) {
         && std::abs(red.Z + green.Z + blue.Z - white->Z) <= kWhiteTolerance && volume >= kLeastVolume;
 }
 
-bool HasUnnamedSdrCurve(const std::vector<uint8_t>& icc) {
-    const std::unique_ptr<void, decltype(&cmsCloseProfile)> profile(
-        cmsOpenProfileFromMem(icc.data(), static_cast<cmsUInt32Number>(icc.size())), cmsCloseProfile);
-    if (!profile) return false;
-    // A lookup table would be used instead of the curves, and cicp can declare PQ or HLG.
-    constexpr auto kCicpTag = static_cast<cmsTagSignature>(0x63696370);
+// A cicp tag only names the colours, for readers that need not understand the rest of the profile.
+// One that names PQ or HLG, or can't be read, leaves no reason to call the picture SDR.
+bool CicpNamesSdr(cmsHPROFILE profile) {
+    constexpr uint8_t kPq = 16, kHlg = 18;
+    std::array<uint8_t, 12> tag;
+    if (cmsReadRawTag(profile, cmsSigcicpTag, tag.data(), static_cast<cmsUInt32Number>(tag.size())) != tag.size()) return false;
+    const auto transfer = tag[9];
+    return transfer != kPq && transfer != kHlg;
+}
+
+bool ConvertsAsSdr(cmsHPROFILE profile) {
+    // A lookup table would be used instead of the curves.
     for (const auto tag : {cmsSigAToB0Tag, cmsSigAToB1Tag, cmsSigAToB2Tag, cmsSigDToB0Tag, cmsSigDToB1Tag,
-                           cmsSigDToB2Tag, cmsSigDToB3Tag, kCicpTag})
-        if (cmsIsTag(profile.get(), tag)) return false;
+                           cmsSigDToB2Tag, cmsSigDToB3Tag})
+        if (cmsIsTag(profile, tag)) return false;
     const auto has_sdr_curve = [&](cmsTagSignature tag) {
-        return IsSdrCurve(static_cast<const cmsToneCurve*>(cmsReadTag(profile.get(), tag)));
+        return IsSdrCurve(static_cast<const cmsToneCurve*>(cmsReadTag(profile, tag)));
     };
     // A grey curve gives lightness, not light, when the profile connects through Lab.
-    if (cmsGetColorSpace(profile.get()) == cmsSigGrayData)
-        return cmsGetPCS(profile.get()) == cmsSigXYZData && has_sdr_curve(cmsSigGrayTRCTag);
-    return HasUsablePrimaries(profile.get()) && has_sdr_curve(cmsSigRedTRCTag)
+    if (cmsGetColorSpace(profile) == cmsSigGrayData)
+        return cmsGetPCS(profile) == cmsSigXYZData && has_sdr_curve(cmsSigGrayTRCTag);
+    return HasUsablePrimaries(profile) && has_sdr_curve(cmsSigRedTRCTag)
         && has_sdr_curve(cmsSigGreenTRCTag) && has_sdr_curve(cmsSigBlueTRCTag);
 }
 
 bool IsQualifiedSdrProfile(const jxl::ColorEncoding& color, const std::vector<uint8_t>& icc) {
     if (color.IsCMYK()) return false;
     if (!color.IsGray() && color.GetColorSpace() != jxl::ColorSpace::kRGB) return false;
+    const std::unique_ptr<void, decltype(&cmsCloseProfile)> profile(
+        icc.empty() ? nullptr : cmsOpenProfileFromMem(icc.data(), static_cast<cmsUInt32Number>(icc.size())), cmsCloseProfile);
+    if (!icc.empty() && !profile) return false;
+    // libjxl names a curve after comparing what the whole profile does, except that it takes a cicp
+    // tag at its word. The score is still made with the profile, so the profile has to be checked.
+    if (profile && cmsIsTag(profile.get(), cmsSigcicpTag)) return CicpNamesSdr(profile.get()) && ConvertsAsSdr(profile.get());
     if (color.IsSRGB()) return true;
     // Valid SDR ICC profiles (such as Apple Display P3 or Adobe RGB) are transformed to
     // LinearSRGB through LittleCMS2 inside ComputeSSIMULACRA2. Reject explicit HDR transfers.
-    if (!color.HaveFields()) return !color.ICC().empty();
-    if (color.Tf().IsUnknown()) return HasUnnamedSdrCurve(icc);
+    if (!color.HaveFields() || color.Tf().IsUnknown()) return profile && ConvertsAsSdr(profile.get());
     return !color.Tf().IsPQ() && !color.Tf().IsHLG();
 }
 
