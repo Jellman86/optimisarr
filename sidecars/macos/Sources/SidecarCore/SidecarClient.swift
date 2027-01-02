@@ -899,9 +899,10 @@ public struct SidecarClient: Sendable {
                 case 200..<300, 400, 413:
                     // Lines the server cannot read will be no better next time, and must not hold up the rest.
                     log.sent(batch)
-                case 404, 410:
+                case 410:
                     log.discard(leaseId: batch.leaseId)
-                case 403 where (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["code"] as? String == "worker.lease.notHolder":
+                // A proxy answers the same while the container behind it restarts. Only the server's own code says so.
+                case 404 where Self.code(data) == "worker.lease.notFound", 403 where Self.code(data) == "worker.lease.notHolder":
                     log.discard(leaseId: batch.leaseId)
                 default:
                     return
@@ -925,11 +926,12 @@ public struct SidecarClient: Sendable {
                 request.timeoutInterval = max(1, deadline.timeIntervalSinceNow)
                 request.setValue("application/json", forHTTPHeaderField: "Content-Type")
                 request.httpBody = Data("{\"sentAt\":\"\(JobLogSpool.timestamp(Date()))\",\"sessionId\":\"\(batch.sessionId)\",\"lines\":[\(batch.lines.joined(separator: ","))]}".utf8)
-                let (_, response) = try await perform(request)
+                let (data, response) = try await perform(request)
                 switch response.statusCode {
                 case 200..<300, 400, 413:
                     deviceLog.sent(batch)
-                case 404, 405:
+                // How a server that predates this endpoint answers. A proxy in front of it sends a page of its own.
+                case 405 where data.isEmpty:
                     deviceLog.markUnsupported()
                     return
                 default:

@@ -102,7 +102,7 @@ struct JobLogSpoolTests {
     }
 
     @Test("lines are kept only while the server might still take them",
-          arguments: [(503, 1), (401, 1), (404, 0), (410, 0), (400, 0)])
+          arguments: [(503, 1), (401, 1), (404, 1), (410, 0), (400, 0)])
     func keptWhileUseful(status: Int, kept: Int) async throws {
         defer { try? FileManager.default.removeItem(at: root) }
         let server = LogServer()

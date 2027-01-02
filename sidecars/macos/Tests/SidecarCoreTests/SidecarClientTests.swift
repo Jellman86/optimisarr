@@ -299,8 +299,8 @@ struct HeartbeatTests {
         #expect(spool.next() == nil)
     }
 
-    @Test("device log shipping backs off silently on an older server returning 404")
-    func backsOffWhenServerReturns404() async throws {
+    @Test("device log shipping stops on an older server, which answers an endpoint it does not have with an empty 405")
+    func stopsWhenTheServerHasNoDeviceLog() async throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("optimisarr-mac-devlog-404-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: dir) }
 
@@ -308,7 +308,7 @@ struct HeartbeatTests {
         spool.serverWants("Normal")
         spool.write(level: .info, category: "session", code: "sidecar.status", text: "Connected")
 
-        let transport = StubTransport(status: 404, json: [:])
+        let transport = StubTransport(status: 405, rawBody: Data())
         let client = SidecarClient(transport: transport, log: JobLogSpool(directory: nil), deviceLog: spool)
         await client.sendDeviceLog(serverAddress: "localhost:8787", credential: "secret", limit: 3)
         await client.sendDeviceLog(serverAddress: "localhost:8787", credential: "secret", limit: 3)

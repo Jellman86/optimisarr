@@ -173,6 +173,44 @@ struct JobOverHTTPTests {
     }
 }
 
+@Suite("Which answers end a log, over real HTTP", .timeLimit(.minutes(1)))
+struct LogAnswersOverHTTPTests {
+    private func sentWith(_ reply: LoopbackServer.Reply) async throws -> (jobLinesKept: Bool, deviceLogWanted: Bool) {
+        let root = temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let server = try await LoopbackServer { _, _ in reply }
+        defer { server.stop() }
+        let client = SidecarClient(log: JobLogSpool(directory: root.appendingPathComponent("JobLogs")),
+            deviceLog: DeviceLogSpool(directory: root.appendingPathComponent("DeviceLogs")))
+        client.log.serverWants("Normal")
+        client.deviceLog.serverWants("Normal")
+        let writer = client.log.open(leaseId: lease, credential: "fixture")
+        await JobLog.recording(to: writer) { JobLog.say("encode", "x") }
+        writer.close()
+        client.deviceLog.write(level: .info, category: "session", code: "sidecar.status", text: "Connected")
+
+        await client.sendLog(serverAddress: server.address, credential: "fixture", limit: 10)
+        await client.sendDeviceLog(serverAddress: server.address, credential: "fixture", limit: 10)
+
+        #expect(server.count("/leases/\(lease)/log") == 1 && server.count("/workers/log") == 1)
+        return (client.log.next(leaseId: nil) != nil, client.deviceLog.wanted)
+    }
+
+    @Test("a proxy's own page costs no log line and does not stop this Mac's log", arguments: [404, 405, 502])
+    func proxyPage(status: Int) async throws {
+        let result = try await sentWith(.proxyPage(status))
+        #expect(result.jobLinesKept)
+        #expect(result.deviceLogWanted)
+    }
+
+    @Test("lines for a job the server has removed are dropped")
+    func removedJob() async throws {
+        let result = try await sentWith(.leaseRemoved)
+        #expect(!result.jobLinesKept)
+        #expect(result.deviceLogWanted)
+    }
+}
+
 @MainActor
 @Suite("A session's hand-backs over real HTTP", .timeLimit(.minutes(1)))
 struct SessionOverHTTPTests {
