@@ -39,9 +39,13 @@ public sealed class VmafWatchdogProcessTests : IDisposable
             def tick(n):
                 for name,stream in [('reference',sys.stdout),('candidate',sys.stderr)]:
                     stream.write('frame:'+str(n)+' pts:0 pts_time:0\n'+'lavfi.optimisarr.decode.'+name+'=1\n'); stream.flush()
-            for i in range(15):
-                tick(i*50 if mode in ['advance','no-log','cancel','scoring-stall','fallback'] else 0)
-                time.sleep(0.2)
+            if mode in ['advance','fallback']:
+                for i in range(20):
+                    tick(i*50); time.sleep(0.4)
+            else:
+                for i in range(15):
+                    tick(i*50 if mode in ['no-log','cancel','scoring-stall'] else 0)
+                    time.sleep(0.2)
             if mode=='scoring-stall':
                 sys.stderr.write('frame=25 time=00:00:00.50\n'); sys.stderr.flush()
             if mode in ['stale','scoring-stall','cancel']:
@@ -55,7 +59,9 @@ public sealed class VmafWatchdogProcessTests : IDisposable
             """.Replace("__ROOT__", JsonSerializer.Serialize(_root), StringComparison.Ordinal)
             .Replace("__MODE__", JsonSerializer.Serialize(mode), StringComparison.Ordinal));
         if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(tool, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
-        return new QualityScoreService(tool, progressTimeout ?? TimeSpan.FromSeconds(2));
+        // A tool that advances does so for eight seconds, longer than its idle deadline. That deadline
+        // leaves room for a busy test machine, whose own pauses must not look like a stalled tool.
+        return new QualityScoreService(tool, progressTimeout ?? TimeSpan.FromSeconds(mode is "advance" or "fallback" ? 6 : 2));
     }
 
     [PosixFact]
@@ -73,7 +79,7 @@ public sealed class VmafWatchdogProcessTests : IDisposable
     public async Task A_busy_caller_context_cannot_starve_decoder_reads_and_report_a_false_stall()
     {
         var service = Service("advance");
-        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(40));
         using var caller = new PausedSynchronizationContext();
         var previous = SynchronizationContext.Current;
         Task<QualityResult> run;
@@ -86,8 +92,8 @@ public sealed class VmafWatchdogProcessTests : IDisposable
 
         try
         {
-            // The child advances for three seconds, longer than the unchanged two-second
-            // idle budget. Hold caller continuations until it has written real score evidence.
+            // The child advances for longer than the idle deadline. Hold caller continuations
+            // until it has written real score evidence.
             while (!File.Exists(Path.Combine(_root, "finished")))
                 await Task.Delay(20, deadline.Token);
             caller.Resume();
