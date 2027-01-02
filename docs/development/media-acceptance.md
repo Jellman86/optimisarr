@@ -379,7 +379,7 @@ does not constitute Windows hardware evidence. Stop remote launchers after the r
 
 ### Strict sidecar-only verification
 
-Remote verification defaults on for fresh installations. **Verify entirely on the sidecar** in
+Remote verification defaults on for fresh installations. **Workers check what they encode** in
 **Settings → Files & safety → Remote workers** makes the control plane issue full-verification contracts only to
 sidecars using protocol 2 or newer. The sidecar performs both probes, a complete candidate decode, packet-timestamp
 checks and, when the library policy asks for them, loudness/true-peak measurements. Existing worker

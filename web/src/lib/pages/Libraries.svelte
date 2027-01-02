@@ -332,6 +332,7 @@
     }
     if (showImageOptions && form.adaptiveImageQuality && form.imagePerceptualGateEnabled && form.imageDownscaleMode !== 'None') return i18n.m.imageCheck.validation_resized
     if (showAudioOptions && form.adaptiveAudioQuality && form.audioQualityGateEnabled && form.downmixToStereo) return i18n.m.quality_first.audio_no_downmix
+    if (showVideoOptions && !isNoEncodeProfile && measureMode('soundtrack') === 'target' && !soundtrackSearchAvailable) return i18n.m.soundCheck.validation_copied
     if (showAudioOptions && form.trimAudioSilence) {
       if (form.audioQualityReportingEnabled || form.audioQualityGateEnabled || form.adaptiveAudioQuality) return i18n.m.libraryEditor.trim_silence_no_measure
       const db = Number(form.audioSilenceThresholdDb), seconds = Number(form.audioSilenceMinimumSeconds)
@@ -1478,12 +1479,12 @@
       adaptiveSoundtrackQuality: showVideoOptions && soundtrackSearchAvailable && !!form.adaptiveSoundtrackQuality && !!form.soundtrackQualityGateEnabled,
       imagePerceptualReportingEnabled: showImageOptions && form.imagePerceptualReportingEnabled,
       imagePerceptualGateEnabled: showImageOptions && form.imagePerceptualGateEnabled,
-      minimumImagePerceptualScore: toNullableNumber(form.minimumImagePerceptualScore ?? null),
+      minimumImagePerceptualScore: limitForSave(form.minimumImagePerceptualScore, showImageOptions && !!form.imagePerceptualGateEnabled, 100),
       soundtrackQualityReportingEnabled: showVideoOptions && form.soundtrackQualityReportingEnabled,
       soundtrackQualityGateEnabled: showVideoOptions && form.soundtrackQualityGateEnabled,
-      maximumSoundtrackQualityDistance: soundtrackLimitForSave(),
+      maximumSoundtrackQualityDistance: limitForSave(form.maximumSoundtrackQualityDistance, showVideoOptions && !!form.soundtrackQualityGateEnabled, 1),
       audioQualityGateEnabled: showAudioOptions && form.audioQualityGateEnabled,
-      maximumAudioQualityDistance: toNullableNumber(form.maximumAudioQualityDistance ?? null),
+      maximumAudioQualityDistance: limitForSave(form.maximumAudioQualityDistance, showAudioOptions && !!form.audioQualityGateEnabled, 1),
       durationTolerancePercent: Number(form.durationTolerancePercent),
       minimumSizeSavingPercent: form.requireSizeReduction && showVideoOptions && !isNoEncodeProfile
         ? toNullableNumber(form.minimumSizeSavingPercent) : null,
@@ -1501,9 +1502,11 @@
     return Number.isFinite(parsed) ? parsed : null
   }
 
-  function soundtrackLimitForSave(): number | null {
-    const limit = toNullableNumber(form.maximumSoundtrackQualityDistance ?? null)
-    return form.soundtrackQualityGateEnabled || limit == null || (limit >= 0 && limit <= 1) ? limit : null
+  // A limit typed out of range before its check was switched off is no longer on screen, so it must
+  // not stop the save. Left out, the server keeps the limit it has.
+  function limitForSave(typed: number | null | undefined, inUse: boolean, most: number): number | null {
+    const limit = toNullableNumber(typed ?? null)
+    return inUse || limit == null || (limit >= 0 && limit <= most) ? limit : null
   }
 
   const upscaleModels = $derived<ChoiceCard<string>[]>([
@@ -1651,9 +1654,13 @@
   })
 
   // Which page holds the control behind a validation message, so "review invalid settings" can lead there.
+  const audioPageErrors: string[] = $derived([
+    i18n.m.quality_first.audio_no_downmix, i18n.m.soundCheck.validation_copied, i18n.m.soundtrack_quality.validation,
+    i18n.m.audio_quality.validation, i18n.m.libraryEditor.trim_silence_no_measure, i18n.m.libraryEditor.silence_range,
+  ])
   const verificationErrorPage = $derived<LibraryPage>(
     verificationError === i18n.m.imageCheck.validation_quality || verificationError === i18n.m.imageCheck.validation_resized || verificationError === i18n.m.image_quality.validation ? 'images'
-      : verificationError === i18n.m.quality_first.audio_no_downmix || verificationError === i18n.m.soundtrack_quality.validation || verificationError === i18n.m.audio_quality.validation ? 'audio'
+      : verificationError !== null && audioPageErrors.includes(verificationError) ? 'audio'
         : 'checks',
   )
   const hasValidationError = $derived(
@@ -2254,7 +2261,7 @@
     <SettingRow label={words.mode_label} sentence={words.mode_sentence} more={`${t(words.how, { audible: new Intl.NumberFormat(i18n.locale).format(AUDIBLE_SOUND_DIFFERENCE) })} ${music ? words.how_music : words.how_soundtrack}\n\n${words.how_refused}\n\n${words.how_search}`} stacked
       tags={mode === 'off' ? [] : [{ text: i18n.m.libraries.experimental, tone: 'accent' }]}>
       <ChoiceCards name="lib-{kind}-quality-mode" label={words.mode_label} choices={measureChoices(kind)} value={mode} onselect={(chosen) => chooseMeasure(kind, chosen)} />
-      {#if !music && mode !== 'off' && codec === 'copy'}<p class="callout tone-warn mt-3 text-sm" data-sound-copied>{words.copied}</p>{/if}
+      {#if !music && mode !== 'off' && mode !== 'target' && codec === 'copy'}<p class="callout tone-warn mt-3 text-sm" data-sound-copied>{words.copied}</p>{/if}
     </SettingRow>
     {#if mode === 'require' || mode === 'target'}
       <SettingRow label={words.limit_label} sentence={mode === 'target' ? words.limit_search : words.limit_refuse} stacked>
@@ -2536,7 +2543,7 @@
         {/if}
       </SettingRow>
     {/if}
-    {#if showImageOptions}
+    {#if showImageOptions && !isTrackCleanupProfile}
       {@render elsewhereCheck(i18n.m.libraryEditor.image_quality_label, measureChoiceName('image'), 'images', 'library-image-quality')}
       <div id="library-image-older-check" tabindex="-1" class="outline-none">
       <SettingRow label={i18n.m.imageCheck.older_label} sentence={i18n.m.imageCheck.older_sentence} more={i18n.m.imageCheck.older_more}>

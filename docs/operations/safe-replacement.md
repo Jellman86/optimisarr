@@ -115,7 +115,8 @@ If you use workers you do not fully control:
 - Use **Only on this server** for libraries where you want every measurement taken here.
 - Keep an independent backup.
 
-The optional **Require soundtrack quality** gate applies to retained re-encoded video audio.
+Under **Soundtrack quality**, the optional **Refuse files that sound too different** applies to retained
+re-encoded video audio.
 Every supported track/channel/sample must meet your explicit limit; unavailable evidence
 blocks replacement. Reporting alone leaves the verdict unchanged, and copied audio uses the
 existing retention checks. Sampled evidence does not guarantee unassessed sections or lip-sync.

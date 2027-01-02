@@ -1845,7 +1845,20 @@ test('trimming silence with the audio check on says why it cannot be saved', asy
   await page.goto('/#/libraries/1/configure/audio')
   await page.getByRole('checkbox', { name: 'Trim silence at the start and end', exact: true }).check()
 
-  await expect(page.getByText('Trimming silence cannot be combined with audio quality measurement yet.').first()).toBeVisible()
+  const problem = 'Trimming silence cannot be combined with audio quality measurement yet. Turn one of them off.'
+  await expect(page.locator('#lib-verification-error')).toHaveText(problem)
+  // The message under Save leads to the page with both settings, from any other page.
+  await pageTab(page, 'Checks').click()
+  await expect(page.locator('#lib-verification-error')).toHaveCount(0)
+  await page.getByRole('alert').getByRole('button', { name: problem }).click()
+  await expect(page).toHaveURL(/\/configure\/audio$/)
+})
+
+test('a silence number out of range is explained on the page that has it', async ({ page }) => {
+  await mockLibraries(page, { ...library, mediaType: 'Music', trimAudioSilence: true, audioSilenceThresholdDb: -60, audioSilenceMinimumSeconds: 2 })
+  await page.goto('/#/libraries/1/configure/audio')
+  await page.locator('#lib-silence-threshold').fill('-10')
+  await expect(page.locator('#lib-verification-error')).toHaveText('Silence is quieter than a threshold between -90 and -30 dB, lasting between 0.5 and 30 seconds.')
 })
 
 test('a library saved with the audio check required but not reported keeps exactly that until the choice is changed', async ({ page }) => {
@@ -2046,6 +2059,37 @@ test('switching soundtrack quality off discards an invalid unsaved custom limit'
   expect((await saved).postDataJSON()).toMatchObject({ soundtrackQualityGateEnabled: false, maximumSoundtrackQualityDistance: null })
 })
 
+for (const [mediaType, configure, typed, problem, field] of [
+  ['Music', 'audio', '2', 'Enter a limit between 0 and 1 for the audio quality check.', 'maximumAudioQualityDistance'],
+  ['Photo', 'images', '150', 'Enter a score between 0 and 100 for the picture quality check.', 'minimumImagePerceptualScore'],
+] as const) {
+  for (const calmer of ['Nothing', 'Show me the result']) {
+    test(`a ${mediaType} limit the server would refuse does not stop a save after choosing ${calmer}`, async ({ page }) => {
+      await mockLibraries(page, { ...library, mediaType })
+      await page.goto(`/#/libraries/1/configure/${configure}`)
+      const check = page.locator(mediaType === 'Music' ? '#library-audio-quality' : '#library-image-quality')
+      await check.getByRole('radio', { name: /^Refuse/ }).check()
+      await check.getByRole('button', { name: 'Custom', exact: true }).click()
+      await check.getByRole('spinbutton', { name: 'Custom', exact: true }).fill(typed)
+      await expect(page.locator('#lib-verification-error')).toHaveText(problem)
+      await check.getByRole('radio', { name: new RegExp(`^${calmer}`) }).check()
+      await expect(page.locator('#lib-verification-error')).toHaveCount(0)
+      const saved = savedRequest(page)
+      await page.getByRole('button', { name: 'Save', exact: true }).click()
+      expect((await saved).postDataJSON()).toMatchObject({ [field]: null })
+    })
+  }
+}
+
+test('a limit that is not in use but possible is still saved', async ({ page }) => {
+  await mockLibraries(page, { ...library, mediaType: 'Photo', imagePerceptualGateEnabled: true, minimumImagePerceptualScore: 85 })
+  await page.goto('/#/libraries/1/configure/images')
+  await photoPage(page).choice('Nothing').check()
+  const saved = savedRequest(page)
+  await page.getByRole('button', { name: 'Save', exact: true }).click()
+  expect((await saved).postDataJSON()).toMatchObject({ imagePerceptualGateEnabled: false, minimumImagePerceptualScore: 85 })
+})
+
 test('choosing soundtrack bitrates for each file keeps the saved limit and names the codec a preset converts to', async ({ page }) => {
   // The server needs the codec named, even when it comes from the preset.
   await mockLibraries(page, { ...library, videoAudioCodec: null, soundtrackQualityGateEnabled: true, maximumSoundtrackQualityDistance: 0.005 })
@@ -2067,6 +2111,38 @@ test('choosing soundtrack bitrates is unavailable, with the reason, while audio 
   await expect(check.choice('Choose the bitrate for me')).toBeDisabled()
   await expect(check.choice('Refuse files that sound too different')).toBeEnabled()
   await expect(check.section).toContainText('Needs the audio to be converted to AAC, Opus or MP3. This library leaves audio untouched.')
+})
+
+test('leaving audio untouched after asking for a chosen bitrate says what to change instead of saving something else', async ({ page }) => {
+  await mockLibraries(page, { ...library, videoAudioCodec: 'aac', soundtrackQualityReportingEnabled: true, soundtrackQualityGateEnabled: true,
+    adaptiveSoundtrackQuality: true, maximumSoundtrackQualityDistance: 0.002 })
+  await page.goto('/#/libraries/1/configure/audio')
+  const check = soundCheck(page, 'soundtrack')
+  await expect(check.choice('Choose the bitrate for me')).toBeChecked()
+  await page.locator('#lib-video-audio-codec').selectOption('copy')
+  const problem = 'Optimisarr cannot choose the bitrate of audio it leaves untouched. Convert the audio, or choose another soundtrack check.'
+  await expect(page.locator('#lib-verification-error')).toHaveText(problem)
+  await expect(page.getByRole('button', { name: 'Save', exact: true })).toBeDisabled()
+  await pageTab(page, 'Checks').click()
+  await page.getByRole('alert').getByRole('button', { name: problem }).click()
+  await expect(page).toHaveURL(/\/configure\/audio$/)
+
+  // Converting again brings the choice back as it was.
+  await page.locator('#lib-video-audio-codec').selectOption('opus')
+  await expect(page.locator('#lib-verification-error')).toHaveCount(0)
+  await expect(check.choice('Choose the bitrate for me')).toBeChecked()
+  await page.locator('#lib-video-audio-codec').selectOption('copy')
+  await check.choice('Refuse files that sound too different').check()
+  const saved = savedRequest(page)
+  await page.getByRole('button', { name: 'Save', exact: true }).click()
+  expect((await saved).postDataJSON()).toMatchObject({ videoAudioCodec: 'copy', soundtrackQualityGateEnabled: true, adaptiveSoundtrackQuality: false })
+})
+
+test('a clean-up library is not held back by a soundtrack choice it does not show', async ({ page }) => {
+  await mockLibraries(page, { ...library, videoAudioCodec: 'aac', soundtrackQualityGateEnabled: true, adaptiveSoundtrackQuality: true, maximumSoundtrackQualityDistance: 0.002 })
+  await page.goto('/#/libraries/1/configure/video')
+  await remuxMode(page).check()
+  await expect(page.getByRole('button', { name: 'Save', exact: true })).toBeEnabled()
 })
 
 test('choosing a music bitrate for each file keeps its limit across pages, and stepping back keeps the check', async ({ page }) => {
@@ -2563,6 +2639,14 @@ test('a mixed library that only cleans up video still offers the surround choice
   const saved = savedRequest(page)
   await page.getByRole('button', { name: 'Save', exact: true }).click()
   expect((await saved).postDataJSON()).toMatchObject({ downmixToStereo: true })
+})
+
+test('a mixed library that only cleans up tracks has no image checks, because it leaves images alone', async ({ page }) => {
+  await mockLibraries(page, { ...library, mediaType: 'Other', ruleProfile: 'TrackCleanup', keepAudioLanguages: 'eng', imagePerceptualGateEnabled: true, minimumImagePerceptualScore: 80 })
+  await page.goto('/#/libraries/1/configure/checks')
+  await expect(page.locator('[data-core-checks]')).toBeVisible()
+  await expect(pageTab(page, 'Images')).toHaveCount(0)
+  for (const label of ['Image quality', 'Older picture check (SSIM)', 'Keep camera details and colour']) await expect(row(page, label)).toHaveCount(0)
 })
 
 test('when the server settings cannot be read, the overview warns that originals may be deleted', async ({ page }) => {

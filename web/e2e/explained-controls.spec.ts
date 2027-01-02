@@ -26,6 +26,21 @@ test('the pause control explains itself a tap away, and only in the open strip o
   await expect(help).toBeVisible()
 })
 
+test('help opened by pointing at it closes with Escape, and opens again the next time', async ({ page }) => {
+  await mockApp(page)
+  await page.goto('/#/queue')
+  const strip = page.getByRole('region', { name: 'State', exact: true })
+  const help = strip.getByRole('button', { name: 'More information' })
+  const tip = strip.getByRole('tooltip')
+  await help.hover()
+  await expect(tip).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(tip).toBeHidden()
+  await page.mouse.move(0, 0)
+  await help.hover()
+  await expect(tip).toBeVisible()
+})
+
 test('queue housekeeping explains each clear, and a disabled retry says why', async ({ page }) => {
   await mockApp(page)
   await page.goto('/#/queue')

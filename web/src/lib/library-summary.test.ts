@@ -293,3 +293,9 @@ test('the minimum applies to track cleanup and to a remux that copies everything
   assert.equal(trackSavingApplies(library({ ruleProfile: 'ConservativeHevc' })), false)
   assert.equal(trackSavingMinimum(library(), 'en'), null)
 })
+
+test('a mixed library that only cleans up tracks names no image checks, because images are left alone', () => {
+  const cleanup = library({ mediaType: 'Other', ruleProfile: 'TrackCleanup', imageQualityGateEnabled: true, imagePerceptualGateEnabled: true, imageMetadataGateEnabled: true })
+  assert.deepEqual(optionalChecks(cleanup).filter((check) => ['ssim', 'imageScore', 'metadata'].includes(check.key)), [])
+  assert.equal(optionalChecks({ ...cleanup, ruleProfile: 'ConservativeHevc' }).filter((check) => ['ssim', 'imageScore', 'metadata'].includes(check.key)).length, 3)
+})

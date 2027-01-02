@@ -31,7 +31,15 @@
   // closes it again, where a mouse keeps hover to open and close it.
   let openAtPress = false
 
+  // Closed with Escape while the pointer still rests on it, until it is pointed at or focused again.
+  let dismissed = $state(false)
+
   const glyphRadius = 7
+
+  function show() {
+    dismissed = false
+    place()
+  }
 
   // Hung from the glyph, not from the larger press target around it.
   function place() {
@@ -50,13 +58,20 @@
     if (wrapper.matches(':hover, :focus-within')) place()
   }
 
+  // Listens on the window, because help opened by pointing at it does not have the focus.
+  function dismissOnEscape(event: KeyboardEvent) {
+    if (event.key === 'Escape' && wrapper.matches(':hover')) dismissed = true
+  }
+
   $effect(() => {
     const options = { capture: true, passive: true }
     window.addEventListener('scroll', placeWhileOpen, options)
     window.addEventListener('resize', placeWhileOpen, options)
+    window.addEventListener('keydown', dismissOnEscape, options)
     return () => {
       window.removeEventListener('scroll', placeWhileOpen, options)
       window.removeEventListener('resize', placeWhileOpen, options)
+      window.removeEventListener('keydown', dismissOnEscape, options)
     }
   })
 </script>
@@ -69,8 +84,8 @@
     class="inline-flex h-11 w-11 items-center justify-center rounded-full text-ink-4 transition-colors hover:text-ink-2 focus-visible:text-accent focus-ring-inset"
     aria-label={accessibleLabel}
     aria-describedby={tooltipId}
-    onpointerenter={place}
-    onfocus={place}
+    onpointerenter={show}
+    onfocus={show}
     onpointerdown={(e) => {
       openAtPress = e.pointerType !== 'mouse' && document.activeElement === e.currentTarget
     }}
@@ -97,7 +112,7 @@
     bind:this={tip}
     id={tooltipId}
     role="tooltip"
-    class="tooltip pointer-events-none fixed inset-x-4 bottom-safe-4 z-50 max-h-[calc(100dvh_-_2rem_-_env(safe-area-inset-bottom,0px))] w-auto max-w-none overflow-y-auto overscroll-contain break-words invisible opacity-0 transition-[opacity,visibility] group-hover:pointer-events-auto group-hover:visible group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:visible group-focus-within:opacity-100 sm:inset-x-auto sm:right-4 sm:w-max sm:max-w-80"
+    class="tooltip pointer-events-none fixed inset-x-4 bottom-safe-4 z-50 max-h-[calc(100dvh_-_2rem_-_env(safe-area-inset-bottom,0px))] w-auto max-w-none overflow-y-auto overscroll-contain break-words invisible opacity-0 transition-[opacity,visibility] group-hover:pointer-events-auto group-hover:visible group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:visible group-focus-within:opacity-100 sm:inset-x-auto sm:right-4 sm:w-max sm:max-w-80 {dismissed ? 'pointer-events-none! invisible! opacity-0!' : ''}"
   >
     {#each paragraphs as paragraph, index (index)}{#if index > 0}{' '}{/if}<span class="block {index > 0 ? 'mt-1.5' : ''}">{paragraph}</span>{/each}
   </span>

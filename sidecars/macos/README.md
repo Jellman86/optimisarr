@@ -28,7 +28,7 @@ server has confirmed it is eligible under the configured policy — asks for wor
    already given to someone else.
 5. **Measure and verify.** Quality-gated assignments carry validated libvmaf commands. The Mac
    returns raw measurement logs bound to source and candidate hashes; the server parses and judges
-   the scores. With **Verify entirely on the sidecar** enabled, the assignment also requests source
+   the scores. With **Workers check what they encode** enabled, the assignment also requests source
    and candidate probes, a complete candidate decode, timestamp checks and, when needed, audio
    loudness measurements. Missing or invalid evidence fails that strict assignment; it does not
    trigger server-side verification. With strict verification disabled, the server retains its
@@ -50,7 +50,7 @@ Previews and intentional frame-rate conversions keep their existing checks.
 
 Fresh installations enable workers; existing saved choices are preserved. Check
 **Settings → Files & safety → Remote workers** before pairing. In the same section,
-**Verify entirely on the sidecar** defaults on for new installations and requires complete verification evidence for new worker
+**Workers check what they encode** defaults on for new installations and requires complete verification evidence for new worker
 assignments. Pair and inspect machines under **Settings → Remote workers**. If these controls are absent,
 remove any `OPTIMISARR_EXPERIMENTAL_REMOTE_WORKERS=false` override
 in the container environment and restart through their normal deployment process.

@@ -70,8 +70,8 @@ Software AV1 encodes with **Extra care for dark and flat areas** on require prot
 [AI super-resolution](super-resolution.md#on-a-remote-worker) requires protocol 18 on Windows or Linux. Unsupported commands are
 held before a lease is issued, rather than sent to the worker to fail.
 
-When upgrading from 0.2.24, update the sidecars alongside the server. With **Verify entirely on the
-sidecar** enabled, jobs requesting soundtrack reports or the soundtrack gate require protocol 14 and
+When upgrading from 0.2.24, update the sidecars alongside the server. With **Workers check what
+they encode** enabled, jobs requesting soundtrack reports or the soundtrack gate require protocol 14 and
 full-verification contract 3. Protocols 12 and 13 provided earlier soundtrack support but cannot
 perform the current assessment. Older workers remain available for compatible jobs. **Only on
 workers** leaves affected work waiting for a compatible worker; placement that permits this server
@@ -157,7 +157,7 @@ slots. Queue names the waiting lane and its reason when work cannot start yet.
 
 ## Require all verification on the sidecar
 
-**Verify entirely on the sidecar** is on by default for fresh installations once remote workers
+**Workers check what they encode** is on by default for fresh installations once remote workers
 are enabled. Existing installations retain their saved or previous value. You can change it under
 **Settings → Files & safety → Remote workers**; changes apply to newly issued assignments. Updated sidecars
 negotiate protocol 2 or newer on heartbeat; they do not need a new pairing. Older workers cannot claim an
@@ -165,7 +165,7 @@ assignment that requires full verification. Video assignments keeping the source
 for Windows and Linux workers that proved the matching hardware decoder. This is negotiated
 independently of the sidecar release number.
 
-![Files and safety settings with Remote workers enabled and Verify entirely on the sidecar selected](../images/optimisarr-settings-files-dark.png)
+![Files and safety settings with Remote workers and Workers check what they encode switched on](../images/optimisarr-settings-files-dark.png)
 
 The worker performs both media probes, the complete candidate decode, packet-timestamp checks,
 decoded-picture counts for full videos keeping their source frame rate, VMAF when required, and requested audio loudness/true-peak measurements. Picture counts must match exactly; absent counts, lost pictures or added pictures block replacement. Intentional frame-rate conversions and previews use their existing checks. The server validates the

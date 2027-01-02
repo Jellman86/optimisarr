@@ -64,7 +64,7 @@
 <div bind:this={panel} {id} popover="auto" role="dialog" aria-label={label === title ? title : `${title}: ${label}`} class={['more-popover', wide && 'more-popover-wide']} ontoggle={(event) => (open = event.newState === 'open')}>
   <div class="-my-1 flex items-center justify-between gap-3">
     <p class="text-sm font-semibold text-ink">{title}</p>
-    <button type="button" class="btn btn-ghost -mr-2 px-2" popovertarget={id} popovertargetaction="hide" title={i18n.m.common.close} aria-label={i18n.m.common.close}>
+    <button type="button" class="btn btn-ghost btn-icon -mr-2" popovertarget={id} popovertargetaction="hide" title={i18n.m.common.close} aria-label={i18n.m.common.close}>
       <Icon name="x" class="h-4 w-4" />
     </button>
   </div>
