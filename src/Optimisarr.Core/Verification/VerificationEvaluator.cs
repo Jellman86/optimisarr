@@ -79,10 +79,11 @@ public static class VerificationEvaluator
         }
 
         checks.Add(SizeReduced(input, policy));
-        if (isVideo && input.VideoReencoded && policy.RequireSizeReduction
-            && policy.MaximumSizeSavingPercent is > 0)
+        if (policy.RequireSizeReduction
+            && SizeBudget.EffectiveVideoSavingPercent(
+                input.Kind, input.VideoReencoded, policy.MaximumSizeSavingPercent) is > 0 and var maximumSaving)
         {
-            checks.Add(CompressionCeiling(input, policy.MaximumSizeSavingPercent.Value));
+            checks.Add(CompressionCeiling(input, maximumSaving));
         }
 
         // A still is verified as an image: it must contain a picture and keep its dimensions.
@@ -1251,9 +1252,8 @@ public static class VerificationEvaluator
             return Pass("Size saving", $"{detail} Reduction not required by policy.");
         }
 
-        var minimum = input.Kind == MediaKind.Video && input.VideoReencoded
-            ? policy.MinimumSizeSavingPercent
-            : null;
+        var minimum = SizeBudget.EffectiveVideoSavingPercent(
+            input.Kind, input.VideoReencoded, policy.MinimumSizeSavingPercent);
         var maximumBytes = SizeBudget.MaxCandidateBytes(
             input.OriginalSizeBytes, requireReduction: true, disposable: false,
             minimumSavingPercent: minimum);

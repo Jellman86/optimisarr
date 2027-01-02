@@ -1,3 +1,5 @@
+using Optimisarr.Core.Domain;
+
 namespace Optimisarr.Core.Queue;
 
 /// <summary>
@@ -6,6 +8,47 @@ namespace Optimisarr.Core.Queue;
 /// </summary>
 public static class SizeBudget
 {
+    /// <summary>
+    /// Whether percentage size-saving rules (<c>MinimumSizeSavingPercent</c> and
+    /// <c>MaximumSizeSavingPercent</c>) apply to this work. Only video re-encodes enforce saving
+    /// percentages; remuxes, audio, and still images only require a smaller output when size
+    /// reduction is enabled and have no compression ceiling.
+    /// </summary>
+    public static bool AppliesVideoSavingRules(MediaKind kind, bool videoReencoded) =>
+        kind == MediaKind.Video && videoReencoded;
+
+    public static double? EffectiveVideoSavingPercent(
+        MediaKind kind,
+        bool videoReencoded,
+        double? savingPercent) =>
+        AppliesVideoSavingRules(kind, videoReencoded) ? savingPercent : null;
+
+    public static long? MaxCandidateBytes(
+        long sourceBytes,
+        bool requireReduction,
+        bool disposable,
+        MediaKind kind,
+        bool videoReencoded,
+        double? minimumSavingPercent = null) =>
+        MaxCandidateBytes(
+            sourceBytes,
+            requireReduction,
+            disposable,
+            EffectiveVideoSavingPercent(kind, videoReencoded, minimumSavingPercent));
+
+    public static long? MinCandidateBytes(
+        long sourceBytes,
+        bool requireReduction,
+        bool disposable,
+        MediaKind kind,
+        bool videoReencoded,
+        double? maximumSavingPercent = null) =>
+        MinCandidateBytes(
+            sourceBytes,
+            requireReduction,
+            disposable,
+            EffectiveVideoSavingPercent(kind, videoReencoded, maximumSavingPercent));
+
     public static long? MaxCandidateBytes(
         long sourceBytes,
         bool requireReduction,

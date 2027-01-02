@@ -1969,6 +1969,396 @@ public sealed partial class WorkerResultUploadTests
         }
     }
 
+    private async Task<HttpClient> PairMultiMediaWorker(string name)
+    {
+        var admin = Admin();
+        var pin = (await (await admin.PostAsync("/api/workers/pairing-code", null))
+            .Content.ReadFromJsonAsync<JsonElement>()).GetProperty("code").GetString()!;
+        var paired = await _api.CreateClient().PostAsJsonAsync("/api/workers/pair", new
+        {
+            code = pin,
+            name,
+            operatingSystem = "linux",
+            architecture = "x64",
+            protocolMinimum = 1,
+            protocolMaximum = Optimisarr.Core.Workers.WorkerProtocol.Current,
+            videoEncoders = new[] { "libx265" },
+            audioEncoders = new[] { "libopus", "aac" },
+            hardwareDecoders = Array.Empty<string>(),
+            vmaf = "Cpu",
+            freeScratchBytes = 500L * 1024 * 1024 * 1024,
+            maxConcurrency = 1,
+        });
+        paired.EnsureSuccessStatusCode();
+        var body = await paired.Content.ReadFromJsonAsync<JsonElement>();
+        var workerId = body.GetProperty("workerId").GetInt32();
+        var credential = body.GetProperty("credential").GetString()!;
+
+        using (var scope = _api.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<OptimisarrDbContext>();
+            var workerRow = await db.Workers.SingleAsync(w => w.Id == workerId);
+            workerRow.PerceptualCapabilitiesJson = JsonSerializer.Serialize(
+                new WorkerPerceptualCapabilities(
+                    ["libwebp"],
+                    ImageMetadataSupported: true,
+                    ImageMetricRevision: ImagePerceptualResultParser.Revision,
+                    AvailableMemoryBytes: 8L * 1024 * 1024 * 1024,
+                    ScratchUsesMemory: false),
+                new JsonSerializerOptions(JsonSerializerDefaults.Web));
+            await db.SaveChangesAsync();
+        }
+
+        var client = _api.CreateClient();
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", credential);
+        return client;
+    }
+
+    [Theory]
+    [InlineData(MediaType.Other)]
+    [InlineData(MediaType.Music)]
+    public async Task Remote_audio_job_ignores_video_saving_percentages_for_claim_budget_and_upload(MediaType mediaType)
+    {
+        await EnableRemoteWorkers();
+        using var worker = await PairMultiMediaWorker($"Audio saving budget {mediaType}");
+        var source = new byte[12 * 1024 * 1024];
+        Array.Fill(source, (byte)0x31);
+
+        using (var scope = _api.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<OptimisarrDbContext>();
+            var library = new Library
+            {
+                Name = $"AudioSaving-{mediaType}",
+                Path = Path.Combine(_api.LibraryDirectory, Guid.NewGuid().ToString("N")),
+                MediaType = mediaType,
+                RequireSizeReduction = true,
+                MinimumSizeSavingPercent = 50,
+                MaximumSizeSavingPercent = 65,
+                AudioTargetCodec = "opus",
+                WorkPlacement = WorkPlacement.WorkerOnly,
+            };
+            db.Libraries.Add(library);
+            await db.SaveChangesAsync();
+            _createdLibraries.Add(library.Id);
+
+            Directory.CreateDirectory(library.Path);
+            var sourcePath = Path.Combine(library.Path, "track.flac");
+            await File.WriteAllBytesAsync(sourcePath, source);
+
+            var media = new MediaFile
+            {
+                LibraryId = library.Id,
+                Path = sourcePath,
+                RelativePath = "track.flac",
+                MediaKind = MediaKind.Audio,
+                AudioCodecs = "flac",
+                AudioTrackCount = 1,
+                MaxAudioChannels = 2,
+                DurationSeconds = 180,
+                SizeBytes = source.Length,
+                Status = MediaFileStatus.Probed,
+            };
+            db.MediaFiles.Add(media);
+            await db.SaveChangesAsync();
+
+            db.Jobs.Add(new Job
+            {
+                MediaFileId = media.Id,
+                LibraryId = library.Id,
+                Status = JobStatus.Queued,
+                Type = JobType.Normal,
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var (leaseId, sourceHash) = await ClaimAndFetch(worker);
+        var (final, _) = await DeliveryPathsAsync(leaseId);
+
+        using (var scope = _api.Services.CreateScope())
+        {
+            var lease = await scope.ServiceProvider.GetRequiredService<OptimisarrDbContext>()
+                .JobLeases.AsNoTracking().SingleAsync(l => l.Id == Guid.Parse(leaseId));
+            Assert.Equal(source.Length - 1, lease.MaxCandidateBytes);
+            Assert.Null(lease.MinCandidateBytes);
+        }
+
+        // 11 MiB is strictly smaller than the 12 MiB source (passes VerificationEvaluator.SizeReduced),
+        // but exceeds 50% saving (6 MiB) + 4 MiB headroom (10 MiB) if the video rule leaks into audio.
+        var candidate = new byte[11 * 1024 * 1024];
+        Array.Fill(candidate, (byte)0x42);
+
+        using var response = await worker.SendAsync(Upload(leaseId, candidate, sourceHash));
+        Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
+        Assert.Equal(candidate.Length, new FileInfo(final).Length);
+    }
+
+    [Theory]
+    [InlineData(MediaType.Other)]
+    [InlineData(MediaType.Photo)]
+    public async Task Remote_image_job_ignores_video_saving_percentages_for_claim_budget_and_upload(MediaType mediaType)
+    {
+        await EnableRemoteWorkers();
+        using var worker = await PairMultiMediaWorker($"Image saving budget {mediaType}");
+        var source = new byte[12 * 1024 * 1024];
+        Array.Fill(source, (byte)0x51);
+
+        using (var scope = _api.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<OptimisarrDbContext>();
+            var library = new Library
+            {
+                Name = $"ImageSaving-{mediaType}",
+                Path = Path.Combine(_api.LibraryDirectory, Guid.NewGuid().ToString("N")),
+                MediaType = mediaType,
+                RequireSizeReduction = true,
+                MinimumSizeSavingPercent = 50,
+                MaximumSizeSavingPercent = 65,
+                TargetImageFormat = "webp",
+                ImageQuality = 80,
+                AdaptiveImageQuality = true,
+                ImagePerceptualGateEnabled = true,
+                MinimumImagePerceptualScore = 85,
+                ImageQualityGateEnabled = false,
+                WorkPlacement = WorkPlacement.WorkerOnly,
+            };
+            db.Libraries.Add(library);
+            await db.SaveChangesAsync();
+            _createdLibraries.Add(library.Id);
+
+            Directory.CreateDirectory(library.Path);
+            var sourcePath = Path.Combine(library.Path, "photo.png");
+            await File.WriteAllBytesAsync(sourcePath, source);
+
+            var media = new MediaFile
+            {
+                LibraryId = library.Id,
+                Path = sourcePath,
+                RelativePath = "photo.png",
+                MediaKind = MediaKind.Image,
+                VideoCodec = "png",
+                Width = 32,
+                Height = 32,
+                PixelFormat = "rgb24",
+                FrameCount = 1,
+                SizeBytes = source.Length,
+                Status = MediaFileStatus.Probed,
+            };
+            db.MediaFiles.Add(media);
+            await db.SaveChangesAsync();
+
+            db.Jobs.Add(new Job
+            {
+                MediaFileId = media.Id,
+                LibraryId = library.Id,
+                Status = JobStatus.Queued,
+                Type = JobType.Normal,
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var (leaseId, sourceHash) = await ClaimAndFetch(worker);
+        var (final, _) = await DeliveryPathsAsync(leaseId);
+
+        using (var scope = _api.Services.CreateScope())
+        {
+            var lease = await scope.ServiceProvider.GetRequiredService<OptimisarrDbContext>()
+                .JobLeases.AsNoTracking().SingleAsync(l => l.Id == Guid.Parse(leaseId));
+            Assert.Equal(source.Length - 1, lease.MaxCandidateBytes);
+            Assert.Null(lease.MinCandidateBytes);
+        }
+
+        // Settle the real remote image perceptual search before delivering the final candidate.
+        var toolHash = new string('c', 64);
+        var sampleHash = new string('b', 64);
+        for (var step = 0; step < 8; step++)
+        {
+            RemotePerceptualSearchState state;
+            using (var scope = _api.Services.CreateScope())
+            {
+                var json = await scope.ServiceProvider.GetRequiredService<OptimisarrDbContext>()
+                    .JobLeases.Where(l => l.Id == Guid.Parse(leaseId))
+                    .Select(l => l.PerceptualSearchStateJson).SingleAsync();
+                state = JsonSerializer.Deserialize<RemotePerceptualSearchState>(json!, PerceptualWorkerWork.Json)!;
+            }
+
+            if (state.CanEncode)
+            {
+                break;
+            }
+
+            var value = state.AskedValue!.Value;
+            RemoteImagePerceptualEvidence ImageEvidence(string hash, double score) => RemoteImagePerceptualEvidence.From(
+                new(new(32, 32, false, 0, score, [score]), null, sourceHash, hash, toolHash, 1, MeasurementLocation: "Worker"));
+            var report = new RemotePerceptualProbeReport(
+                state.Contract.Id,
+                "libwebp",
+                value,
+                sourceHash,
+                new(Image: ImageEvidence(sourceHash, 100), ImageMetadata: ImageMetadataResult.Ok(new(false, false))),
+                [new(0, value * 10 + 1000, sourceHash, sampleHash, Image: ImageEvidence(sampleHash, value >= 60 ? 90 : 80))],
+                EncoderSha256: toolHash);
+            using var probe = await worker.PostAsJsonAsync($"/api/workers/leases/{leaseId}/perceptual-probe", report);
+            probe.EnsureSuccessStatusCode();
+        }
+
+        var candidate = new byte[11 * 1024 * 1024];
+        Array.Fill(candidate, (byte)0x62);
+
+        using var response = await worker.SendAsync(Upload(leaseId, candidate, sourceHash));
+        Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
+        Assert.Equal(candidate.Length, new FileInfo(final).Length);
+    }
+
+    [Theory]
+    [InlineData(MediaType.Other)]
+    [InlineData(MediaType.Film)]
+    public async Task Video_reencode_keeps_minimum_and_maximum_size_saving_budget_unchanged(MediaType mediaType)
+    {
+        await EnableRemoteWorkers();
+        using var worker = await PairMultiMediaWorker($"Video saving budget {mediaType}");
+        var source = new byte[12 * 1024 * 1024];
+        Array.Fill(source, (byte)0x71);
+
+        using (var scope = _api.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<OptimisarrDbContext>();
+            var library = new Library
+            {
+                Name = $"VideoSaving-{mediaType}",
+                Path = Path.Combine(_api.LibraryDirectory, Guid.NewGuid().ToString("N")),
+                MediaType = mediaType,
+                MinFileSizeBytes = 1024,
+                SkipEfficientSources = false,
+                RequireSizeReduction = true,
+                MinimumSizeSavingPercent = 50,
+                MaximumSizeSavingPercent = 65,
+                WorkPlacement = WorkPlacement.WorkerOnly,
+            };
+            db.Libraries.Add(library);
+            await db.SaveChangesAsync();
+            _createdLibraries.Add(library.Id);
+
+            Directory.CreateDirectory(library.Path);
+            var sourcePath = Path.Combine(library.Path, "clip.mkv");
+            await File.WriteAllBytesAsync(sourcePath, source);
+
+            var media = new MediaFile
+            {
+                LibraryId = library.Id,
+                Path = sourcePath,
+                RelativePath = "clip.mkv",
+                MediaKind = MediaKind.Video,
+                VideoCodec = "h264",
+                Width = 1920,
+                Height = 1080,
+                DurationSeconds = 60,
+                SizeBytes = source.Length,
+                Status = MediaFileStatus.Probed,
+            };
+            db.MediaFiles.Add(media);
+            await db.SaveChangesAsync();
+
+            db.Jobs.Add(new Job
+            {
+                MediaFileId = media.Id,
+                LibraryId = library.Id,
+                Status = JobStatus.Queued,
+                Type = JobType.Normal,
+                VideoEncoder = "libx265",
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var (leaseId, sourceHash) = await ClaimAndFetch(worker);
+
+        using (var scope = _api.Services.CreateScope())
+        {
+            var lease = await scope.ServiceProvider.GetRequiredService<OptimisarrDbContext>()
+                .JobLeases.AsNoTracking().SingleAsync(l => l.Id == Guid.Parse(leaseId));
+            Assert.Equal(SizeBudget.MaxCandidateBytes(source.Length, true, false, 50), lease.MaxCandidateBytes);
+            Assert.Equal(SizeBudget.MinCandidateBytes(source.Length, true, false, 65), lease.MinCandidateBytes);
+        }
+
+        // For a video re-encode, 11 MiB exceeds 50% saving (6 MiB) + 4 MiB headroom (10 MiB) -> 413.
+        var overBudget = new byte[11 * 1024 * 1024];
+        Array.Fill(overBudget, (byte)0x82);
+
+        using var response = await worker.SendAsync(Upload(leaseId, overBudget, sourceHash));
+        Assert.Equal(HttpStatusCode.RequestEntityTooLarge, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task Claim_staging_headroom_for_audio_in_mixed_library_does_not_underestimate_using_video_saving_percent()
+    {
+        await EnableRemoteWorkers();
+        using var worker = await PairMultiMediaWorker("Mixed audio staging check");
+        var source = new byte[20 * 1024 * 1024];
+        Array.Fill(source, (byte)0x91);
+
+        using (var scope = _api.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<OptimisarrDbContext>();
+            var library = new Library
+            {
+                Name = "MixedAudioHeadroom",
+                Path = Path.Combine(_api.LibraryDirectory, Guid.NewGuid().ToString("N")),
+                MediaType = MediaType.Other,
+                RequireSizeReduction = true,
+                MinimumSizeSavingPercent = 50,
+                AudioTargetCodec = "opus",
+                WorkPlacement = WorkPlacement.WorkerOnly,
+            };
+            db.Libraries.Add(library);
+            await db.SaveChangesAsync();
+            _createdLibraries.Add(library.Id);
+
+            Directory.CreateDirectory(library.Path);
+            var sourcePath = Path.Combine(library.Path, "album.flac");
+            await File.WriteAllBytesAsync(sourcePath, source);
+
+            var media = new MediaFile
+            {
+                LibraryId = library.Id,
+                Path = sourcePath,
+                RelativePath = "album.flac",
+                MediaKind = MediaKind.Audio,
+                AudioCodecs = "flac",
+                AudioTrackCount = 1,
+                MaxAudioChannels = 2,
+                DurationSeconds = 300,
+                SizeBytes = source.Length,
+                Status = MediaFileStatus.Probed,
+            };
+            db.MediaFiles.Add(media);
+            await db.SaveChangesAsync();
+
+            db.Jobs.Add(new Job
+            {
+                MediaFileId = media.Id,
+                LibraryId = library.Id,
+                Status = JobStatus.Queued,
+                Type = JobType.Normal,
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var uploadOptions = _api.Services.GetRequiredService<WorkerUploadOptions>();
+        var originalProbe = uploadOptions.AvailableFreeSpace;
+        try
+        {
+            // 15 MiB above reserve is enough for 50% of 20 MiB (10 MiB), but not for a valid
+            // audio output up to 20 MiB - 1. Claim must defer rather than claim with tight space.
+            uploadOptions.AvailableFreeSpace = _ => SettingsStore.DefaultMinFreeDiskBytes + (15L * 1024 * 1024);
+            using var claim = await worker.PostAsJsonAsync("/api/workers/claim", new { });
+            Assert.Equal(HttpStatusCode.NoContent, claim.StatusCode);
+        }
+        finally
+        {
+            uploadOptions.AvailableFreeSpace = originalProbe;
+        }
+    }
+
     private sealed class BlockingStream(TaskCompletionSource entered, Task release) : Stream
     {
         public override bool CanRead => true;

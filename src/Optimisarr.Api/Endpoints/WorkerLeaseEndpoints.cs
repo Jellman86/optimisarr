@@ -497,6 +497,8 @@ internal static class WorkerLeaseEndpoints
                                 job.MediaFile.SizeBytes,
                                 job.MediaFile.Library?.RequireSizeReduction ?? true,
                                 disposable: false,
+                                job.MediaFile.MediaKind,
+                                videoReencoded: job.MediaFile.MediaKind == MediaKind.Video && RulesFor(job).TargetVideoCodec is not null,
                                 job.MediaFile.Library?.MinimumSizeSavingPercent);
                             preRequiredStagingBytes = Math.Max(1L, preMax ?? job.MediaFile.SizeBytes);
                         }
@@ -601,9 +603,10 @@ internal static class WorkerLeaseEndpoints
                         continue;
                     }
 
+                    var videoReencoded = assignment.Kind == MediaKind.Video && assignment.VideoEncoder is not null;
                     var maximumOutputBytes = SizeBudget.MaxCandidateBytes(assignment.SourceBytes ?? job.MediaFile.SizeBytes,
                         assignment.Verification.RequireSizeReduction, job.Type is JobType.Preview or JobType.Calibration,
-                        assignment.Verification.MinimumSizeSavingPercent);
+                        assignment.Kind, videoReencoded, assignment.Verification.MinimumSizeSavingPercent);
                     var requiredStagingBytes = assignment.SuperResolution is { } upscale
                         ? CandidateUploadBudget.EstimatedSuperResolutionCandidateBytes(assignment.SourceBytes ?? job.MediaFile.SizeBytes, upscale.Scale)
                         : Math.Max(1L, maximumOutputBytes ?? assignment.SourceBytes ?? job.MediaFile.SizeBytes);
@@ -719,11 +722,11 @@ internal static class WorkerLeaseEndpoints
                             var maxCandidateBytes = SizeBudget.MaxCandidateBytes(
                                 assignment.SourceBytes ?? job.MediaFile.SizeBytes, assignment.Verification.RequireSizeReduction,
                                 job.Type is JobType.Preview or JobType.Calibration,
-                                assignment.Verification.MinimumSizeSavingPercent);
+                                assignment.Kind, videoReencoded, assignment.Verification.MinimumSizeSavingPercent);
                             var minCandidateBytes = SizeBudget.MinCandidateBytes(
                                 assignment.SourceBytes ?? job.MediaFile.SizeBytes, assignment.Verification.RequireSizeReduction,
                                 job.Type is JobType.Preview or JobType.Calibration,
-                                assignment.Verification.MaximumSizeSavingPercent);
+                                assignment.Kind, videoReencoded, assignment.Verification.MaximumSizeSavingPercent);
 
                             db.JobLeases.Add(new JobLease
                             {

@@ -1,9 +1,32 @@
+using Optimisarr.Core.Domain;
 using Optimisarr.Core.Queue;
 
 namespace Optimisarr.Tests;
 
 public sealed class SizeBudgetTests
 {
+    [Fact]
+    public void Video_saving_percentages_apply_only_to_video_reencodes()
+    {
+        Assert.Equal(500L, SizeBudget.MaxCandidateBytes(1000, true, false, MediaKind.Video, videoReencoded: true, minimumSavingPercent: 50));
+        Assert.Equal(350L, SizeBudget.MinCandidateBytes(1000, true, false, MediaKind.Video, videoReencoded: true, maximumSavingPercent: 65));
+
+        foreach (var (kind, reencoded) in new[]
+        {
+            (MediaKind.Video, false),
+            (MediaKind.Audio, false),
+            (MediaKind.Audio, true),
+            (MediaKind.Image, false),
+            (MediaKind.Image, true),
+        })
+        {
+            Assert.False(SizeBudget.AppliesVideoSavingRules(kind, reencoded));
+            Assert.Null(SizeBudget.EffectiveVideoSavingPercent(kind, reencoded, 50));
+            Assert.Equal(999L, SizeBudget.MaxCandidateBytes(1000, true, false, kind, reencoded, minimumSavingPercent: 50));
+            Assert.Null(SizeBudget.MinCandidateBytes(1000, true, false, kind, reencoded, maximumSavingPercent: 65));
+        }
+    }
+
     [Fact]
     public void Required_reduction_sets_the_largest_allowed_candidate_one_byte_below_source()
     {
