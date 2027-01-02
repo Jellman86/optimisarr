@@ -76,6 +76,42 @@ test('About page opens from Settings and sidebar version pill, shows live pipeli
   expect([...unexpected]).toEqual([])
 })
 
+test('the icons at the foot of the sidebar include About, in one row', async ({ page }) => {
+  const unexpected = await mockApp(page)
+  const sidebar = page.locator('aside')
+  const info = sidebar.getByRole('button', { name: 'About', exact: true })
+  const themeButton = sidebar.getByRole('button', { name: 'Toggle theme' })
+  const middle = async (button: typeof info) => {
+    const box = (await button.boundingBox())!
+    return { x: box.x + box.width / 2, y: box.y + box.height / 2 }
+  }
+  const opensAbout = async () => {
+    await expect(info).toBeInViewport({ ratio: 1 })
+    await info.click()
+    await expect(page.getByRole('heading', { level: 1, name: 'About' })).toBeVisible()
+  }
+  await page.setViewportSize({ width: 1280, height: 700 })
+  await page.goto('/#/queue')
+  await expect(info).toHaveAttribute('title', 'About')
+  expect((await middle(info)).y).toBeCloseTo((await middle(themeButton)).y, 0)
+  await opensAbout()
+
+  await page.goto('/#/queue')
+  await page.getByRole('button', { name: 'Collapse sidebar' }).click()
+  await expect.poll(async () => Math.abs((await middle(info)).x - (await middle(themeButton)).x)).toBeLessThan(1)
+  await opensAbout()
+
+  await page.setViewportSize({ width: 375, height: 667 })
+  await page.goto('/#/queue')
+  await page.getByRole('button', { name: 'Open menu' }).click()
+  await expect(info).toBeInViewport({ ratio: 1 })
+  expect((await middle(info)).y).toBeCloseTo((await middle(themeButton)).y, 0)
+  expect((await info.boundingBox())!.height).toBeGreaterThanOrEqual(44)
+  await opensAbout()
+  await expect(info).not.toBeInViewport()
+  expect([...unexpected]).toEqual([])
+})
+
 test('Copy diagnostics uses Clipboard API, falls back over plain HTTP, and reveals manual copy on failure', async ({ page }) => {
   const unexpected = await mockApp(page)
   await page.addInitScript(() => {
