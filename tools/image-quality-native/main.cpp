@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -13,11 +14,13 @@
 #include <jxl/cms.h>
 #include "lib/extras/codec_in_out.h"
 #include "lib/extras/dec/decode.h"
+#include "lib/extras/dec/jpg.h"
 #include "lib/extras/packed_image_convert.h"
 #include "lib/jxl/base/exif.h"
 #include "lib/extras/size_constraints.h"
 #include "tools/ssimulacra2.h"
 #include "tools/no_memory_manager.h"
+#include "lcms2.h"
 #include "webp/decode.h"
 #include "webp/demux.h"
 #include "zlib.h"
@@ -127,14 +130,75 @@ void ApplyOrientation(jxl::extras::PackedPixelFile& ppf, uint16_t orientation) {
     ppf.info.orientation = JXL_ORIENT_IDENTITY;
 }
 
-bool IsQualifiedSdrProfile(const jxl::ColorEncoding& color) {
+// libjxl names a tone curve only when it matches one of its own closely. Ordinary curves miss:
+// the Display P3 profile in years of iPhone photos rounds its sRGB curve, and monitor profiles
+// carry measured gamma tables. Half the signal is at least an eighth of the light on any of them
+// (gamma 3 or less), against a twelfth for HLG and a hundredth for PQ, which stay refused.
+bool IsSdrCurve(const cmsToneCurve* curve) {
+    constexpr cmsFloat32Number kLeastSdrLightAtHalfSignal = 0.125f;
+    constexpr cmsFloat32Number kEndTolerance = 0.02f;
+    if (curve == nullptr) return false;
+    const auto light = [curve](cmsFloat32Number signal) { return cmsEvalToneCurveFloat(curve, signal); };
+    // A flat, clipped or upside-down curve gives different pixels the same colour, so a ruined
+    // candidate could score as a perfect one.
+    constexpr int kSteps = 32;
+    for (int step = 0; step < kSteps; ++step)
+        if (light(static_cast<cmsFloat32Number>(step + 1) / kSteps) <= light(static_cast<cmsFloat32Number>(step) / kSteps)) return false;
+    return std::abs(light(0.0f)) <= kEndTolerance && std::abs(light(1.0f) - 1.0f) <= kEndTolerance
+        && light(0.5f) >= kLeastSdrLightAtHalfSignal;
+}
+
+// The three primaries must add up to the white of the profile connection space, and must be three
+// different colours. Otherwise every colour is dimmed, inverted or turned into grey, and the score
+// would hide the damage.
+bool HasUsablePrimaries(cmsHPROFILE profile) {
+    constexpr double kWhiteTolerance = 0.05;
+    // The volume the primaries span: 0.14 to 0.44 for real profiles, 0 when they share a plane.
+    constexpr double kLeastVolume = 0.05;
+    std::array<cmsCIEXYZ, 3> primaries;
+    constexpr std::array kTags = {cmsSigRedColorantTag, cmsSigGreenColorantTag, cmsSigBlueColorantTag};
+    for (size_t i = 0; i < kTags.size(); ++i) {
+        const auto* primary = static_cast<const cmsCIEXYZ*>(cmsReadTag(profile, kTags[i]));
+        if (primary == nullptr) return false;
+        primaries[i] = *primary;
+    }
+    const auto& [red, green, blue] = primaries;
+    const auto* white = cmsD50_XYZ();
+    const double volume = red.X * (green.Y * blue.Z - green.Z * blue.Y)
+        - red.Y * (green.X * blue.Z - green.Z * blue.X) + red.Z * (green.X * blue.Y - green.Y * blue.X);
+    return std::abs(red.X + green.X + blue.X - white->X) <= kWhiteTolerance
+        && std::abs(red.Y + green.Y + blue.Y - white->Y) <= kWhiteTolerance
+        && std::abs(red.Z + green.Z + blue.Z - white->Z) <= kWhiteTolerance && volume >= kLeastVolume;
+}
+
+bool HasUnnamedSdrCurve(const std::vector<uint8_t>& icc) {
+    const std::unique_ptr<void, decltype(&cmsCloseProfile)> profile(
+        cmsOpenProfileFromMem(icc.data(), static_cast<cmsUInt32Number>(icc.size())), cmsCloseProfile);
+    if (!profile) return false;
+    // A lookup table would be used instead of the curves, and cicp can declare PQ or HLG.
+    constexpr auto kCicpTag = static_cast<cmsTagSignature>(0x63696370);
+    for (const auto tag : {cmsSigAToB0Tag, cmsSigAToB1Tag, cmsSigAToB2Tag, cmsSigDToB0Tag, cmsSigDToB1Tag,
+                           cmsSigDToB2Tag, cmsSigDToB3Tag, kCicpTag})
+        if (cmsIsTag(profile.get(), tag)) return false;
+    const auto has_sdr_curve = [&](cmsTagSignature tag) {
+        return IsSdrCurve(static_cast<const cmsToneCurve*>(cmsReadTag(profile.get(), tag)));
+    };
+    // A grey curve gives lightness, not light, when the profile connects through Lab.
+    if (cmsGetColorSpace(profile.get()) == cmsSigGrayData)
+        return cmsGetPCS(profile.get()) == cmsSigXYZData && has_sdr_curve(cmsSigGrayTRCTag);
+    return HasUsablePrimaries(profile.get()) && has_sdr_curve(cmsSigRedTRCTag)
+        && has_sdr_curve(cmsSigGreenTRCTag) && has_sdr_curve(cmsSigBlueTRCTag);
+}
+
+bool IsQualifiedSdrProfile(const jxl::ColorEncoding& color, const std::vector<uint8_t>& icc) {
     if (color.IsCMYK()) return false;
     if (!color.IsGray() && color.GetColorSpace() != jxl::ColorSpace::kRGB) return false;
     if (color.IsSRGB()) return true;
     // Valid SDR ICC profiles (such as Apple Display P3 or Adobe RGB) are transformed to
     // LinearSRGB through LittleCMS2 inside ComputeSSIMULACRA2. Reject explicit HDR transfers.
     if (!color.HaveFields()) return !color.ICC().empty();
-    return !color.Tf().IsPQ() && !color.Tf().IsHLG() && !color.Tf().IsUnknown();
+    if (color.Tf().IsUnknown()) return HasUnnamedSdrCurve(icc);
+    return !color.Tf().IsPQ() && !color.Tf().IsHLG();
 }
 
 size_t CheckCompressedMetadata(const uint8_t* data, size_t size, size_t budget) {
@@ -290,9 +354,14 @@ jxl::extras::PackedPixelFile Decode(const std::vector<uint8_t>& bytes) {
         const auto flags = WebPDemuxGetI(demux.get(), WEBP_FF_FORMAT_FLAGS);
         Require(((flags & ICCP_FLAG) != 0) == !ppf.icc.empty() && ((flags & EXIF_FLAG) != 0) == !ppf.metadata.exif.empty(), "Missing or undeclared WebP metadata.");
         if (!ppf.icc.empty()) ppf.primary_color_representation = jxl::extras::PackedPixelFile::kIccIsPrimary;
+    } else if (bytes[0] == 0xff && bytes[1] == 0xd8 && bytes[2] == 0xff) {
+        // libjxl's own detection knows a JPEG only by five of the segments it can start with. FFmpeg
+        // starts with a comment when the source has no colour profile or pixel aspect.
+        ppf.info.uses_original_profile = JXL_TRUE;
+        ppf.info.orientation = JXL_ORIENT_IDENTITY;
+        Require(static_cast<bool>(jxl::extras::DecodeImageJPG(jxl::Bytes(bytes), jxl::extras::ColorHints(), &ppf, &constraints)), "Image decode failed.");
     } else {
-        const auto codec = jxl::extras::DetectCodec(jxl::Bytes(bytes));
-        Require(codec == jxl::extras::Codec::kPNG || codec == jxl::extras::Codec::kJPG,
+        Require(jxl::extras::DetectCodec(jxl::Bytes(bytes)) == jxl::extras::Codec::kPNG,
                 "Only PNG, JPEG and WebP SDR still images are qualified.");
         Require(static_cast<bool>(jxl::extras::DecodeBytes(jxl::Bytes(bytes), jxl::extras::ColorHints(), &ppf, &constraints)), "Image decode failed.");
     }
@@ -317,7 +386,7 @@ jxl::extras::PackedPixelFile Decode(const std::vector<uint8_t>& bytes) {
     } else {
         Require(static_cast<bool>(color.FromExternal(ppf.color_encoding)), "Invalid colour encoding.");
     }
-    Require(IsQualifiedSdrProfile(color), "Only recognised SDR RGB colour profiles are qualified.");
+    Require(IsQualifiedSdrProfile(color, ppf.icc), "Only recognised SDR RGB colour profiles are qualified.");
     return ppf;
 }
 
@@ -365,8 +434,14 @@ int main(int argc, char** argv) {
     try {
         Require(argc == 3, "Usage: optimisarr-image-quality original candidate");
         return Measure(std::filesystem::path(argv[1]), std::filesystem::path(argv[2]));
-    } catch (const std::exception& error) {
+    } catch (const std::runtime_error& error) {
+        // Not std::exception: parts of libjxl are built without RTTI and leave a private copy of its
+        // type in this binary. macOS compares types by address, so the catch would never match and
+        // every refusal would end in a crash report.
         std::fprintf(stderr, "%s\n", error.what());
+        return 1;
+    } catch (...) {
+        std::fputs("Image quality could not be measured.\n", stderr);
         return 1;
     }
 }
