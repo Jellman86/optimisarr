@@ -50,7 +50,7 @@ jobs:
 
       - name: Test the tagged sidecar
         working-directory: sidecars/macos
-        run: swift test
+        run: swift test --no-parallel
 
       # Building x264, x265, libvmaf and ffmpeg from source takes the best part of an hour, so it
       # is cached against the tags the build script pins. BUILD-INFO.txt records exactly what went

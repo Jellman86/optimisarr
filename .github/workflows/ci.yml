@@ -157,7 +157,10 @@ jobs:
           if [ -n "$newest" ]; then sudo xcode-select -s "$newest"; fi
           xcodebuild -version
           swift --version
-      - run: swift test
+      - name: Test
+        # One test at a time: started together, hundreds of them share a few runner threads, and on a
+        # busy runner the ones that wait for something all time out at once.
+        run: swift test --no-parallel
       - name: Verify real RAM volume capacity and cleanup
         run: OPTIMISARR_LIVE_RAMDISK=1 swift test --filter 'LiveRamDisk|LiveNativeRam'
       - run: swift build --configuration release

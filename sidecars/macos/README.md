@@ -283,9 +283,12 @@ width. Once visible it can be ⌘-dragged wherever suits.
 ## Tests
 
 ```bash
-swift test
+swift test --no-parallel
 swift build --configuration release
 ```
+
+`--no-parallel` runs one test at a time. Without it, every test starts at once. That is quicker on an
+idle Mac, but on a busy one the tests that wait for something time out together.
 
 The suite covers the protocol client, resumable transfers, scratch-space refusal, lease loss during
 transfers, the pairing and check-in lifecycle, address handling, and capability probing — including
