@@ -29,7 +29,8 @@
 
 <div class="min-w-0" data-audio-encoding-preset>
   <div class="rounded-lg border border-line-soft bg-sunken px-1 py-2 sm:px-2">
-    <div class="mx-[8.333%]">
+    <!-- The browser keeps the whole handle inside the slider, so the slider reaches half a handle past the outer dots. -->
+    <div class="mx-[calc(100%/12-var(--range-thumb)/2)]">
       <input {id} type="range" min="0" max={stops.length - 1} step="1" value={selected}
         class="range block h-11 w-full"
         aria-label={i18n.m.audio_encoding.title} aria-valuetext={`${stops[selected].label} · ${budget}`}
