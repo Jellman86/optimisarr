@@ -2261,7 +2261,6 @@ result_dismiss: 'Nascondi',
   },
   settingRow: {
     more: "Maggiori informazioni",
-    less: "Meno",
     reset: "Ripristina",
     changed_by_you: "Modificato da te",
     from_preset: "Da {preset}",

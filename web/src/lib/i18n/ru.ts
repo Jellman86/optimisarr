@@ -2217,7 +2217,6 @@ result_dismiss: "Скрыть",
   },
   settingRow: {
     more: "Подробнее",
-    less: "Свернуть",
     reset: "Сбросить",
     changed_by_you: "Изменено вами",
     from_preset: "Из пресета {preset}",

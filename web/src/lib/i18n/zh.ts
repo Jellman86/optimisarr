@@ -2217,7 +2217,6 @@ export const zh: Messages = {
   },
   settingRow: {
     more: "详细说明",
-    less: "收起",
     reset: "重置",
     changed_by_you: "您已更改",
     from_preset: "来自 {preset}",

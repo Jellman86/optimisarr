@@ -2271,7 +2271,6 @@ result_dismiss: 'Ausblenden',
   },
   settingRow: {
     more: "Mehr dazu",
-    less: "Weniger",
     reset: "Zurücksetzen",
     changed_by_you: "Von Ihnen geändert",
     from_preset: "Aus {preset}",

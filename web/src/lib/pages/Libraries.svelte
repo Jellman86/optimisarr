@@ -10,6 +10,7 @@
   import Icon from '../components/Icon.svelte'
   import OkMark from '../components/OkMark.svelte'
   import InfoTip from '../components/InfoTip.svelte'
+  import MorePopover from '../components/MorePopover.svelte'
   import SettingRow, { type SettingOrigin, type SettingTag } from '../components/SettingRow.svelte'
   import LibrarySummary from '../components/LibrarySummary.svelte'
   import Banner from '../components/Banner.svelte'
@@ -1903,11 +1904,9 @@
               <span>{presetSummaries[form.ruleProfile] ?? ''}</span>
             </p>
             <!-- A preset is only mysterious until its values are on the page. These are the server's own. -->
-            <details class="preset-table mt-1" data-preset-table>
-              <summary class="focus-ring hit-target cursor-pointer items-center gap-1.5 rounded text-xs font-medium text-accent">
-                <Icon name="info" class="h-3.5 w-3.5" />{i18n.m.libraryEditor.preset_table}
-              </summary>
-              <div class="overflow-x-auto">
+            <div class="mt-2" data-preset-table>
+            <MorePopover title={i18n.m.libraryEditor.preset_table} label={i18n.m.libraryEditor.preset_table} wide>
+              <div class="mt-2 overflow-x-auto">
                 <table class="w-full min-w-[34rem] text-left text-xs">
                   <thead>
                     <tr class="text-ink-3">
@@ -1926,7 +1925,8 @@
                 </table>
               </div>
               <p class="mt-2 max-w-prose text-xs leading-relaxed text-ink-3">{i18n.m.libraryEditor.preset_leaves}</p>
-            </details>
+            </MorePopover>
+            </div>
           </SettingRow>
         </div>
       {/if}
@@ -2930,12 +2930,3 @@
     <p>{i18n.m.libraries.batch_unexclude_body}</p>
   {/snippet}
 </ConfirmDialog>
-
-<style>
-  .preset-table > summary {
-    list-style: none;
-  }
-  .preset-table > summary::-webkit-details-marker {
-    display: none;
-  }
-</style>
