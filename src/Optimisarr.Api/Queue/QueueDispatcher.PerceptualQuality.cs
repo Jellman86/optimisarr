@@ -121,7 +121,9 @@ public sealed partial class QueueDispatcher
             ? new ImageQualityMeasurementContext(dimensions.Width, dimensions.Height, dimensions.Alpha, work.Spec.ImageTileGridGroupIndex) : null;
         var contract = new RemotePerceptualSearchContract(Guid.NewGuid(), work.Spec.Kind, encoder, plan, work.VerificationPolicy,
             windows, sourceAudio, picture, plan.MinimumValue is null ? null : sourceHash);
-        var maximum = SizeBudget.MaxCandidateBytes(work.Original.SizeBytes, work.VerificationPolicy.RequireSizeReduction, false);
+        var maximum = SizeBudget.MaxCandidateBytes(work.Original.SizeBytes, work.VerificationPolicy.RequireSizeReduction,
+            disposable: false, work.Spec.Kind, videoReencoded: work.Spec.VideoCodec is not null,
+            work.VerificationPolicy.MinimumSizeSavingPercent);
         var required = WorkerScratchBudget.RequiredBytes(work.Original.SizeBytes, maximum, contract);
         // The local source stays in the library; the server does not download another copy.
         var workspace = required is { } bytes ? perceptualResources.ReserveWorkspace(bytes - work.Original.SizeBytes, _workRoot) : null;

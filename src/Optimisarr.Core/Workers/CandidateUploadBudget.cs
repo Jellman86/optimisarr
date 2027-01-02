@@ -141,23 +141,29 @@ public sealed record CandidateUploadBudget(
             }
 
             long sizeLimit;
+            var videoReencoded = !contract.IsRemux;
+            var derivedSizeLimit = SizeBudget.MaxCandidateBytes(
+                contract.SourceBytes,
+                requireReduction: true,
+                disposable: false,
+                contract.Kind,
+                videoReencoded,
+                contract.MinimumSizeSavingPercent);
             if (contract.FrozenMaxCandidateBytes is { } frozen)
             {
                 sizeLimit = contract.SourceBytes > 0 ? Math.Min(frozen, contract.SourceBytes) : frozen;
+                // Non-video-reencode jobs never apply MinimumSizeSavingPercent in verification, so
+                // an over-tight persisted limit must never tighten the upload budget below source - 1.
+                if (derivedSizeLimit is { } derived
+                    && !SizeBudget.AppliesVideoSavingRules(contract.Kind, videoReencoded)
+                    && sizeLimit < derived)
+                {
+                    sizeLimit = derived;
+                }
             }
             else
             {
-                // Matches VerificationEvaluator.SizeReduced: MinimumSizeSavingPercent applies only
-                // to video re-encodes, never to remuxes, audio, or still images.
-                var minimumSaving = contract.Kind == MediaKind.Video && !contract.IsRemux
-                    ? contract.MinimumSizeSavingPercent
-                    : null;
-                sizeLimit = SizeBudget.MaxCandidateBytes(
-                    contract.SourceBytes,
-                    requireReduction: true,
-                    disposable: false,
-                    minimumSavingPercent: minimumSaving)
-                    ?? (contract.SourceBytes - 1);
+                sizeLimit = derivedSizeLimit ?? (contract.SourceBytes - 1);
             }
 
             var headroom = Math.Clamp(

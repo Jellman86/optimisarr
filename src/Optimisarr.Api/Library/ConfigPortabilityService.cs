@@ -30,7 +30,7 @@ public sealed record ConfigImportResult(
     int ArrConnectionsUpdated,
     int SettingsApplied)
 {
-    /// <summary>Entries whose stored token or key was dropped, because the file sends them somewhere else without giving one.</summary>
+    /// <summary>Entries whose stored token or key was dropped, because the file changed their address or provider without giving one.</summary>
     public IReadOnlyList<string> SecretsCleared { get; init; } = [];
 
     /// <summary>Entries added next to a saved one of the same name, because they are a different service or cannot be told apart.</summary>

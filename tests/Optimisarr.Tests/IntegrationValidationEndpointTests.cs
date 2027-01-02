@@ -4,6 +4,7 @@ using System.Net.Http.Json;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Optimisarr.Core.Domain;
 using Optimisarr.Core.Settings;
 using Optimisarr.Data;
 
@@ -107,6 +108,90 @@ public sealed class IntegrationValidationEndpointTests(AdminTokenAuthEndpointTes
             detail => Assert.StartsWith("Notification target #1: Telegram bot token must", detail),
             detail => Assert.StartsWith("Sonarr/Radarr connection #1: Base URL must", detail));
         Assert.Equal(before, await StoredAsync());
+    }
+
+    [Theory]
+    [InlineData("https://control-\nsecret@media.example:8096")]
+    [InlineData("https://control-\rsecret@media.example:8096")]
+    [InlineData("https://control-\tsecret@media.example:8096")]
+    [InlineData("http://media.example:8096/path\ncontrol-secret")]
+    public async Task Endpoints_and_import_refuse_urls_with_embedded_control_characters(string badUrl)
+    {
+        using var client = Admin();
+        var before = await StoredAsync();
+
+        using var watcher = await client.PostAsJsonAsync("/api/activity-watchers",
+            Named(new { type = "Jellyfin", baseUrl = badUrl, apiToken = "stored-secret" }));
+        using var target = await client.PostAsJsonAsync("/api/notification-targets",
+            Named(new { type = "Webhook", url = badUrl, token = "stored-secret" }));
+        using var arr = await client.PostAsJsonAsync("/api/arr-connections",
+            Named(new { type = "Sonarr", baseUrl = badUrl, apiKey = "stored-secret" }));
+        using var imported = await client.PostAsJsonAsync("/api/settings/import", new ConfigSnapshot(
+            ConfigSnapshot.CurrentVersion, DateTimeOffset.UnixEpoch, new Dictionary<string, string>(), [],
+            [new ActivityWatcherSnapshot($"Ctrl {_mark}", "Jellyfin", badUrl, true, true)],
+            [new NotificationTargetSnapshot($"Ctrl {_mark}", "Webhook", badUrl, true, true, true)],
+            [new ArrConnectionSnapshot($"Ctrl {_mark}", "Sonarr", badUrl, true)]));
+
+        foreach (var refused in new[] { watcher, target, arr, imported })
+        {
+            Assert.Equal(HttpStatusCode.BadRequest, refused.StatusCode);
+            var body = await refused.Content.ReadAsStringAsync();
+            Assert.DoesNotContain("control-", body);
+            Assert.DoesNotContain("secret", body);
+        }
+
+        Assert.Equal(before, await StoredAsync());
+    }
+
+    [Fact]
+    public async Task Endpoints_still_accept_and_trim_outer_whitespace_around_http_urls()
+    {
+        using var client = Admin();
+        using var created = await client.PostAsJsonAsync("/api/activity-watchers",
+            Named(new { type = "Jellyfin", baseUrl = "\thttp://jellyfin:8096\r\n", apiToken = "stored-secret" }));
+
+        Assert.Equal(HttpStatusCode.Created, created.StatusCode);
+        var dto = await created.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal("http://jellyfin:8096", dto.GetProperty("baseUrl").GetString());
+    }
+
+    [Fact]
+    public async Task Importing_a_provider_change_at_the_same_address_without_secret_clears_it_and_names_the_entry()
+    {
+        using var client = Admin();
+        var watcherName = $"Watcher {_mark}";
+        var targetName = $"Target {_mark}";
+        var managerName = $"Manager {_mark}";
+        const string watcherUrl = "http://media-provider-test:8096";
+        const string targetUrl = "https://alerts-provider-test.example.com/hook";
+        const string managerUrl = "http://arr-provider-test:8989";
+
+        Assert.Equal(HttpStatusCode.Created, (await client.PostAsJsonAsync("/api/activity-watchers",
+            new { name = watcherName, type = "Plex", baseUrl = watcherUrl, apiToken = "plex-secret", enabled = true })).StatusCode);
+        Assert.Equal(HttpStatusCode.Created, (await client.PostAsJsonAsync("/api/notification-targets",
+            new { name = targetName, type = "Ntfy", url = targetUrl, token = "ntfy-secret", enabled = true, notifyOnReplacement = true, notifyOnFailure = true })).StatusCode);
+        Assert.Equal(HttpStatusCode.Created, (await client.PostAsJsonAsync("/api/arr-connections",
+            new { name = managerName, type = "Sonarr", baseUrl = managerUrl, apiKey = "sonarr-secret", enabled = true })).StatusCode);
+
+        using var imported = await client.PostAsJsonAsync("/api/settings/import", new ConfigSnapshot(
+            ConfigSnapshot.CurrentVersion, DateTimeOffset.UnixEpoch, new Dictionary<string, string>(), [],
+            [new ActivityWatcherSnapshot(watcherName, "Jellyfin", watcherUrl, true, true)],
+            [new NotificationTargetSnapshot(targetName, "Webhook", targetUrl, true, true, true)],
+            [new ArrConnectionSnapshot(managerName, "Radarr", managerUrl, true)]));
+
+        Assert.Equal(HttpStatusCode.OK, imported.StatusCode);
+        var body = await imported.Content.ReadFromJsonAsync<JsonElement>();
+        var cleared = body.GetProperty("secretsCleared").EnumerateArray().Select(item => item.GetString()!).ToArray();
+        Assert.Equal([$"{watcherName} (Jellyfin)", $"{targetName} (Webhook)", $"{managerName} (Radarr)"], cleared);
+
+        using var scope = api.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<OptimisarrDbContext>();
+        var watcher = await db.ActivityWatchers.AsNoTracking().SingleAsync(w => w.Name == watcherName);
+        Assert.Equal((ActivityWatcherType.Jellyfin, (string?)null), (watcher.Type, watcher.ApiToken));
+        var target = await db.NotificationTargets.AsNoTracking().SingleAsync(t => t.Name == targetName);
+        Assert.Equal((NotificationType.Webhook, (string?)null), (target.Type, target.Token));
+        var manager = await db.ArrConnections.AsNoTracking().SingleAsync(c => c.Name == managerName);
+        Assert.Equal((ArrConnectionType.Radarr, (string?)null), (manager.Type, manager.ApiKey));
     }
 
     /// <summary>Everything stored for the integrations, secrets included, so any change at all shows.</summary>

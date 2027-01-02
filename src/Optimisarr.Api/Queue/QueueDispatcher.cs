@@ -1160,14 +1160,16 @@ public sealed partial class QueueDispatcher(
                 preparedWork.Original.SizeBytes,
                 preparedWork.VerificationPolicy.RequireSizeReduction,
                 preparedWork.IsDisposable,
-                spec.VideoCodec is not null
-                    ? preparedWork.VerificationPolicy.MinimumSizeSavingPercent : null);
+                spec.Kind,
+                videoReencoded: spec.VideoCodec is not null,
+                preparedWork.VerificationPolicy.MinimumSizeSavingPercent);
             var minCandidateBytes = SizeBudget.MinCandidateBytes(
                 preparedWork.Original.SizeBytes,
                 preparedWork.VerificationPolicy.RequireSizeReduction,
                 preparedWork.IsDisposable,
-                spec.VideoCodec is not null
-                    ? preparedWork.VerificationPolicy.MaximumSizeSavingPercent : null);
+                spec.Kind,
+                videoReencoded: spec.VideoCodec is not null,
+                preparedWork.VerificationPolicy.MaximumSizeSavingPercent);
             await BeginTranscodeAsync(
                 jobId,
                 spec,
@@ -1744,7 +1746,8 @@ public sealed partial class QueueDispatcher(
             catch (Exception error) when (error is ArgumentException or InvalidOperationException)
             { return RemoteWorkPlan.Refused(error.Message); }
             var maximum = SizeBudget.MaxCandidateBytes(work.Original.SizeBytes, work.VerificationPolicy.RequireSizeReduction,
-                work.IsDisposable, work.VerificationPolicy.MinimumSizeSavingPercent);
+                work.IsDisposable, work.Spec.Kind, videoReencoded: work.Spec.VideoCodec is not null,
+                work.VerificationPolicy.MinimumSizeSavingPercent);
             var scratch = WorkerScratchBudget.RequiredBytes(work.Original.SizeBytes, maximum, perceptualStep.Contract);
             if (scratch is null) return RemoteWorkPlan.Refused("The native search has no bounded working-space requirement.");
             var match = WorkerCapabilityMatcher.Match(worker, Requirements(scratch.Value));
@@ -2837,6 +2840,8 @@ public sealed partial class QueueDispatcher(
                 work.Original.SizeBytes,
                 policy.RequireSizeReduction,
                 work.IsDisposable,
+                work.Spec.Kind,
+                videoReencoded: work.Spec.VideoCodec is not null,
                 policy.MinimumSizeSavingPercent);
             var sizeBasis = maximumCandidateBytes is null || work.BypassSizePreflight
                 ? null

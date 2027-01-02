@@ -512,6 +512,8 @@ internal static class WorkerLeaseEndpoints
                                 job.MediaFile.SizeBytes,
                                 job.MediaFile.Library?.RequireSizeReduction ?? true,
                                 disposable: false,
+                                job.MediaFile.MediaKind,
+                                videoReencoded: job.MediaFile.MediaKind == MediaKind.Video && RulesFor(job).TargetVideoCodec is not null,
                                 job.MediaFile.Library?.MinimumSizeSavingPercent);
                             preRequiredStagingBytes = Math.Max(1L, preMax ?? job.MediaFile.SizeBytes);
                         }
@@ -616,9 +618,10 @@ internal static class WorkerLeaseEndpoints
                         continue;
                     }
 
+                    var videoReencoded = assignment.Kind == MediaKind.Video && assignment.VideoEncoder is not null;
                     var maximumOutputBytes = SizeBudget.MaxCandidateBytes(assignment.SourceBytes ?? job.MediaFile.SizeBytes,
                         assignment.Verification.RequireSizeReduction, job.Type is JobType.Preview or JobType.Calibration,
-                        assignment.Verification.MinimumSizeSavingPercent);
+                        assignment.Kind, videoReencoded, assignment.Verification.MinimumSizeSavingPercent);
                     var requiredStagingBytes = assignment.SuperResolution is { } upscale
                         ? CandidateUploadBudget.EstimatedSuperResolutionCandidateBytes(assignment.SourceBytes ?? job.MediaFile.SizeBytes, upscale.Scale)
                         : Math.Max(1L, maximumOutputBytes ?? assignment.SourceBytes ?? job.MediaFile.SizeBytes);
@@ -740,11 +743,11 @@ internal static class WorkerLeaseEndpoints
                             var maxCandidateBytes = SizeBudget.MaxCandidateBytes(
                                 assignment.SourceBytes ?? job.MediaFile.SizeBytes, assignment.Verification.RequireSizeReduction,
                                 job.Type is JobType.Preview or JobType.Calibration,
-                                assignment.Verification.MinimumSizeSavingPercent);
+                                assignment.Kind, videoReencoded, assignment.Verification.MinimumSizeSavingPercent);
                             var minCandidateBytes = SizeBudget.MinCandidateBytes(
                                 assignment.SourceBytes ?? job.MediaFile.SizeBytes, assignment.Verification.RequireSizeReduction,
                                 job.Type is JobType.Preview or JobType.Calibration,
-                                assignment.Verification.MaximumSizeSavingPercent);
+                                assignment.Kind, videoReencoded, assignment.Verification.MaximumSizeSavingPercent);
 
                             db.JobLeases.Add(new JobLease
                             {
@@ -1371,13 +1374,7 @@ internal static class WorkerLeaseEndpoints
                         : null,
                 afterApply: async (context, _, job) =>
                     await QueueDispatcher.ApplyFailureTrackingAsync(context, job, JobStatus.Failed,
-                        ImmediateAutoExclusionReason.SizeSaving),
-                alreadyHandled: (stored, workerId) =>
-                    stored.WorkerId == workerId
-                    && stored.State == LeaseState.Released
-                    && stored.SizeBudgetExceededAtBytes == request.ObservedBytes
-                    && stored.Job?.Status == JobStatus.Failed
-                        ? Results.NoContent() : null);
+                        ImmediateAutoExclusionReason.SizeSaving));
             if (result is IStatusCodeHttpResult { StatusCode: StatusCodes.Status204NoContent })
             {
                 WorkerResultEndpoints.ClearStorageRefusals(leaseId);
@@ -1423,13 +1420,7 @@ internal static class WorkerLeaseEndpoints
                         : null,
                 afterApply: async (context, _, job) =>
                     await QueueDispatcher.ApplyFailureTrackingAsync(context, job, JobStatus.Failed,
-                        ImmediateAutoExclusionReason.SizeSaving),
-                alreadyHandled: (stored, workerId) =>
-                    stored.WorkerId == workerId
-                    && stored.State == LeaseState.Released
-                    && stored.SizeBudgetUndershotAtBytes == request.ObservedBytes
-                    && stored.Job?.Status == JobStatus.Failed
-                        ? Results.NoContent() : null);
+                        ImmediateAutoExclusionReason.SizeSaving));
             if (result is IStatusCodeHttpResult { StatusCode: StatusCodes.Status204NoContent })
             {
                 WorkerResultEndpoints.ClearStorageRefusals(leaseId);
@@ -1462,10 +1453,7 @@ internal static class WorkerLeaseEndpoints
                     stored.EndReason = LeaseEndReason.CapacityUnavailable;
                     if (job.Status == JobStatus.Leased) job.Status = JobStatus.Queued;
                 },
-                _ => Results.NoContent(),
-                alreadyHandled: (stored, workerId) => stored.WorkerId == workerId
-                    && stored.State == LeaseState.Released && stored.EndReason == LeaseEndReason.CapacityUnavailable
-                        ? Results.NoContent() : null);
+                _ => Results.NoContent());
             if (result is IStatusCodeHttpResult { StatusCode: StatusCodes.Status204NoContent })
             {
                 WorkerResultEndpoints.ClearStorageRefusals(leaseId);
@@ -1488,6 +1476,10 @@ internal static class WorkerLeaseEndpoints
             HttpRequest http,
             SettingsStore settings,
             OptimisarrDbContext db,
+            FileOperationClaims claims,
+            IHostEnvironment environment,
+            QueueDispatcher dispatcher,
+            WorkerUploadOptions uploadOptions,
             CancellationToken cancellationToken) =>
         {
             var result = await MutateLeaseAsync(leaseId, http, settings, db, cancellationToken,
@@ -1497,13 +1489,14 @@ internal static class WorkerLeaseEndpoints
                     stored.EndReason = LeaseEndReason.WorkerInterrupted;
                     if (job.Status == JobStatus.Leased) job.Status = JobStatus.Queued;
                 },
-                _ => Results.NoContent(),
-                alreadyHandled: (stored, workerId) => stored.WorkerId == workerId
-                    && stored.State == LeaseState.Released && stored.EndReason == LeaseEndReason.WorkerInterrupted
-                        ? Results.NoContent() : null);
+                _ => Results.NoContent());
             if (result is IStatusCodeHttpResult { StatusCode: StatusCodes.Status204NoContent })
             {
                 WorkerResultEndpoints.ClearStorageRefusals(leaseId);
+                await WorkerResultEndpoints.TryCleanupReleasedStagingAsync(
+                    db, claims, environment, leaseId, cancellationToken,
+                    dispatcher.IsWorkDirectoryReserved,
+                    uploadOptions.ReleaseCleanupLockTimeout);
             }
             return result;
         })
@@ -1533,11 +1526,7 @@ internal static class WorkerLeaseEndpoints
                 {
                     // Requeue unfinished work, but preserve cancellation if it won while the
                     // worker was stopping its child process. Release still frees lease capacity.
-                    // A late repeat of an earlier release must not take the job back from the
-                    // worker that has claimed it since, nor be recorded against its attempt.
-                    if (job.Status != JobStatus.Leased
-                        || await db.JobLeases.AnyAsync(other => other.JobId == job.Id && other.Id != lease.Id
-                            && other.State == LeaseState.Held, cancellationToken))
+                    if (job.Status != JobStatus.Leased)
                     {
                         return;
                     }
@@ -1612,8 +1601,7 @@ internal static class WorkerLeaseEndpoints
         // nothing about the machine that sent it.
         Action<Worker>? applyToWorker = null,
         Func<JobLease, IResult?>? validate = null,
-        Func<OptimisarrDbContext, JobLease, Job, Task>? afterApply = null,
-        Func<JobLease, int, IResult?>? alreadyHandled = null)
+        Func<OptimisarrDbContext, JobLease, Job, Task>? afterApply = null)
     {
         if (await WorkerGate.RefusedAsync(settings, cancellationToken) is { } refused)
         {
@@ -1638,11 +1626,6 @@ internal static class WorkerLeaseEndpoints
             return ApiErrors.NotFound("worker.lease.notFound", $"No lease with id {leaseId}.");
         }
 
-        if (alreadyHandled?.Invoke(stored, worker.Id) is { } repeated)
-        {
-            return repeated;
-        }
-
         var now = DateTimeOffset.UtcNow;
         var result = operation(stored.ToDomain(), worker.Id, now);
 
@@ -1661,6 +1644,14 @@ internal static class WorkerLeaseEndpoints
 
             case LeaseOutcome.NotHeld:
                 return ApiErrors.Conflict("worker.lease.notHeld", "That lease is no longer held.");
+        }
+
+        // A repeat about a claim that has already ended is acknowledged, so a worker that lost the
+        // first answer can stop. It changes nothing: the job was settled when the claim ended and
+        // may belong to another worker by now.
+        if (stored.State != LeaseState.Held)
+        {
+            return success(result.Lease);
         }
 
         if (validate?.Invoke(stored) is { } invalid)

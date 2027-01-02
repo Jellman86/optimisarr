@@ -85,9 +85,36 @@ public sealed class CandidateUploadBudgetTests
             IsRemux: true,
             MinimumSizeSavingPercent: 50));
 
+        var image = CandidateUploadBudget.Compute(new CandidateUploadContract(
+            SourceBytes: sourceBytes,
+            FrozenMaxCandidateBytes: null,
+            RequireSizeReduction: true,
+            Kind: MediaKind.Image,
+            MinimumSizeSavingPercent: 50));
+
+        // Even if an earlier claim froze a tight limit using MinimumSizeSavingPercent, a
+        // non-video-reencode budget must never be tighter than what verification accepts (source - 1).
+        var audioWithTightFrozen = CandidateUploadBudget.Compute(new CandidateUploadContract(
+            SourceBytes: sourceBytes,
+            FrozenMaxCandidateBytes: sourceBytes / 2,
+            RequireSizeReduction: true,
+            Kind: MediaKind.Audio,
+            MinimumSizeSavingPercent: 50));
+
+        var imageWithTightFrozen = CandidateUploadBudget.Compute(new CandidateUploadContract(
+            SourceBytes: sourceBytes,
+            FrozenMaxCandidateBytes: sourceBytes / 2,
+            RequireSizeReduction: true,
+            Kind: MediaKind.Image,
+            MinimumSizeSavingPercent: 50));
+
         var expected = sourceBytes - 1 + CandidateUploadBudget.MinSizeSavingHeadroomBytes;
         Assert.Equal(expected, audio!.MaxBytes);
         Assert.Equal(expected, remux!.MaxBytes);
+        Assert.Equal(expected, image!.MaxBytes);
+        Assert.Equal(expected, audioWithTightFrozen!.MaxBytes);
+        Assert.Equal(expected, imageWithTightFrozen!.MaxBytes);
+        Assert.True(expected < CandidateUploadBudget.AbsoluteCeilingBytes);
     }
 
     [Fact]

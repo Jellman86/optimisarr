@@ -112,10 +112,11 @@ public sealed class ImportedIntegrationMatcherTests
     [Theory]
     [InlineData("Webhook", "https://hooks/a", "imported", "imported")]
     [InlineData("Webhook", "https://hooks/a/", null, "stored")]
-    [InlineData("Ntfy", "https://hooks/a", null, "stored")]
+    [InlineData("Ntfy", "https://hooks/a", null, null)]
+    [InlineData("Ntfy", "https://hooks/a", "imported", "imported")]
     [InlineData("Webhook", "https://hooks/b", null, null)]
     [InlineData("Webhook", "https://hooks/A", null, null)]
-    public void A_stored_secret_stays_with_its_address(
+    public void A_stored_secret_stays_only_with_its_provider_and_address(
         string provider, string address, string? imported, string? expected)
     {
         Assert.Equal(expected, ImportedIntegrationMatcher.ResolveSecret(
