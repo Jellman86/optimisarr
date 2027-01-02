@@ -1167,11 +1167,13 @@ cleans up every file as before.
 
 **Auto-optimise** uses a per-library local-time window. Inside that window the
 library's eligible files are continuously queued **and** dispatched; outside it,
-that library's jobs do not start (a running job is never interrupted). Libraries
-without auto-optimise have no window, so their manually queued jobs run at any
-time. Scanning/probing is independent and global (see the scan interval above),
-and Queue dispatch still obeys concurrency, activity-pause, and disk-safety
-controls. A start time equal to the end time means the window is open all day.
+that library's normal jobs do not start on this server or on remote workers (a
+job already running is never interrupted and finishes normally). Previews and
+Personal quality check samples ignore the window, and libraries without
+auto-optimise have no window so their manually queued jobs run at any time.
+Scanning/probing is independent and global (see the scan interval above), and
+Queue dispatch still obeys concurrency, activity-pause, and disk-safety controls.
+A start time equal to the end time means the window is open all day.
 
 The **Schedule** view shows each library's window, whether it is currently open,
 and why new work is waiting. It distinguishes an operator pause from other dispatch

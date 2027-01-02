@@ -48,6 +48,7 @@ public sealed partial class QueueDispatcher(
     FileOperationClaims claims,
     PerceptualResourceAdmission perceptualResources,
     JobLogStore jobLogs,
+    TimeProvider clock,
     ILogger<QueueDispatcher> logger) : BackgroundService
 {
     private readonly LocalCapacityBackoff _nativeCapacityHolds = new(TimeProvider.System);
@@ -425,14 +426,7 @@ public sealed partial class QueueDispatcher(
 
             // A library that auto-optimises only runs its jobs inside its window; a library with
             // auto-optimise off has no window, so its (manually enqueued) jobs may run anytime.
-            autoWindows = await db.Libraries
-                .AsNoTracking()
-                .Where(library => library.AutoEnqueueEnabled)
-                .Select(library => new { library.Id, library.AutoEnqueueWindowStart, library.AutoEnqueueWindowEnd })
-                .ToDictionaryAsync(
-                    library => library.Id,
-                    library => (library.AutoEnqueueWindowStart, library.AutoEnqueueWindowEnd),
-                    stoppingToken);
+            autoWindows = await LibraryWindows.ReadAutoWindowsAsync(db, stoppingToken);
         }
 
         var activity = await activityMonitor.GetActivityAsync(stoppingToken);
@@ -464,7 +458,7 @@ public sealed partial class QueueDispatcher(
             _ = Task.Run(() => VerifyDeliveredAsync(jobId, executionAttempt, cts.Token), CancellationToken.None);
         }
 
-        var nowLocal = TimeOnly.FromDateTime(DateTime.Now);
+        var nowLocal = LibraryWindows.LocalTimeNow(clock);
         var nowUtc = DateTimeOffset.UtcNow;
 
         // The window first, then placement — the order matters, and getting it the other way round
@@ -4586,7 +4580,7 @@ public sealed partial class QueueDispatcher(
             .ToDictionary(library => library.Id,
                 library => (library.AutoEnqueueWindowStart, library.AutoEnqueueWindowEnd));
         var withinWindow = JobScheduler.WithinLibraryWindows(scheduled, autoWindows,
-            TimeOnly.FromDateTime(DateTime.Now));
+            LibraryWindows.LocalTimeNow(clock));
         // Use the same first-runnable clock and placement policy as dispatch. Counting every
         // PreferWorker job as local made the lane cards claim there was local work ready while the
         // scheduler was correctly reserving it for a sidecar.
@@ -4672,7 +4666,7 @@ public sealed partial class QueueDispatcher(
                 windowed ? library!.AutoEnqueueWindowEnd : null);
         }).ToList();
 
-        return QueueWaitReason.Describe(queues, TimeOnly.FromDateTime(DateTime.Now));
+        return QueueWaitReason.Describe(queues, LibraryWindows.LocalTimeNow(clock));
     }
 
     /// <summary>

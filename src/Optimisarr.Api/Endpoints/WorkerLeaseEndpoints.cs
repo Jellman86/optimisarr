@@ -233,6 +233,7 @@ internal static class WorkerLeaseEndpoints
             CandidateService eligibility,
             IHostEnvironment environment,
             WorkerUploadOptions uploadOptions,
+            TimeProvider clock,
             ILoggerFactory loggerFactory,
             CancellationToken cancellationToken) =>
         {
@@ -306,9 +307,24 @@ internal static class WorkerLeaseEndpoints
                 .AsNoTracking()
                 .Where(job => job.Status == JobStatus.Queued
                     && !db.Exclusions.Any(exclusion => exclusion.Path == job.MediaFile!.Path))
-                .Select(job => new { job.Id, job.LibraryId, job.Priority, job.EnqueuedAt })
+                .Select(job => new { job.Id, job.LibraryId, job.Priority, job.EnqueuedAt, job.Type })
                 .ToListAsync(cancellationToken);
             if (queued.Count == 0) return Results.NoContent();
+
+            // Obey the same per-library optimise window as local dispatch before ordering,
+            // staging checks, or probing, so a closed library costs no source probes and cannot
+            // hide open libraries behind its backlog.
+            var withinWindow = await LibraryWindows.FilterOpenAsync(
+                db,
+                queued.Select(job => new QueuedJob(
+                    job.Id,
+                    job.LibraryId,
+                    job.Priority,
+                    job.EnqueuedAt,
+                    IgnoreLibraryWindow: job.Type != JobType.Normal)),
+                clock,
+                cancellationToken);
+            if (withinWindow.Count == 0) return Results.NoContent();
 
             var history = claimHistory.GetOrAdd(worker.Id, _ => new ClaimHistory());
 
@@ -335,8 +351,7 @@ internal static class WorkerLeaseEndpoints
                 effectiveAvailableStagingBytes = Math.Max(0L, stagingFreeBytes.Value - committedStagingBytes);
             }
 
-            var ordered = JobScheduler.FairOrder(queued.Select(job => new QueuedJob(
-                job.Id, job.LibraryId, job.Priority, job.EnqueuedAt)), history.LastLibraryId)
+            var ordered = JobScheduler.FairOrder(withinWindow, history.LastLibraryId)
                 .Select(job => job.Id).ToList();
             var skipped = 0;
             string? lastReason = null;
@@ -690,6 +705,12 @@ internal static class WorkerLeaseEndpoints
                                 db.Entry(job).State = EntityState.Detached;
                                 return new ClaimAttempt(null);
                             }
+                            if (!await LibraryWindows.IsJobOpenAsync(db, job.LibraryId, job.Type, clock, cancellationToken))
+                            {
+                                lastReason = "The library's optimise window closed while preparing this job.";
+                                db.Entry(job).State = EntityState.Detached;
+                                return new ClaimAttempt(null);
+                            }
                             // Read held-lease commitments before re-probing free space inside the
                             // serialized claim commit gate so a chunk landing between the two reads
                             // errs conservatively rather than overstating available staging headroom.
@@ -907,7 +928,7 @@ internal static class WorkerLeaseEndpoints
             {
                 logger.LogInformation(
                     "Worker {Worker} has free capacity, but none of {Queued} queued jobs can be offered. {Reason}",
-                    worker.Name, queued.Count, lastReason ?? "Current eligibility, source timeline or verification requirements prevent an offer.");
+                    worker.Name, withinWindow.Count, lastReason ?? "Current eligibility, source timeline or verification requirements prevent an offer.");
             }
 
             return Results.NoContent();

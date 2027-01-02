@@ -132,7 +132,8 @@ public static class JobQueries
         OptimisarrDbContext db,
         JobQuery filter,
         CancellationToken cancellationToken,
-        WorkerAvailability? availability = null)
+        WorkerAvailability? availability = null,
+        TimeProvider? clock = null)
     {
         var query = db.Jobs
             .AsNoTracking()
@@ -227,7 +228,7 @@ public static class JobQueries
             .Where(replacement => pageIds.Contains(replacement.JobId) && JobClearing.LiveReplacementStatuses.Contains(replacement.Status))
             .Select(replacement => replacement.JobId).ToListAsync(cancellationToken)).ToHashSet();
         var remote = await RemoteFactsAsync(db, jobs, cancellationToken);
-        var waiting = await WaitingForWorkerAsync(db, jobs, availability, cancellationToken);
+        var waiting = await WaitingForWorkerAsync(db, jobs, availability, clock ?? TimeProvider.System, cancellationToken);
         var belowTarget = await BelowTargetAsync(db, jobs, cancellationToken);
         var savedElsewhere = filter.Id is not null
             ? await SavedElsewhereOutputsAsync(db, jobs, cancellationToken)
@@ -369,13 +370,15 @@ public static class JobQueries
 
     /// <summary>
     /// The queued jobs this server is holding back for a worker, judged by the same rule the
-    /// dispatcher applies, so a row never says "waiting" for a job the dispatcher would start. Each
-    /// is true when it is an upscale that no available worker has proved it can do.
+    /// dispatcher applies, so a row never says "waiting for a worker" for a job the dispatcher
+    /// would start or whose library window is closed. Each value is true when it is an upscale
+    /// that no available worker has proved it can do.
     /// </summary>
     private static async Task<Dictionary<int, bool>> WaitingForWorkerAsync(
         OptimisarrDbContext db,
         IReadOnlyList<JobDto> jobs,
         WorkerAvailability? availability,
+        TimeProvider clock,
         CancellationToken cancellationToken)
     {
         if (availability is not { RemoteWorkersOn: true })
@@ -392,7 +395,8 @@ public static class JobQueries
         var libraries = await db.Libraries
             .AsNoTracking()
             .Select(library => new { library.Id, library.WorkPlacement, library.SuperResolutionEnabled, library.SuperResolutionEngine,
-                library.SuperResolutionModel, library.SuperResolutionScale, library.DeinterlaceVideo, library.NoiseReduction, library.AudioTargetCodec })
+                library.SuperResolutionModel, library.SuperResolutionScale, library.DeinterlaceVideo, library.NoiseReduction, library.AudioTargetCodec,
+                library.AutoEnqueueEnabled, library.AutoEnqueueWindowStart, library.AutoEnqueueWindowEnd })
             .ToDictionaryAsync(library => library.Id, library => library, cancellationToken);
         var ids = queued.Select(job => job.Id).ToList();
         var facts = await db.Jobs
@@ -409,10 +413,21 @@ public static class JobQueries
         var superResolution = await new SettingsStore(db).GetSuperResolutionOptionsAsync(cancellationToken);
 
         var now = DateTimeOffset.UtcNow;
+        var nowLocal = LibraryWindows.LocalTimeNow(clock);
         var waiting = new Dictionary<int, bool>();
         foreach (var job in queued)
         {
             if (!libraries.TryGetValue(job.LibraryId!.Value, out var library) || !facts.TryGetValue(job.Id, out var fact))
+            {
+                continue;
+            }
+
+            if (!LibraryWindows.IsJobOpen(
+                fact.Type,
+                library.AutoEnqueueEnabled,
+                library.AutoEnqueueWindowStart,
+                library.AutoEnqueueWindowEnd,
+                nowLocal))
             {
                 continue;
             }
