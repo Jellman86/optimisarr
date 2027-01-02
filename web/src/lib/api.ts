@@ -303,6 +303,7 @@ export type RuleProfileSpec = {
   audioTargetCodec?: string
   audioBitrateKbps?: number
   downmixToStereo: boolean
+  minFileSizeBytes: number
 }
 
 export type LibraryOptions = {

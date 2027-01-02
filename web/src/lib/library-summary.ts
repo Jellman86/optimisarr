@@ -164,16 +164,24 @@ function effectiveHdr(library: SaveLibrary, preset: RuleProfileSpec | null): str
   return library.hdrHandling ?? preset?.hdrHandling ?? 'Exclude'
 }
 
+// The server's fixed sizes for music and photos: AudioTarget and ImageTarget.MinFileSizeBytes.
+const MIN_AUDIO_BYTES = 4 * 1024 * 1024
+const MIN_IMAGE_BYTES = 200 * 1024
+
 function filesLine(library: SaveLibrary, { m, locale, preset, counts }: SummaryContext): SummaryLine {
   const s = m.librarySummary
   const video = isVideoLibrary(library.mediaType)
   const encodes = encodesVideo(library)
-  const kind = library.mediaType === 'Other' ? s.kind_mixed
-    : library.mediaType === 'Music' ? s.kind_audio
-      : library.mediaType === 'Photo' ? s.kind_image : s.kind_video
-  const sentences = [library.minFileSizeBytes
-    ? fill(s.files_over, { kind, size: formatSize(library.minFileSizeBytes) })
-    : fill(s.files_all, { kind })]
+  const minimums: (readonly [kind: string, bytes: number])[] = []
+  if (video) minimums.push([s.kind_video, library.ruleProfile === 'TrackCleanup' ? 0 : library.minFileSizeBytes ?? preset?.minFileSizeBytes ?? 0])
+  if (library.mediaType === 'Music' || library.mediaType === 'Other') {
+    const trimsSmallFiles = library.trimAudioSilence && library.trimSilenceWithoutConverting
+    minimums.push([s.kind_audio, trimsSmallFiles ? 0 : MIN_AUDIO_BYTES])
+  }
+  if (library.mediaType === 'Photo' || library.mediaType === 'Other') minimums.push([s.kind_image, MIN_IMAGE_BYTES])
+  const sentences = minimums.map(([kind, bytes]) => bytes > 0
+    ? fill(s.files_over, { kind, size: formatSize(bytes) })
+    : fill(s.files_all, { kind }))
 
   const skips: string[] = []
   if (encodes) {

@@ -8,6 +8,7 @@ import { codecName, encodesVideo, optionalChecks, presetChanges, presetName, sum
 const balanced: RuleProfileSpec = {
   profile: 'ConservativeHevc', codec: 'hevc', container: 'mp4', crf: 24, hdrHandling: 'Exclude',
   videoAudioCodec: 'aac', videoAudioBitrateKbps: 160, audioTargetCodec: 'aac', audioBitrateKbps: 128, downmixToStereo: false,
+  minFileSizeBytes: 200 * 1024 * 1024,
 }
 const context: SummaryContext = { m: en, locale: 'en', preset: balanced, retentionDays: 30, dryRun: false }
 
@@ -28,7 +29,7 @@ test('a new TV library reads as five lines with nothing left out', () => {
   const lines = summariseLibrary(library(), context)
 
   assert.deepEqual(lines.map((entry) => entry.topic), ['files', 'video', 'audio', 'checks', 'schedule'])
-  assert.equal(line('files').text, 'All video files. Skips files already in HEVC (H.265), files that are already small for their picture, HDR files, Dolby Vision files and interlaced video.')
+  assert.equal(line('files').text, 'Only video files over 200 MB. Skips files already in HEVC (H.265), files that are already small for their picture, HDR files, Dolby Vision files and interlaced video.')
   assert.equal(line('video').text, 'Re-encodes video to HEVC (H.265). Each file gets the smallest size that still scores 93 (Visually lossless) against the original. Picture size, frame rate and colour are kept. MKV and MP4 files keep their container and name. Other types are renamed: AVI, TS and WMV become MKV, and M4V and MOV become MP4. An MP4 holding something MP4 cannot carry becomes MKV.')
   assert.equal(line('video').detail, 'Balanced preset')
   assert.equal(line('audio').text, 'Converts audio to AAC. Keeps surround. Keeps every audio language. Keeps every subtitle.')
@@ -50,6 +51,18 @@ test('the files line names every skip rule that is on', () => {
   assert.match(text, /hardlinked files/)
   assert.match(text, /vp9 and av1 files/)
   assert.match(text, /This library is switched off, so nothing is scanned or queued\.$/)
+})
+
+test('the size the server goes by is named, for the files it applies to', () => {
+  assert.match(line('files').text, /^Only video files over 200 MB\./)
+  assert.match(line('files', { minFileSizeBytes: 0 }).text, /^All video files\./)
+  assert.match(line('files', { ruleProfile: 'TrackCleanup', minFileSizeBytes: 500 * 1024 * 1024 }).text, /^All video files\./)
+  // Music and photos have a fixed size of their own, whatever the library saved.
+  assert.match(line('files', { mediaType: 'Music', minFileSizeBytes: 900 * 1024 * 1024 }).text, /^Only audio files over 4(\.0)? MB\./)
+  assert.match(line('files', { mediaType: 'Photo' }).text, /^Only image files over 200(\.0)? KB\./)
+  assert.match(line('files', { mediaType: 'Music', trimAudioSilence: true, trimSilenceWithoutConverting: true }).text, /^All audio files\./)
+  assert.match(line('files', { mediaType: 'Other' }).text,
+    /^Only video files over 200 MB\. Only audio files over 4(\.0)? MB\. Only image files over 200(\.0)? KB\./)
 })
 
 test('counts are shown when the saved rules have been resolved', () => {
@@ -119,7 +132,7 @@ test('no-encode modes say nothing is re-encoded and never claim a quality target
   assert.doesNotMatch(line('checks', { ruleProfile: 'RemuxCleanup' }).text, /picture quality/)
 })
 
-const remuxPreset: RuleProfileSpec = { ...balanced, profile: 'RemuxCleanup', codec: null, container: 'mkv', crf: null, hdrHandling: 'Preserve', videoAudioCodec: null }
+const remuxPreset: RuleProfileSpec = { ...balanced, profile: 'RemuxCleanup', codec: null, container: 'mkv', crf: null, hdrHandling: 'Preserve', videoAudioCodec: null, minFileSizeBytes: 0 }
 
 test('a clean-up library still says the files it skips by HDR and by height', () => {
   const remux = { ruleProfile: 'RemuxCleanup' }

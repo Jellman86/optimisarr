@@ -1773,9 +1773,10 @@
   </ConfigSection>
 
   <ConfigSection id="library-selection" title={i18n.m.libraryEditor.picks_title} description={i18n.m.libraryEditor.picks_intro}>
-    {#if !isTrackCleanupProfile}
+    <!-- Music and photos have a fixed size of their own, so the setting would do nothing for them. -->
+    {#if showVideoOptions && !isTrackCleanupProfile}
       <SettingRow label={i18n.m.libraries.min_file_size} sentence={i18n.m.libraries.min_file_size_tip} controlId="lib-minsize">
-        <input id="lib-minsize" class="input" type="number" min="0" placeholder={i18n.m.libraryEditor.preset_minimum} bind:value={minSizeMb} />
+        <input id="lib-minsize" class="input" type="number" min="0" placeholder={presetRaw ? String(presetRaw.minFileSizeBytes / BYTES_PER_MB) : ''} bind:value={minSizeMb} />
       </SettingRow>
     {/if}
     {#if showVideoOptions && trackSavingApplies(form)}
