@@ -42,13 +42,17 @@ stayed within.
 
 - The limits offered before were 0, 0.0001, 0.001, 0.01 and 0.1. The first two refused every
   conversion here. 0.001 refused most AAC files even at 320 kbps. The last two passed everything.
-- The useful range is 0.0005 to 0.005, which is where the named stops now sit.
+- The useful range is 0.0005 to 0.005, where four of the five named stops sit. **Faults only**, at
+  0.01, passes every conversion here and only catches a file that went wrong.
 - 0.002 is suggested because AAC, the default codec, meets it at 128 kbps in 31 of 36 soundtracks. It
-  is about six times stricter than 0.012, where listeners in the tests published by Zimtohrli's
-  authors began to hear a difference.
+  is about six times stricter than 0.012. In a
+  [public set of listening tests](https://github.com/google/zimtohrli/blob/main/CORRELATION.md)
+  (`perceptual_audio`) that distance best separated the differences people heard from those they did
+  not, and was right 74% of the time.
 
 ## Limits of this evidence
 
 It is one library, one AAC encoder and 45 seconds per soundtrack. The real check listens to up to 90
 seconds, so its worst result can be a little higher. It says which bitrate usually meets a number, not
-how good a soundtrack sounds.
+how good a soundtrack sounds. Nothing below 64 kbps was measured for AAC and Opus, or below
+128 kbps for MP3.

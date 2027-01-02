@@ -1437,13 +1437,13 @@ test('the sound limit says what each stop needs in the codec in use, and warns w
   await expect(check.slider).toHaveAttribute('aria-valuetext', 'Close · Limit 0.002')
   await expect(check.stop('Close')).toHaveAttribute('aria-pressed', 'true')
   await expect(check.section.getByText('Suggested', { exact: true })).toBeVisible()
-  await expect(check.hint).toHaveText('With AAC, this usually takes about 128 kbps.')
+  await expect(check.hint).toHaveText('With AAC, about 128 kbps is usually enough.')
   await expect(check.section).toContainText('Further left is stricter, and usually makes bigger files.')
   for (const [stop, badge, hint] of [
-    ['Strictest', 'Limit 0.0005', "AAC rarely gets this close at any bitrate, so most files would be refused. Choose a stop further right, or another format."],
-    ['Very close', 'Limit 0.0015', 'With AAC, this usually takes about 192 kbps.'],
-    ['Relaxed', 'Limit 0.004', 'With AAC, this usually takes about 96 kbps.'],
-    ['Faults only', 'Limit 0.01', 'Even AAC at 64 kbps passes. Use this to catch a file that went wrong.'],
+    ['Strictest', 'Limit 0.0005', "AAC often can't get this close, so many files would be refused. Choose a stop further right, or another format."],
+    ['Very close', 'Limit 0.0015', 'With AAC, about 192 kbps is usually enough.'],
+    ['Relaxed', 'Limit 0.004', 'With AAC, about 96 kbps is usually enough.'],
+    ['Faults only', 'Limit 0.01', 'Bitrates may go as low as AAC allows, so files may sound worse. Choose a stop further left to keep more quality.'],
   ]) {
     await check.stop(stop).click()
     await expect(check.badge).toHaveText(badge)
@@ -1454,7 +1454,7 @@ test('the sound limit says what each stop needs in the codec in use, and warns w
   await page.keyboard.press('Home')
   await expect(check.hint).toHaveAttribute('data-limit-hint', 'warn')
   await page.locator('#lib-video-audio-codec').selectOption('opus')
-  await expect(check.hint).toHaveText('With Opus, this usually takes about 128 kbps.')
+  await expect(check.hint).toHaveText('With Opus, about 128 kbps is usually enough.')
   await expect(check.hint).toHaveAttribute('data-limit-hint', '')
 
   // When the library's own bitrate is used, the limit has to be one that bitrate can meet.
@@ -1464,6 +1464,8 @@ test('the sound limit says what each stop needs in the codec in use, and warns w
   await check.stop('Very close').click()
   await expect(check.hint).toHaveText('This library uses 160 kbps, and AAC usually needs about 192 kbps to get this close, so files may be refused.')
   await expect(check.hint).toHaveAttribute('data-limit-hint', 'warn')
+  await check.stop('Faults only').click()
+  await expect(check.hint).toHaveText('Even AAC at 64 kbps passes. Use this to catch a file that went wrong.')
   const accessibility = await new AxeBuilder({ page }).include('#library-soundtrack-quality').analyze()
   expect(accessibility.violations).toEqual([])
 })
@@ -1521,11 +1523,60 @@ test('the soundtrack check says that kept surround sound would be refused', asyn
   await expect(warning).toHaveCount(0)
 })
 
+test('the soundtrack check says when copied soundtracks leave it nothing to do', async ({ page }) => {
+  await mockLibraries(page, { ...library, videoAudioCodec: 'copy' })
+  await page.goto('/#/libraries/1/configure/audio')
+  const check = soundCheck(page, 'soundtrack')
+  const nothing = check.section.getByText('This library leaves soundtracks untouched, so there is nothing to check.')
+  await expect(nothing).toHaveCount(0)
+  for (const choice of ['Show me the result', 'Refuse files that sound too different']) {
+    await check.choice(choice).check()
+    await expect(nothing).toBeVisible()
+  }
+  await page.locator('#lib-video-audio-codec').selectOption('aac')
+  await expect(nothing).toHaveCount(0)
+})
+
+test('the music check says which files it cannot measure', async ({ page }) => {
+  await mockLibraries(page, { ...library, mediaType: 'Music', downmixToStereo: false })
+  await page.goto('/#/libraries/1/configure/audio')
+  const check = soundCheck(page, 'audio')
+  await check.choice('Refuse files that sound too different').check()
+  const refused = check.section.locator('[data-music-refused]')
+  await expect(refused).toHaveText('Only mono and stereo files with one track can be measured. Others would be refused, and the originals stay.')
+  await page.locator('#lib-surround').selectOption('downmix')
+  await expect(refused).toContainText('Mono and surround files would be refused')
+})
+
+test('a bitrate the search cannot start from is named with one that works', async ({ page }) => {
+  await mockLibraries(page, { ...library, videoAudioCodec: 'mp3', videoAudioBitrateKbps: 100 })
+  await page.goto('/#/libraries/1/configure/audio')
+  const check = soundCheck(page, 'soundtrack')
+  await check.choice('Choose the bitrate for me').check()
+  await expect(check.hint).toHaveText('Choosing the bitrate for you does not work with MP3 at 100 kbps. Set the audio bitrate to 96 kbps instead.')
+  await expect(check.hint).toHaveAttribute('data-limit-hint', 'warn')
+  await page.locator('#lib-video-audio-bitrate').fill('96')
+  await expect(check.hint).toHaveText('With MP3, about 128 kbps is usually enough.')
+  // Nothing below 128 kbps was measured for MP3, so 96 is not called too low.
+  await check.choice('Refuse files that sound too different').check()
+  await expect(check.hint).toHaveAttribute('data-limit-hint', '')
+})
+
+test('a long name under a slider is hyphenated in the language of the page', async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 800 })
+  await page.addInitScript(() => localStorage.setItem('optimisarr:locale', 'de'))
+  await mockLibraries(page, { ...library, videoAudioCodec: 'aac', videoAudioBitrateKbps: 160 })
+  await page.goto('/#/libraries/1/configure/audio')
+  const name = page.getByRole('button', { name: 'Ausgewogen', exact: true }).locator('span:last-child')
+  await expect(name).toHaveCSS('hyphens', 'auto')
+  await expect(page.locator('html')).toHaveAttribute('lang', 'de')
+})
+
 // Limits the page offered before, and any number of the operator's own, are never rounded to a stop.
 for (const [limit, hint] of [
-  [0, 'AAC rarely gets this close at any bitrate, so most files would be refused. Choose a stop further right, or another format.'],
-  [0.001, 'AAC rarely gets this close at any bitrate, so most files would be refused. Choose a stop further right, or another format.'],
-  [0.1, 'People can hear a difference well before this, at about 0.012.'],
+  [0, "AAC often can't get this close, so many files would be refused. Choose a stop further right, or another format."],
+  [0.001, "AAC often can't get this close, so many files would be refused. Choose a stop further right, or another format."],
+  [0.1, 'Above about 0.012, people can often hear a difference.'],
 ] as const) {
   test(`a saved sound limit of ${limit} is kept exactly and explained`, async ({ page }) => {
     await mockLibraries(page, { ...library, videoAudioCodec: 'aac', videoAudioBitrateKbps: 160, soundtrackQualityGateEnabled: true,

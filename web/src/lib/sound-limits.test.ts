@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { SUGGESTED_SOUND_LIMIT, soundLimits, soundLimitStop, usualBitrate } from './sound-limits.ts'
+import { SUGGESTED_SOUND_LIMIT, isBitrateTooLow, searchableBitrate, soundLimits, soundLimitStop, usualBitrate } from './sound-limits.ts'
 
 test('the named limits run from strictest to most relaxed, and the suggested one is among them', () => {
   const values = soundLimits.map((limit) => limit.value)
@@ -28,4 +28,22 @@ test('a saved limit is shown as its named stop only when it is exactly that numb
   assert.equal(soundLimitStop(0), -1)
   assert.equal(soundLimitStop(null), -1)
   assert.equal(soundLimitStop(Number.NaN), -1)
+})
+
+test('a bitrate is too low only when a higher one was measured to be needed', () => {
+  assert.equal(isBitrateTooLow('aac', 0.0015, 160), true)
+  assert.equal(isBitrateTooLow('aac', 0.0015, 192), false)
+  // 128 is the lowest MP3 bitrate measured, so nothing says that 96 would not do.
+  assert.equal(isBitrateTooLow('mp3', 0.01, 96), false)
+  assert.equal(isBitrateTooLow('opus', 0.002, 48), false)
+  assert.equal(isBitrateTooLow('aac', 0, 320), false)
+  assert.equal(isBitrateTooLow('copy', 0.002, 64), false)
+})
+
+test('a search starts only from bitrates the server can use', () => {
+  const nearest = (codec: string, rates: number[]) => rates.map((rate) => searchableBitrate(codec, rate))
+  assert.deepEqual(nearest('aac', [32, 48, 100, 320, 512]), [48, 48, 100, 320, 320])
+  assert.deepEqual(nearest('opus', [32, 100, 256, 320]), [48, 100, 256, 256])
+  assert.deepEqual(nearest('mp3', [32, 64, 100, 140, 192, 300, 512]), [64, 64, 96, 128, 192, 320, 320])
+  assert.equal(searchableBitrate('copy', 20), 20)
 })

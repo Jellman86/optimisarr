@@ -606,13 +606,17 @@ identical and lower is stricter. The bitrates are what most of 36 real soundtrac
 | Relaxed | 0.004 | 96 kbps | 64 kbps | 128 kbps |
 | Faults only | 0.01 | 64 kbps | 64 kbps | 128 kbps |
 
-The page says what the chosen limit takes in the codec in use. It warns when most files would be
-refused, and when the library's own bitrate is probably too low for it. Turning the check on starts
+The page says what the chosen limit takes in the codec in use. It warns when many files would be
+refused, and when the library's own bitrate is probably too low for it. **Choose the bitrate for me**
+starts from the library's audio bitrate, so the page also warns when the search cannot use that number:
+it takes 48 to 320 kbps for AAC, 48 to 256 for Opus, and only standard bitrates from 64 to 320 for MP3. Turning the check on starts
 at **Close**, which you can change before saving; a limit that is already saved is never changed.
 **Custom** takes any number from 0 to 1. **Checks** shows the current answer with a button back to it.
 
-In the listening tests published by Zimtohrli's authors, people began to hear a difference at about
-0.012. These limits are not a calibrated listening grade, and they cannot be converted from VMAF.
+Zimtohrli's project scored it against a public set of listening tests. A distance of about 0.012 best
+separated the differences people heard from those they did not, and was right 74% of the time
+([`perceptual_audio` in its report](https://github.com/google/zimtohrli/blob/main/CORRELATION.md)).
+These limits are not a calibrated listening grade, and they cannot be converted from VMAF.
 
 The largest distance in every assessed channel and sample must be at or below your limit.
 A missing tool, unsupported input or incomplete worker measurement blocks replacement when the

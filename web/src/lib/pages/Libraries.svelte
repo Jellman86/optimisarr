@@ -35,7 +35,7 @@
   import { filesChoice } from '../files-choice'
   import { withMediaType } from '../library-defaults'
   import { codecName, presetChanges, presetName, summariseLibrary, trackSavingApplies, vmafLevelName, vmafLevels, type SummaryTopic } from '../library-summary'
-  import { SUGGESTED_SOUND_LIMIT } from '../sound-limits'
+  import { AUDIBLE_SOUND_DIFFERENCE, SUGGESTED_SOUND_LIMIT } from '../sound-limits'
   import { encoderFamily, encoderIgnores, encoderName, type EncoderSetting } from '../encoder-support'
 
   let libraries = $state<Library[]>([])
@@ -2223,9 +2223,10 @@
   {@const music = kind === 'audio'}
   <ConfigSection id="library-{kind}-quality" title={music ? i18n.m.libraryEditor.audio_quality_label : i18n.m.libraryEditor.soundtrack_quality_label}
     description={music ? words.intro_music : words.intro_soundtrack}>
-    <SettingRow label={words.mode_label} sentence={words.mode_sentence} more={`${words.how} ${music ? words.how_music : words.how_soundtrack}\n\n${words.how_refused}\n\n${words.how_search}`} stacked
+    <SettingRow label={words.mode_label} sentence={words.mode_sentence} more={`${t(words.how, { audible: new Intl.NumberFormat(i18n.locale).format(AUDIBLE_SOUND_DIFFERENCE) })} ${music ? words.how_music : words.how_soundtrack}\n\n${words.how_refused}\n\n${words.how_search}`} stacked
       tags={mode === 'off' ? [] : [{ text: i18n.m.libraries.experimental, tone: 'accent' }]}>
       <ChoiceCards name="lib-{kind}-quality-mode" label={words.mode_label} choices={soundChoices(kind)} value={mode} onselect={(chosen) => setSoundCheck(kind, chosen)} />
+      {#if !music && mode !== 'off' && codec === 'copy'}<p class="callout tone-warn mt-3 text-sm" data-sound-copied>{words.copied}</p>{/if}
     </SettingRow>
     {#if mode === 'require' || mode === 'target'}
       <SettingRow label={words.limit_label} sentence={mode === 'target' ? words.limit_search : words.limit_refuse} stacked>
@@ -2237,7 +2238,11 @@
             invalid={verificationError === i18n.m.soundtrack_quality.validation} errorId="lib-verification-error" />
         {/if}
         <!-- Surround that is kept cannot be measured, and what cannot be measured is refused. -->
-        {#if !music && codec !== 'copy' && !form.downmixToStereo}<p class="callout tone-warn mt-3 text-sm" data-surround-refused>{words.surround_refused}</p>{/if}
+        {#if music}
+          <p class="callout tone-info mt-3 text-sm" data-music-refused>{form.downmixToStereo ? words.music_refused_downmix : words.music_refused}</p>
+        {:else if codec !== 'copy' && !form.downmixToStereo}
+          <p class="callout tone-warn mt-3 text-sm" data-surround-refused>{words.surround_refused}</p>
+        {/if}
       </SettingRow>
     {/if}
   </ConfigSection>

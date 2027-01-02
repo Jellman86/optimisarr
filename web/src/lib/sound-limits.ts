@@ -11,7 +11,10 @@ export const soundLimits: readonly { name: SoundLimitName; value: number }[] = [
   { name: 'faults_only', value: 0.01 },
 ]
 export const SUGGESTED_SOUND_LIMIT = 0.002
-/** Where listeners begin to tell two sounds apart, from the listening tests Zimtohrli's authors published. */
+/**
+ * The distance that best separated differences listeners heard from ones they did not, right 74% of the
+ * time: `perceptual_audio` in https://github.com/google/zimtohrli/blob/main/CORRELATION.md.
+ */
 export const AUDIBLE_SOUND_DIFFERENCE = 0.012
 
 // The distance that four in five of 36 real soundtracks stayed within, per stereo bitrate. See
@@ -26,6 +29,26 @@ const measured: Readonly<Record<string, readonly (readonly [kbps: number, distan
 export function usualBitrate(codec: string, limit: number): number | null | undefined {
   if (!Object.hasOwn(measured, codec)) return undefined
   return measured[codec].find(([, distance]) => distance <= limit)?.[0] ?? null
+}
+
+/** Whether the bitrate in use is below what the limit usually takes. Below the lowest one measured, nothing is known. */
+export function isBitrateTooLow(codec: string, limit: number, bitrate: number): boolean {
+  const usual = usualBitrate(codec, limit)
+  return usual != null && bitrate < usual && usual > measured[codec][0][0]
+}
+
+// What a search can start from, as in PerceptualQualityPlan.Audio: any number between the ends, or for
+// MP3 only its standard bitrates.
+const standardMp3 = [64, 80, 96, 112, 128, 160, 192, 224, 256, 320]
+const searchRange: Readonly<Record<string, readonly [lowest: number, highest: number]>> = { aac: [48, 320], opus: [48, 256], mp3: [64, 320] }
+
+/** The bitrate itself when a search can start from it, otherwise the nearest one that it can. */
+export function searchableBitrate(codec: string, bitrate: number): number {
+  if (!Object.hasOwn(searchRange, codec)) return bitrate
+  const [lowest, highest] = searchRange[codec]
+  const within = Math.min(highest, Math.max(lowest, bitrate))
+  if (codec !== 'mp3') return within
+  return standardMp3.reduce((best, kbps) => (Math.abs(kbps - within) < Math.abs(best - within) ? kbps : best))
 }
 
 /** The named stop that is exactly this limit, or -1. A saved number is never rounded to a name. */
