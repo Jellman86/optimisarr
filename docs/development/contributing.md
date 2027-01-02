@@ -28,8 +28,8 @@ For visual layout regressions, run the [UI layout audit](ui-layout-audit.md).
 It checks every route at desktop, tablet, phone and enlarged text sizes, then
 inspects card width, clipping, modal fit, translations and interaction states.
 
-Native sidecars have separate platform checks. On macOS, run `swift test` and
-`swift build --configuration release` from `sidecars/macos`. On Windows, build
+Native sidecars have separate platform checks. On macOS, run
+`swift test --no-parallel` and `swift build --configuration release` from `sidecars/macos`. On Windows, build
 `sidecars/windows/Optimisarr.Sidecar.slnx` in Release with `-warnaserror`, run
 `sidecars/windows/tests/Optimisarr.Sidecar.Core.Tests`, and run the tray's
 `--verify-popover` check. CI also renders the Windows native monitor states and
