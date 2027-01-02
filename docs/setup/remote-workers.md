@@ -144,9 +144,13 @@ still-image quality-first jobs.
 
 Turning **Remote workers** off makes placement fall back to the container, including libraries
 saved as **Only on workers**. Keep remote workers enabled to enforce worker-only placement.
-Automation windows, pause rules, capability requirements, and disk checks still apply. Remuxes and
-disposable audio/image comparisons are never sent to a worker. Eligible video previews and Personal quality check
-samples can run on workers; compatible workers can also run audio/image quality-first jobs.
+Automation windows, manual queue pauses, capability requirements, and staging disk checks still
+apply: a library with **Optimise automatically** enabled offers normal jobs to workers only
+inside its local-time window, while libraries without automatic optimisation have no window,
+eligible video previews and Personal quality check samples ignore the window, and a job already
+running on a worker finishes after the window closes. Remuxes and disposable audio/image
+comparisons are never sent to a worker; compatible workers can also run audio/image quality-first
+jobs.
 
 Queue shows separate capacity for video work, audio/images, sidecar evidence checks, safe
 replacement, and workers. A strict worker result waits for the container to validate its evidence;

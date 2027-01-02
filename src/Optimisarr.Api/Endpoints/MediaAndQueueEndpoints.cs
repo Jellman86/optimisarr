@@ -392,6 +392,7 @@ internal static class MediaAndQueueEndpoints
             RemoteWorkersFeature remoteWorkers,
             ReplacementCoordinator replacementCoordinator,
             QueueDispatcher dispatcher,
+            TimeProvider clock,
             CancellationToken cancellationToken) =>
         {
             JobStatus? wantedStatus = null;
@@ -432,7 +433,7 @@ internal static class MediaAndQueueEndpoints
                 Page = page ?? 1,
                 PageSize = pageSize ?? 0,
                 Light = full != true
-            }, cancellationToken, availability);
+            }, cancellationToken, availability, clock);
 
             response.Headers["X-Total-Count"] = result.Total.ToString();
             return Results.Ok(result.Items.Select(job => job with
@@ -452,12 +453,13 @@ internal static class MediaAndQueueEndpoints
             RemoteWorkersFeature remoteWorkers,
             ReplacementCoordinator replacementCoordinator,
             QueueDispatcher dispatcher,
+            TimeProvider clock,
             CancellationToken cancellationToken) =>
         {
             var queueSettings = await settingsStore.GetQueueSettingsAsync(cancellationToken);
             var availability = await WorkerAvailability.ResolveAsync(
                 db, queueSettings.RemoteWorkersEnabled, remoteWorkers, DateTimeOffset.UtcNow, cancellationToken);
-            var result = await JobQueries.QueryAsync(db, new JobQuery { Id = id }, cancellationToken, availability);
+            var result = await JobQueries.QueryAsync(db, new JobQuery { Id = id }, cancellationToken, availability, clock);
             return result.Items.FirstOrDefault() is { } job
                 ? Results.Ok(job with
                 {
