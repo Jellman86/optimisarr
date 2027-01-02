@@ -434,6 +434,12 @@ public sealed class QualityScoreService(
             // would hide a real content shift, and decoding three probes would add no evidence.
             return "0";
         }
+        if (context.DistortedIsCutClip && context.DistortedStartSeconds is not > 0)
+        {
+            // A cut clip starts at its own first picture, so the builder ignores any shift and
+            // all three probes would run the same command.
+            return "0";
+        }
         if (TimelineAlignmentProbe.FrameSeconds(context.ReferenceFrameRate) is not { } frameSeconds)
         {
             return null;
