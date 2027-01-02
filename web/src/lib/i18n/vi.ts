@@ -1460,7 +1460,7 @@ filter_all: 'Tất cả ({count})',
     encoder_mode: 'Chế độ bộ mã hoá',
     encoder_mode_tip: 'Tự động ưu tiên bộ mã hoá phần cứng khi có, rồi quay về CPU. Chế độ CPU cũng áp dụng cho worker từ xa: chúng cũng dùng bộ mã hoá CPU của mình. Cài đặt → Hệ thống → Công cụ cho biết GPU của bạn hỗ trợ những gì.',
     cpu_threads: 'Giới hạn luồng CPU',
-    cpu_threads_tip: 'Được truyền cho FFmpeg dưới dạng -threads cho mỗi tác vụ. 0 để FFmpeg tự quyết.',
+    cpu_threads_tip: "Được truyền cho FFmpeg dưới dạng -threads cho mỗi tác vụ trên máy chủ này. Cũng giới hạn số ảnh mà siêu phân giải bằng AI lưu cùng lúc. 0 là không giới hạn. Không ảnh hưởng đến worker.",
     scan_interval: 'Chu kỳ quét thư viện',
     scan_interval_tip:
       'Tần suất quét lại mọi thư viện đang bật để tìm tệp mới hoặc thay đổi (và chúng được thăm dò lại). Việc quét rất nhẹ — nó bỏ qua tệp không thay đổi. Việc tự động đưa tệp của mỗi thư viện vào hàng đợi và chạy được đặt theo từng thư viện (theo khung giờ tự tối ưu của thư viện đó).',

@@ -17,7 +17,8 @@ public sealed record RemoteSuperResolutionFinish(IReadOnlyList<string> Arguments
 /// <see cref="WorkerProtocol"/>. The engine's command is never sent: the worker builds it from the
 /// engine, model, scale and options named here, with its own binary, its own models and the device it
 /// proved. <see cref="TileSize"/> and <see cref="ThreadSpec"/> are null while the server has no setting
-/// for them, which leaves both at the engine's defaults.</para>
+/// for them: the tile size then stays at the engine's default, and the worker chooses the threads to
+/// suit its own processors.</para>
 /// </summary>
 public sealed record RemoteSuperResolutionAssignment(
     string Engine,

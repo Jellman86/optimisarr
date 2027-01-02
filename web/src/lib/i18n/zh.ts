@@ -1337,7 +1337,7 @@ export const zh: Messages = {
     encoder_mode: "编码器模式",
     encoder_mode_tip: 'Auto 更喜欢硬件编码器（如果可用），然后回退到 CPU。CPU 模式也适用于远程 Worker：它们也会使用其 CPU 编码器。在“设置 → 系统 → 工具”中可查看 GPU 支持的内容。',
     cpu_threads: "CPU 线程上限",
-    cpu_threads_tip: "作为每个任务的 -threads 参数传递给 FFmpeg。0 表示由 FFmpeg 决定线程数。",
+    cpu_threads_tip: "作为 -threads 传递给 FFmpeg，用于此服务器上的每个任务。它也限制 AI 超分辨率同时保存的图片数量。0 表示不设限制。不影响工作节点。",
     scan_interval: "媒体库扫描间隔",
     scan_interval_tip: "重新扫描每个启用的媒体库以查找新文件或更改的文件（并且重新探测它们）的频率。扫描的成本很低——它会跳过未更改的文件。每个媒体库的文件自动排队并运行的时间是按媒体库（其自动优化窗口）设置的。",
     hours: "小时",
