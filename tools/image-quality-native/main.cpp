@@ -434,8 +434,14 @@ int main(int argc, char** argv) {
     try {
         Require(argc == 3, "Usage: optimisarr-image-quality original candidate");
         return Measure(std::filesystem::path(argv[1]), std::filesystem::path(argv[2]));
-    } catch (const std::exception& error) {
+    } catch (const std::runtime_error& error) {
+        // Not std::exception: parts of libjxl are built without RTTI and leave a private copy of its
+        // type in this binary. macOS compares types by address, so the catch would never match and
+        // every refusal would end in a crash report.
         std::fprintf(stderr, "%s\n", error.what());
+        return 1;
+    } catch (...) {
+        std::fputs("Image quality could not be measured.\n", stderr);
         return 1;
     }
 }

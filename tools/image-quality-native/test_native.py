@@ -115,7 +115,9 @@ class NativeImageQualityTests(unittest.TestCase):
 
     def measure(self, success=True):
         result = subprocess.run([TOOL, str(self.reference), str(self.candidate)], capture_output=True, text=True, timeout=30)
-        self.assertEqual(result.returncode == 0, success, result.stderr)
+        # A refusal ends with its reason and exit code 1. Any other code means the tool crashed.
+        self.assertEqual(result.returncode, 0 if success else 1, result.stderr)
+        self.assertNotIn('terminating', result.stderr)
         if success:
             value = json.loads(result.stdout)
             self.assertEqual(value['metric'], 'ssimulacra2')
