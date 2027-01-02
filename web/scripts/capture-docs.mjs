@@ -187,7 +187,7 @@ try {
  specialJob=f.imageQualityJob;await page.route('**/api/jobs?*',route=>json(route,[f.imageQualityJob]));await page.route('**/api/jobs',route=>json(route,[f.imageQualityJob]));
  await go(`/queue/${f.imageQualityJob.id}`);await expect(page.getByRole('region',{name:'Image quality report',exact:true})).toBeVisible();await shot('image-quality-report','[aria-label="Image quality report"]')
  await go('/libraries/3/configure/audio');await expect(page.locator('[data-audio-encoding-preset]')).toBeVisible();await shot('audio-encoding-presets','[data-setting-row]:has([data-audio-encoding-preset])')
- await expect(page.locator('#lib-audio-quality-limit')).toHaveValue('0.005');await shot('audio-quality-settings','#library-audio-quality')
+ await expect(page.locator('#library-audio-quality input[type=range]')).toHaveValue('2');await shot('audio-quality-settings','#library-audio-quality')
  specialJob=f.audioGatedJob;await page.route('**/api/jobs?*',route=>json(route,[f.audioGatedJob]));await page.route('**/api/jobs',route=>json(route,[f.audioGatedJob]));
  await go(`/queue/${f.audioGatedJob.id}`);await expect(page.getByRole('region',{name:'Audio quality report',exact:true})).toContainText('Blocked');await shot('audio-gate','[aria-label="Audio quality report"]')
 
@@ -202,8 +202,8 @@ try {
  await shot('job-compare','[data-job-compare]');
  specialJob=null;
  await page.route('**/api/libraries',route=>json(route,f.libraries.map(library=>library.id===1?{...library,
-   soundtrackQualityReportingEnabled:true,soundtrackQualityGateEnabled:true,maximumSoundtrackQualityDistance:0.005}:library)));
- await go('/libraries/1/configure/audio');await expect(page.locator('#lib-soundtrack-quality-limit')).toHaveValue('0.005');
+   soundtrackQualityReportingEnabled:true,soundtrackQualityGateEnabled:true,maximumSoundtrackQualityDistance:0.002}:library)));
+ await go('/libraries/1/configure/audio');await expect(page.locator('#library-soundtrack-quality input[type=range]')).toHaveValue('2');
  await shot('soundtrack-quality-settings','#library-soundtrack-quality');
  await page.unroute('**/api/jobs?*');await page.unroute('**/api/jobs');await page.unroute('**/api/libraries');queueStatus=f.playbackQueue
  await page.reload()
