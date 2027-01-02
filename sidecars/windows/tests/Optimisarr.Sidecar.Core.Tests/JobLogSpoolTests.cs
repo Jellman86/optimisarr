@@ -67,15 +67,21 @@ public sealed class JobLogSpoolTests : IDisposable
     }
 
     [Theory]
-    [InlineData(HttpStatusCode.ServiceUnavailable, 1)]
-    [InlineData(HttpStatusCode.Unauthorized, 1)]
-    [InlineData(HttpStatusCode.NotFound, 0)]
-    [InlineData(HttpStatusCode.Gone, 0)]
-    [InlineData(HttpStatusCode.BadRequest, 0)]
-    public async Task Lines_are_kept_only_while_the_server_might_still_take_them(HttpStatusCode answer, int files)
+    [InlineData(HttpStatusCode.ServiceUnavailable, "worker.log.unavailable", 1)]
+    [InlineData(HttpStatusCode.Unauthorized, "worker.credential.invalid", 1)]
+    [InlineData(HttpStatusCode.NotFound, "worker.lease.notFound", 0)]
+    // A proxy answers for a container that is restarting, and knows nothing of the lease.
+    [InlineData(HttpStatusCode.NotFound, null, 1)]
+    [InlineData(HttpStatusCode.Gone, null, 1)]
+    [InlineData(HttpStatusCode.Gone, "worker.log.closed", 0)]
+    [InlineData(HttpStatusCode.Forbidden, "workers.disabled", 1)]
+    [InlineData(HttpStatusCode.Forbidden, "worker.lease.notHolder", 0)]
+    [InlineData(HttpStatusCode.BadRequest, "worker.log.invalid", 0)]
+    public async Task Lines_are_kept_only_while_the_server_might_still_take_them(HttpStatusCode answer, string? code, int files)
     {
         var client = Client();
         _server.Status = answer;
+        _server.Reply = code is null ? "<html><body><h1>404 Not Found</h1></body></html>" : $$"""{"code":"{{code}}","error":"No."}""";
         using (client.Log.Open(Guid.NewGuid(), Pairing.Credential)) JobLogWriter.Say("encode", "x");
         await Send(client);
 

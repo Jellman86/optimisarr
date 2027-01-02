@@ -625,8 +625,8 @@ public sealed class SidecarClient(HttpClient http, JobLogSpool? log = null, Devi
                 if (response.IsSuccessStatusCode || response.StatusCode is HttpStatusCode.BadRequest or HttpStatusCode.RequestEntityTooLarge)
                     // Lines the server cannot read will be no better next time, and must not hold up the rest.
                     Log.Sent(batch);
-                else if (response.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.Gone
-                    || response.StatusCode == HttpStatusCode.Forbidden && await CodeAsync(response, bounded.Token) == "worker.lease.notHolder")
+                // Only in the server's own words: a proxy has an answer of its own while the server behind it restarts.
+                else if (await CodeAsync(response, bounded.Token) is "worker.lease.notFound" or "worker.lease.notHolder" or "worker.log.closed")
                     Log.Discard(batch.LeaseId);
                 else return;
             }
@@ -657,7 +657,9 @@ public sealed class SidecarClient(HttpClient http, JobLogSpool? log = null, Devi
                 using var response = await http.SendAsync(request, bounded.Token);
                 if (response.IsSuccessStatusCode || response.StatusCode is HttpStatusCode.BadRequest or HttpStatusCode.RequestEntityTooLarge)
                     DeviceLog.Sent(batch);
-                else if (response.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.MethodNotAllowed)
+                // A server without this address answers with the status alone. A page or a sentence comes from a proxy.
+                else if (response.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.MethodNotAllowed
+                    && (await response.Content.ReadAsByteArrayAsync(bounded.Token)).Length == 0)
                 {
                     DeviceLog.MarkUnsupported();
                     return;
