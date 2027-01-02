@@ -1438,7 +1438,7 @@ export const pl: Messages = {
     encoder_mode: 'Tryb kodera',
     encoder_mode_tip: 'Auto preferuje koder sprzętowy, gdy jest dostępny, a w razie braku przełącza się na CPU. Tryb CPU dotyczy również zdalnych węzłów roboczych: one także używają kodera CPU. Strona Ustawienia → System → Narzędzia pokazuje możliwości Twojego GPU.',
     cpu_threads: 'Limit wątków CPU',
-    cpu_threads_tip: 'Przekazywany do FFmpeg jako -threads dla każdego zadania. 0 pozwala FFmpeg zdecydować samodzielnie.',
+    cpu_threads_tip: "Przekazywany do FFmpeg jako -threads dla każdego zadania na tym serwerze. Ogranicza też, ile obrazów naraz zapisuje superskalowanie AI. 0 nie ustawia limitu. Nie dotyczy zdalnych węzłów roboczych.",
     scan_interval: 'Interwał skanowania bibliotek',
     scan_interval_tip: 'Jak często każda włączona biblioteka jest ponownie skanowana pod kątem nowych lub zmienionych plików (które są ponownie analizowane). Skanowanie jest lekkie — pomija niezmienione pliki. Czas automatycznego kolejkowania i uruchamiania ustawia się osobno dla każdej biblioteki.',
     hours: 'godz.',
@@ -2322,7 +2322,6 @@ export const pl: Messages = {
   },
   settingRow: {
     more: 'Więcej o tym',
-    less: 'Mniej',
     reset: 'Przywróć',
     changed_by_you: 'Zmienione przez Ciebie',
     from_preset: 'Z profilu {preset}',

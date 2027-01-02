@@ -110,6 +110,14 @@ public sealed class SuperResolutionJobRunnerTests : IDisposable
     }
 
     [Fact]
+    public async Task The_engine_is_told_to_save_pictures_on_half_of_this_machines_processors()
+    {
+        var (_, server) = await RunAsync(engine: "tell-threads");
+
+        Assert.Contains($"started with threads 1:2:{Math.Clamp(Environment.ProcessorCount / 2, 2, 8)}", Failure(server));
+    }
+
+    [Fact]
     public async Task Running_out_of_working_space_is_reported_as_capacity_and_not_as_a_bad_file()
     {
         var (outcome, server) = await RunAsync(free: () => WorkerScratchBudget.WorkerSuperResolutionReserveBytes + 1);

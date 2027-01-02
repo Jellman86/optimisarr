@@ -1359,7 +1359,7 @@ queue_desc: 'Combien de tâches sont lancées, quel encodeur est utilisé, et qu
 encoder_mode: 'Mode encodeur',
 encoder_mode_tip: 'Auto privilégie un encodeur matériel quand disponible, puis bascule sur le CPU. Le mode CPU s’applique aussi aux workers distants : ils utilisent eux aussi leur encodeur CPU. Paramètres → Système → Outils indique les capacités de votre GPU.',
 cpu_threads: 'Limite de threads CPU',
-cpu_threads_tip: 'Transmis à FFmpeg comme -threads pour chaque tâche. 0 laisse FFmpeg décider.',
+    cpu_threads_tip: "Transmis à FFmpeg comme -threads pour chaque tâche sur ce serveur. Limite aussi le nombre d’images que la super-résolution par IA enregistre à la fois. 0 ne fixe aucune limite. Les workers ne sont pas concernés.",
 scan_interval: 'Intervalle de scan de la médiathèque',
 scan_interval_tip:
   "Fréquence de scan de chaque médiathèque activée pour détecter les nouveaux fichiers ou changements (qui sont ensuite analysés). Le scan est rapide — il ignore les fichiers inchangés. Enrôlement automatique des fichiers et la fenêtre d’optimisation automatique sont réglés par médiathèque.",
@@ -2262,7 +2262,6 @@ segment_only: 'segment uniquement',
   },
   settingRow: {
     more: "En savoir plus",
-    less: "Moins",
     reset: "Réinitialiser",
     changed_by_you: "Modifié par vous",
     from_preset: "De {preset}",

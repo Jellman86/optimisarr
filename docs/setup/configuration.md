@@ -227,7 +227,7 @@ the former global policy into each existing library so behaviour does not change
 |---|---|
 | Library scan interval | Rescans every enabled library at the configured interval (one hour by default), the only scheduling control in global settings. Scanning also runs once at startup. A Sonarr or Radarr [import webhook](../integrations/media-servers.md#import-webhook) picks up an imported file straight away instead. |
 | Primary media slots | Bounds video encodes and full container media verification. Audio/image work can use a free slot. Advanced workload lanes provide independent extra audio/image and strict sidecar-evidence capacity. |
-| CPU threads | Limits FFmpeg CPU usage where applicable. |
+| CPU threads | Limits FFmpeg CPU usage where applicable, and how many pictures AI upscaling saves at once on this server. Workers are not affected. |
 | Work-disk threshold | Prevents new starts when `/work` is too full. |
 | Encoder mode | Auto, CPU, NVIDIA NVENC, Intel QSV, or VA-API. CPU is a software-encoding policy and also binds remote workers: they use their proved CPU encoder, and a worker that proved none is not offered video re-encodes. A vendor mode names this server's GPU family only; workers then use the best hardware they proved, as under Auto. |
 | Hardware decoding | Uses GPU decode with hardware encoders when possible, including eligible SDR VMAF passes. Runtime failures fall back to CPU decode, and a below-floor accelerated VMAF result is confirmed in software before rejection. |
@@ -284,7 +284,7 @@ when a setting changes the picture, renames files, removes tracks or deletes ori
 number of days.
 
 Each setting has a sentence that is always visible, and **More about this** opens a longer
-explanation in the page. A tag on the row means the setting, as set now, changes the picture or
+explanation over the page. A tag on the row means the setting, as set now, changes the picture or
 removes tracks. A control that cannot apply stays in view, disabled, with the reason and where to
 change it: for example a bitrate cap under Intel Quick Sync, the schedule while **Optimise
 automatically** is off, or AI upscaling while it is off in Settings.
