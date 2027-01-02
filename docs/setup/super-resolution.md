@@ -54,15 +54,23 @@ means for one minute of 24 fps video:
 
 | Engine and model | Upscale | Intel Arrow Lake integrated GPU | NVIDIA RTX 4070 |
 |---|---|---|---|
-| Real-CUGAN `mixed` | 1080p, 2× | about 6 s (2.5 hours) | not measured |
+| Real-CUGAN `mixed` | 1080p, 2× | about 6 s (2.5 hours) | about 0.3 s (8 minutes) |
+| Real-ESRGAN `animevideov3` | 1080p, 2× | not measured | about 0.2 s (4 minutes) |
 | Real-ESRGAN `animevideov3` | 720p, 2× | about 2.5 s (1 hour) | about 1.2 s (30 minutes) |
 | Real-ESRGAN `animevideov3` | 720p, 4× | about 3.5 s (1.5 hours) | about 1.3 s (30 minutes) |
 | Real-ESRGAN `x4plus anime` | 720p, 4× | about 21 s (8 hours) | about 2.7 s (1 hour) |
 | Real-ESRGAN `x4plus` | 720p, 4× | about 66 s (26 hours) | about 7 s (3 hours) |
 
-The Real-ESRGAN figures come from short runs on synthetic frames, with the engine started for each
-run, so treat them as a guide. Time grows with the source's size. `x4plus` is impractical on an
-integrated GPU for anything but short files. Plan for long jobs, and try a short file first.
+The 1080p figures for the RTX 4070 come from whole 17-second film clips, from reading to encoding, on
+a PC with 16 processor threads. The other Real-ESRGAN figures come from short runs on synthetic
+frames, with the engine started for each run, so they look slower than a real film. Treat them all as
+a guide. Time grows with the source's size. `x4plus` is impractical on an integrated GPU for anything
+but short files. Plan for long jobs, and try a short file first.
+
+Compressing a 4K picture takes a processor core about half a second, so the engine saves its pictures on
+half of the processor threads (at least two, at most eight). Results larger than 4K use fewer, to limit
+memory; at 4K, eight pictures at once take about 300 MB more than two. On the server, the **CPU thread
+limit** setting counts here too. Workers use half of their own processor threads.
 
 ## Turn it on
 

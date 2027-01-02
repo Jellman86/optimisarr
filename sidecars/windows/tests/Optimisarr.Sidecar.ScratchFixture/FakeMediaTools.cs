@@ -15,7 +15,7 @@ internal static class FakeMediaTools
     public static async Task<int> RunAsync(string[] args, CancellationToken token)
     {
         string? After(string option) => Array.IndexOf(args, option) is >= 0 and var at && at + 1 < args.Length ? args[at + 1] : null;
-        if (After("-o") is { } output) return await UpscaleAsync(After("-i")!, output, After("-m")!, int.Parse(After("-s")!, CultureInfo.InvariantCulture), After("-g"), token);
+        if (After("-o") is { } output) return await UpscaleAsync(After("-i")!, output, After("-m")!, int.Parse(After("-s")!, CultureInfo.InvariantCulture), After("-g"), After("-j"), token);
         if (args.Contains("1:t?"))
         {
             await File.WriteAllTextAsync(args[^1], await File.ReadAllTextAsync(After("-i")!, token) + "+attachments", token);
@@ -44,12 +44,13 @@ internal static class FakeMediaTools
         return 0;
     }
 
-    private static async Task<int> UpscaleAsync(string input, string output, string models, int scale, string? gpu, CancellationToken token)
+    private static async Task<int> UpscaleAsync(string input, string output, string models, int scale, string? gpu, string? threads, CancellationToken token)
     {
         await Console.Error.WriteLineAsync("[0 Fixture GPU]  queueC=0[1]  queueG=0[1]");
         var note = Path.Combine(models, "behaviour");
         var behaviour = File.Exists(note) ? await File.ReadAllTextAsync(note, token) : "";
         if (behaviour == "crash") { await Console.Error.WriteLineAsync("vkQueueSubmit failed -4"); return 255; }
+        if (behaviour == "tell-threads") { await Console.Error.WriteLineAsync($"started with threads {threads ?? "of its own choice"}"); return 255; }
         if (behaviour == "hang")
         {
             // Renamed into place, because Windows refuses to share a file that is still being written.

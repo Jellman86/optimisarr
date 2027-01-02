@@ -1396,7 +1396,7 @@ filter_all: 'Tutti ({count})',
     encoder_mode: 'Modalità encoder',
     encoder_mode_tip: 'Auto privilegia un encoder hardware quando disponibile, altrimenti usa la CPU. La modalità CPU si applica anche ai worker remoti: usano anch’essi il loro encoder CPU. In Impostazioni → Sistema → Strumenti trovi cosa supporta la tua GPU.',
     cpu_threads: 'Limite thread CPU',
-    cpu_threads_tip: 'Passato a FFmpeg come -threads per ogni lavoro. 0 lascia decidere a FFmpeg.',
+    cpu_threads_tip: "Passato a FFmpeg come -threads per ogni lavoro su questo server. Limita anche quante immagini la super-risoluzione IA salva insieme. 0 non pone limiti. I worker non sono interessati.",
     scan_interval: 'Intervallo scansione libreria',
     scan_interval_tip:
       "Ogni quanto ciascuna libreria abilitata viene riesaminata per cercare file nuovi o modificati (che vengono analizzati di nuovo). La scansione è economica: salta i file invariati. Il momento in cui i file vengono accodati ed eseguiti automaticamente si imposta per ogni libreria tramite la relativa finestra di ottimizzazione automatica.",

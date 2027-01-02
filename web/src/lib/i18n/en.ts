@@ -1499,7 +1499,7 @@ filter_all: 'All ({count})',
     encoder_mode: 'Encoder mode',
     encoder_mode_tip: 'Auto prefers a hardware encoder when available, then falls back to CPU. CPU mode also applies to remote workers: they use their CPU encoder too. Settings → System → Tools shows what your GPU supports.',
     cpu_threads: 'CPU thread limit',
-    cpu_threads_tip: 'Passed to FFmpeg as -threads for each job. 0 lets FFmpeg decide.',
+    cpu_threads_tip: "Passed to FFmpeg as -threads for each job on this server. It also limits how many pictures AI super-resolution saves at once. 0 sets no limit. Workers are not affected.",
     scan_interval: 'Library scan interval',
     scan_interval_tip:
       "How often every enabled library is rescanned for new or changed files (and they are reprobed). Scanning is cheap — it skips unchanged files. When each library's files are auto-enqueued and run is set per library (its auto-optimise window).",

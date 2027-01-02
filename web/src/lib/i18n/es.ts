@@ -1399,7 +1399,7 @@ queue_desc: 'Cuántos trabajos se ejecutan, qué hace la codificación y cuándo
 encoder_mode: 'Modo de codificador',
 encoder_mode_tip: 'Auto prefiere un codificador por hardware cuando está disponible y, si no, usa CPU. El modo CPU también se aplica a los workers remotos: también usan su codificador por CPU. En Ajustes → Sistema → Herramientas verás lo que admite tu GPU.',
 cpu_threads: 'Límite de hilos de CPU',
-cpu_threads_tip: 'Se pasa a FFmpeg como -threads para cada trabajo. 0 deja que FFmpeg decida.',
+    cpu_threads_tip: "Se pasa a FFmpeg como -threads en cada trabajo de este servidor. También limita cuántas imágenes guarda a la vez la superresolución con IA. 0 no pone límite. No afecta a los workers.",
 scan_interval: 'Intervalo de escaneo de biblioteca',
 scan_interval_tip:
   "Con qué frecuencia se vuelve a escanear cada biblioteca habilitada para buscar archivos nuevos o modificados (y analizarlos de nuevo). El escaneo es económico: omite los archivos sin cambios. El momento en que los archivos se encolan y ejecutan automáticamente se configura por biblioteca mediante su ventana de optimización automática.",

@@ -1405,7 +1405,7 @@ filter_all: 'Alle ({count})',
     encoder_mode: 'Encoder-Modus',
     encoder_mode_tip: 'Auto bevorzugt einen Hardware-Encoder, sofern verfügbar, und weicht dann auf die CPU aus. Der CPU-Modus gilt auch für entfernte Worker: Sie verwenden ebenfalls ihren CPU-Encoder. Unter Einstellungen → System → Werkzeuge sehen Sie, was Ihre GPU unterstützt.',
     cpu_threads: 'CPU-Thread-Limit',
-    cpu_threads_tip: 'Wird FFmpeg als -threads für jede Aufgabe übergeben. 0 überlässt die Entscheidung FFmpeg.',
+    cpu_threads_tip: "Wird FFmpeg für jede Aufgabe auf diesem Server als -threads übergeben. Begrenzt auch, wie viele Bilder die KI-Superauflösung gleichzeitig speichert. 0 setzt keine Grenze. Worker sind nicht betroffen.",
     scan_interval: 'Scan-Intervall der Bibliothek',
     scan_interval_tip:
       'Wie oft jede aktivierte Bibliothek auf neue oder geänderte Dateien erneut gescannt wird (und diese erneut analysiert werden). Scannen ist günstig — unveränderte Dateien werden übersprungen. Wann die Dateien jeder Bibliothek automatisch eingereiht und ausgeführt werden, wird pro Bibliothek festgelegt (deren Auto-Optimierungs-Fenster).',
