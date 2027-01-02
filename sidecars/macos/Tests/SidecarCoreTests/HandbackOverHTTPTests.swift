@@ -86,6 +86,97 @@ struct JobOverHTTPTests {
         #expect(server.count("/result/offset") == 1)
     }
 
+    /// A server that answers as `answer` says and otherwise takes the upload in one part.
+    private func uploadServer(_ answer: @escaping @Sendable (String, Int) -> LoopbackServer.Reply?) async throws -> LoopbackServer {
+        try await LoopbackServer { asked, before in
+            if let reply = answer(asked, before) { return reply }
+            if asked.hasSuffix("/source") { return originalReply }
+            if asked.hasSuffix("/result/offset") { return .json(200, #"{"bytes":0}"#) }
+            if asked.hasPrefix("PATCH") { return .json(200, #"{"bytes":15}"#) }
+            return asked.hasSuffix("/complete") ? .json(202, #"{"jobId":12,"bytes":15,"candidateSha256":"x"}"#) : .noContent
+        }
+    }
+
+    @Test("an upload that lost its place carries on from what the server holds")
+    func uploadThatLostItsPlace() async throws {
+        let root = temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        // A restart cuts the first part off after five bytes, and the server is still away when asked how many it has.
+        let server = try await uploadServer { asked, before in
+            if asked.hasSuffix("/result/offset"), before > 0 { return before == 1 ? .proxyPage(502) : .json(200, #"{"bytes":5}"#) }
+            guard asked.hasPrefix("PATCH"), before < 2 else { return nil }
+            return before == 0 ? .proxyPage(502) : .conflict("worker.result.offsetMismatch", args: #"{"bytes":5}"#)
+        }
+        defer { server.stop() }
+
+        let outcome = await runner(root).execute(videoJob(), pairing: pairing(server)) { _ in }
+
+        #expect(outcome == .delivered(jobId: 12, bytes: 15))
+        #expect(server.count("/result") == 3)
+    }
+
+    @Test("a file the server is busy with is waited for, and the finished encode is kept", arguments: ["/result", "/result/complete"])
+    func busyFileIsWaitedFor(call: String) async throws {
+        let root = temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let server = try await uploadServer { asked, before in
+            asked.hasSuffix(call) && before < 3 ? .conflict("dedupe.reserved") : nil
+        }
+        defer { server.stop() }
+
+        let outcome = await runner(root).execute(videoJob(), pairing: pairing(server)) { _ in }
+
+        #expect(outcome == .delivered(jobId: 12, bytes: 15))
+        #expect(server.count(call) == 4)
+    }
+
+    @Test("a file the server never lets go of is not waited for without end", arguments: ["/result", "/result/complete"])
+    func busyFileIsGivenUp(call: String) async throws {
+        let root = temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let server = try await uploadServer { asked, _ in asked.hasSuffix(call) ? .conflict("dedupe.reserved") : nil }
+        defer { server.stop() }
+
+        let outcome = await runner(root).execute(videoJob(), pairing: pairing(server)) { _ in }
+
+        guard case .released = outcome else { Issue.record("expected the job to be handed back, got \(outcome)"); return }
+        #expect((2...JobRunner.maxChunkFailures + 1).contains(server.count(call)))
+        #expect(server.count("/release") == 1)
+    }
+
+    @Test("a refusal that waiting cannot change hands the job back at once", arguments: [
+        ("/result/offset", "worker.result.uploadChanged"), ("/result", "worker.result.budgetUnavailable"),
+        ("/result", "worker.result.evidenceMissing"), ("/result", "worker.result.attemptEnded"),
+        ("/result", "worker.result.jobNotLeased"), ("/result/complete", "worker.result.uploadChanged")])
+    func finalRefusalHandsBack(call: String, code: String) async throws {
+        let root = temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let server = try await uploadServer { asked, _ in asked.hasSuffix(call) ? .conflict(code) : nil }
+        defer { server.stop() }
+
+        let outcome = await runner(root).execute(videoJob(), pairing: pairing(server)) { _ in }
+
+        #expect(outcome == .released(jobId: 12, reason: "The server's own reason."))
+        #expect(server.count(call) == 1)
+        #expect(server.count("/release") == 1)
+    }
+
+    @Test("a server that refuses the same place again and again ends the delivery",
+          arguments: ["worker.result.offsetMismatch", "worker.result.uploadChanged"])
+    func samePlaceRefused(code: String) async throws {
+        let root = temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        // What a server that lost the part it held says for good. Each try sends up to 64 MB.
+        let server = try await uploadServer { asked, _ in asked.hasPrefix("PATCH") ? .conflict(code, args: #"{"bytes":0}"#) : nil }
+        defer { server.stop() }
+
+        let outcome = await runner(root).execute(videoJob(), pairing: pairing(server)) { _ in }
+
+        guard case .released = outcome else { Issue.record("expected the job to be handed back, got \(outcome)"); return }
+        #expect((2...5).contains(server.count("/result")))
+        #expect(server.count("/release") == 1)
+    }
+
     @Test("one clock covers every stage, so a job ends once the server has been away for as long as it holds one")
     func stagesShareOneClock() async throws {
         let root = temporaryFolder()

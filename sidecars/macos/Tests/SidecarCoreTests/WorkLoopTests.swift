@@ -383,7 +383,7 @@ final class FakeWorkerServer: HTTPTransport, @unchecked Sendable {
                     throw SidecarError.transferFailed(reason: "connection reset")
                 }
                 guard offset == Int64(staged.count) else {
-                    let body = Data("{\"error\":\"offset\",\"details\":{\"bytes\":\(staged.count)}}".utf8)
+                    let body = Data(#"{"code":"worker.result.offsetMismatch","error":"offset","args":{"bytes":\#(staged.count)}}"#.utf8)
                     return (body, response(request, 409))
                 }
                 staged.append(request.httpBody ?? Data())

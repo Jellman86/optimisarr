@@ -18,6 +18,10 @@ final class LoopbackServer: @unchecked Sendable {
         static func proxyPage(_ status: Int) -> Reply {
             Reply(status: status, type: "text/html", body: Data("<html><body><h1>\(status)</h1></body></html>".utf8))
         }
+        /// A refusal in the server's own words. Its program-readable values are under `args`.
+        static func conflict(_ code: String, args: String = "null") -> Reply {
+            json(409, #"{"code":"\#(code)","error":"The server's own reason.","args":\#(args),"details":null}"#)
+        }
         static let leaseRemoved = json(404, #"{"code":"worker.lease.notFound","error":"No lease with that id."}"#)
     }
 

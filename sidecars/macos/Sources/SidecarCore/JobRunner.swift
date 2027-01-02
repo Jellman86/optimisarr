@@ -668,6 +668,9 @@ public struct JobRunner: WorkExecutor {
     /// How many times a chunk may fail before the delivery is given up.
     static let maxChunkFailures = 20
 
+    /// How often the server may send this Mac back to ask for its place without holding more than it ever did.
+    static let maxUploadStalls = 3
+
     /// Bounded retry count for HTTP 507 storage-full responses before handing the lease back via
     /// `/capacity-unavailable` so partial staging is released and concurrent uploads cannot deadlock.
     static let maxStorageFullFailures = 5
@@ -807,6 +810,8 @@ public struct JobRunner: WorkExecutor {
 
         var failures = 0
         var storageFailures = 0
+        var furthest = offset
+        var stalls = 0
         while offset < size {
             try Task.checkCancellation()
             try handle.seek(toOffset: UInt64(offset))
@@ -820,9 +825,18 @@ public struct JobRunner: WorkExecutor {
                     leaseId: assignment.leaseId, offset: offset, chunk: chunk)
                 storageFailures = 0
                 progress(offset, size)
-            } catch let SidecarError.uploadOffsetMismatch(serverHolds) {
+            } catch let SidecarError.uploadMoved(reason) {
                 // The server is the authority on what arrived; carry on from its number.
-                offset = serverHolds
+                offset = try await persisting {
+                    try await client.uploadOffset(
+                        serverAddress: pairing.serverAddress, credential: pairing.credential, leaseId: assignment.leaseId)
+                }
+                stalls = offset > furthest ? 0 : stalls + 1
+                furthest = max(furthest, offset)
+                guard stalls < Self.maxUploadStalls else {
+                    throw SidecarError.deliveryRefused(reason: "The server keeps refusing the next part of the finished file. \(reason)")
+                }
+                if stalls > 0 { try await sleep(Double(stalls) * 2) }
             } catch let SidecarError.storageFull(reason) {
                 storageFailures += 1
                 guard storageFailures < Self.maxStorageFullFailures else {
@@ -1638,7 +1652,8 @@ public struct JobRunner: WorkExecutor {
         case let .transferFailed(reason): return reason
         case let .deliveryRefused(reason): return reason
         case let .storageFull(reason): return reason
-        case let .uploadOffsetMismatch(serverHolds): return "The upload lost its place; the server holds \(serverHolds) bytes."
+        case let .uploadMoved(reason): return reason
+        case let .fileBusy(reason): return reason
         default: return "\(error)"
         }
     }

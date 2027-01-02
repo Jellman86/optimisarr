@@ -992,12 +992,11 @@ public final class SidecarSession: ObservableObject {
             return .pairingFailed(reason: "The server replied unexpectedly (HTTP \(status)).")
         case let .unreachable(description):
             return .pairingFailed(reason: description)
-        case let .leaseLost(reason), let .transferFailed(reason), let .deliveryRefused(reason), let .storageFull(reason):
+        case let .leaseLost(reason), let .transferFailed(reason), let .deliveryRefused(reason), let .storageFull(reason),
+             let .uploadMoved(reason), let .fileBusy(reason):
             // Job-time errors never reach pairing or check-in, but the mapping stays total so a
             // new case cannot be forgotten silently.
             return .unreachable(reason: reason)
-        case let .uploadOffsetMismatch(serverHolds):
-            return .unreachable(reason: "The upload lost its place; the server holds \(serverHolds) bytes.")
         }
     }
 }

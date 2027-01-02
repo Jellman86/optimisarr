@@ -37,8 +37,11 @@ public enum SidecarError: Error, Equatable, Sendable {
     /// A source or candidate transfer did not complete.
     case transferFailed(reason: String)
 
-    /// The server holds a different number of bytes than this side believed; resume from there.
-    case uploadOffsetMismatch(serverHolds: Int64)
+    /// The server holds more or less of the upload than this side believed; ask it where to carry on.
+    case uploadMoved(reason: String)
+
+    /// Another operation on the server has the file for a moment.
+    case fileBusy(reason: String)
 
     /// The server declined the delivered candidate; the reason is its own sentence.
     case deliveryRefused(reason: String)
@@ -60,11 +63,11 @@ public extension SidecarError {
         }
     }
 
-    /// Whether the same request may be answered a little later: the server was away, or a proxy in
-    /// front of it answered in its place.
+    /// Whether the same request may be answered a little later: the server was away, a proxy in
+    /// front of it answered in its place, or another operation there has the file for a moment.
     var mayPass: Bool {
         switch self {
-        case .unreachable, .transferFailed: return true
+        case .unreachable, .transferFailed, .fileBusy: return true
         case let .unexpectedResponse(status): return status >= 500 || [404, 408, 429].contains(status)
         default: return false
         }
@@ -781,6 +784,8 @@ public struct SidecarClient: Sendable {
                 let bytes = (body["bytes"] as? NSNumber)?.int64Value
             else { throw SidecarError.unexpectedResponse(status: 200) }
             return bytes
+        case 409:
+            throw Self.uploadConflict(data)
         case 413:
             throw SidecarError.deliveryRefused(reason: Self.message(data) ?? "The candidate exceeds the server's upload byte budget.")
         case 507:
@@ -791,7 +796,7 @@ public struct SidecarClient: Sendable {
     }
 
     /// Appends one chunk at the offset the server holds. Returns the server's new offset, or
-    /// throws `uploadOffsetMismatch` naming the real offset when the two sides disagree.
+    /// throws `uploadMoved` when the two sides disagree about it.
     public func uploadChunk(
         serverAddress: String, credential: String, leaseId: String, offset: Int64, chunk: Data
     ) async throws -> Int64 {
@@ -809,12 +814,7 @@ public struct SidecarClient: Sendable {
             else { throw SidecarError.unexpectedResponse(status: 200) }
             return bytes
         case 409:
-            if let body = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-               let details = body["details"] as? [String: Any],
-               let bytes = (details["bytes"] as? NSNumber)?.int64Value {
-                throw SidecarError.uploadOffsetMismatch(serverHolds: bytes)
-            }
-            throw SidecarError.leaseLost(reason: Self.message(data) ?? "That lease is no longer this worker's.")
+            throw Self.uploadConflict(data)
         case 413:
             throw SidecarError.deliveryRefused(reason: Self.message(data) ?? "The candidate exceeds the server's upload byte budget.")
         case 507:
@@ -850,12 +850,25 @@ public struct SidecarClient: Sendable {
                 throw SidecarError.unexpectedResponse(status: 202)
             }
             return DeliveryReceipt(jobId: jobId, bytes: bytes, candidateSha256: hash)
+        case 409 where code(data) == "dedupe.reserved":
+            throw uploadConflict(data)
         case 400, 409, 413:
             throw SidecarError.deliveryRefused(reason: message(data) ?? "The server declined the candidate.")
         case 507:
             throw SidecarError.storageFull(reason: message(data) ?? "The server's staging storage lacks free space for this candidate.")
         case let status:
             throw refusal(status, data)
+        }
+    }
+
+    /// What a 409 about an upload means. The server may still hold the job for this Mac after any of them, so
+    /// none is read as a lost lease, which would leave the job waiting for a worker that has given it up.
+    private static func uploadConflict(_ data: Data) -> SidecarError {
+        let reason = message(data) ?? "The server declined the candidate."
+        switch code(data) {
+        case "dedupe.reserved": return .fileBusy(reason: reason)
+        case "worker.result.offsetMismatch", "worker.result.uploadChanged": return .uploadMoved(reason: reason)
+        default: return .deliveryRefused(reason: reason)
         }
     }
 
