@@ -63,6 +63,8 @@ test('the size the server goes by is named, for the files it applies to', () => 
   assert.match(line('files', { mediaType: 'Music', trimAudioSilence: true, trimSilenceWithoutConverting: true }).text, /^All audio files\./)
   assert.match(line('files', { mediaType: 'Other' }).text,
     /^Only video files over 200 MB\. Only audio files over 4(\.0)? MB\. Only image files over 200(\.0)? KB\./)
+  // Track cleanup only ever touches video, so a mixed library says nothing about sizes for the rest.
+  assert.equal(line('files', { mediaType: 'Other', ruleProfile: 'TrackCleanup' }).text.match(/audio|image/), null)
 })
 
 test('counts are shown when the saved rules have been resolved', () => {

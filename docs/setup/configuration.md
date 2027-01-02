@@ -1176,8 +1176,9 @@ irreplaceable media and `/config`.
 ## Excluded folders and names
 
 **Libraries → Configure → Which files → Exclude paths** skips every file, video, music or photo, with
-one of these words in its folder or name, such as `Extras` or `Samples`. Put one on each line. Capital
-letters make no difference. The candidate list shows which word matched.
+this text anywhere in its folder or name. Put one on each line, such as `Extras` or `Samples`. Parts of
+words match too: `live` also skips a folder called `Oliver`, while `Live/` does not. Capital letters make
+no difference. The candidate list shows which text matched.
 
 ## Excluded files
 

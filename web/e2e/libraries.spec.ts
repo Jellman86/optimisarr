@@ -768,6 +768,16 @@ test('the smallest file size is offered where it is used, with the size a blank 
   }
 })
 
+test('clearing the smallest file size saves none, so the size the blank box shows applies', async ({ page }) => {
+  await mockLibraries(page, { ...library, mediaType: 'Film', minFileSizeBytes: 500 * 1024 * 1024 })
+  await page.goto('/#/libraries/1/configure/files')
+  await expect(page.locator('#lib-minsize')).toHaveValue('500')
+  await page.locator('#lib-minsize').fill('')
+  const saved = savedRequest(page)
+  await page.getByRole('button', { name: 'Save', exact: true }).click()
+  expect((await saved).postDataJSON()).toMatchObject({ minFileSizeBytes: null })
+})
+
 test('every control has one home, on the page for its topic, for every media kind', async ({ page }) => {
   await mockLibraries(page)
   await page.goto('/#/libraries/1/configure/files')

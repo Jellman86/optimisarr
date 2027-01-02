@@ -174,11 +174,13 @@ function filesLine(library: SaveLibrary, { m, locale, preset, counts }: SummaryC
   const encodes = encodesVideo(library)
   const minimums: (readonly [kind: string, bytes: number])[] = []
   if (video) minimums.push([s.kind_video, library.ruleProfile === 'TrackCleanup' ? 0 : library.minFileSizeBytes ?? preset?.minFileSizeBytes ?? 0])
-  if (library.mediaType === 'Music' || library.mediaType === 'Other') {
+  // Track cleanup leaves the music and photos of a mixed library alone.
+  const mixed = library.mediaType === 'Other' && library.ruleProfile !== 'TrackCleanup'
+  if (library.mediaType === 'Music' || mixed) {
     const trimsSmallFiles = library.trimAudioSilence && library.trimSilenceWithoutConverting
     minimums.push([s.kind_audio, trimsSmallFiles ? 0 : MIN_AUDIO_BYTES])
   }
-  if (library.mediaType === 'Photo' || library.mediaType === 'Other') minimums.push([s.kind_image, MIN_IMAGE_BYTES])
+  if (library.mediaType === 'Photo' || mixed) minimums.push([s.kind_image, MIN_IMAGE_BYTES])
   const sentences = minimums.map(([kind, bytes]) => bytes > 0
     ? fill(s.files_over, { kind, size: formatSize(bytes) })
     : fill(s.files_all, { kind }))
