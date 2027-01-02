@@ -36,10 +36,6 @@ final class StubTransport: HTTPTransport, @unchecked Sendable {
         return HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: nil)!
     }
 
-    func upload(_ request: URLRequest, fromFile file: URL) async throws -> (Data, HTTPURLResponse) {
-        try await send(request)
-    }
-
     var sentJSON: [String: Any] {
         guard
             let body = lastRequest?.httpBody,
@@ -286,7 +282,6 @@ struct HeartbeatTests {
                 return (data, response)
             }
             func download(_ request: URLRequest, to destination: URL) async throws -> HTTPURLResponse { fatalError() }
-            func upload(_ request: URLRequest, fromFile file: URL) async throws -> (Data, HTTPURLResponse) { fatalError() }
         }
 
         let spool = DeviceLogSpool(directory: dir)

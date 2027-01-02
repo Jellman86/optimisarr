@@ -781,26 +781,15 @@ public struct JobRunner: WorkExecutor {
     }
 
     /// Delivers the candidate in chunks the server confirms, resuming from whatever it holds
-    /// after a failure; a server that predates resumable delivery gets the whole file at once.
+    /// after a failure.
     private func deliver(
         _ assignment: Assignment, pairing: StoredPairing, candidate: URL,
         sourceSha256: String, candidateSha256: String,
         progress: @escaping @Sendable (Int64, Int64) -> Void
     ) async throws -> DeliveryReceipt {
-        guard var offset = try await persisting({
+        var offset = try await persisting {
             try await client.uploadOffset(
                 serverAddress: pairing.serverAddress, credential: pairing.credential, leaseId: assignment.leaseId)
-        }) else {
-            // An older server takes the whole file in one request, so there is nothing to count
-            // along the way; the bar fills when it lands.
-            let receipt = try await persisting {
-                try await client.deliver(
-                    serverAddress: pairing.serverAddress, credential: pairing.credential,
-                    leaseId: assignment.leaseId, file: candidate,
-                    sourceSha256: sourceSha256, candidateSha256: candidateSha256)
-            }
-            progress(receipt.bytes, receipt.bytes)
-            return receipt
         }
 
         let size = (try? FileManager.default.attributesOfItem(atPath: candidate.path)[.size] as? NSNumber)?.int64Value ?? 0

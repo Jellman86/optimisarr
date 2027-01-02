@@ -579,7 +579,6 @@ private final class NativeLeaseFixture: HTTPTransport, @unchecked Sendable {
         return (Data(), HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: nil)!)
     }
     func download(_ request: URLRequest, to destination: URL) async throws -> HTTPURLResponse { try await send(request).1 }
-    func upload(_ request: URLRequest, fromFile file: URL) async throws -> (Data, HTTPURLResponse) { try await send(request) }
 }
 
 private final class NativeInterruptionFixture: HTTPTransport, @unchecked Sendable {
@@ -601,5 +600,4 @@ private final class NativeInterruptionFixture: HTTPTransport, @unchecked Sendabl
             httpVersion: nil, headerFields: nil)!)
     }
     func download(_ request: URLRequest, to destination: URL) async throws -> HTTPURLResponse { try await send(request).1 }
-    func upload(_ request: URLRequest, fromFile file: URL) async throws -> (Data, HTTPURLResponse) { try await send(request) }
 }

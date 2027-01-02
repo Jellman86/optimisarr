@@ -33,10 +33,9 @@ server has confirmed it is eligible under the configured policy — asks for wor
    loudness measurements. Missing or invalid evidence fails that strict assignment; it does not
    trigger server-side verification. With strict verification disabled, the server retains its
    normal verification and measurement fallback.
-6. **Deliver.** The candidate is hashed and uploaded with both hashes in resumable 64 MB chunks
-   (or one request for an older server). The server validates the evidence against the received
-   bytes, applies its safety rules and owns replacement and quarantine. Nothing is replaced from
-   this Mac, ever.
+6. **Deliver.** The candidate is hashed and uploaded with both hashes in resumable 64 MB chunks.
+   The server validates the evidence against the received bytes, applies its safety rules and owns
+   replacement and quarantine. Nothing is replaced from this Mac, ever.
 
 
 Full videos keeping their original frame rate require matching source/candidate decoded-picture

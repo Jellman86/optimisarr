@@ -36,10 +36,6 @@ private final class LogServer: HTTPTransport, @unchecked Sendable {
     func download(_ request: URLRequest, to destination: URL) async throws -> HTTPURLResponse {
         throw URLError(.unsupportedURL)
     }
-
-    func upload(_ request: URLRequest, fromFile file: URL) async throws -> (Data, HTTPURLResponse) {
-        try await send(request)
-    }
 }
 
 @Suite("This Mac's part of a job's log")
