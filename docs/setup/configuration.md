@@ -1020,7 +1020,8 @@ budget, including container bytes and expanded payloads; JPEG/WebP profiles are
 limited to 4 MiB each. Dimensions must be at least 8 by 8 and at most 26
 megapixels (covering modern 24 MP smartphone photos). Valid EXIF orientations 1
 through 8 are normalised upright before comparison, and sRGB as well as valid SDR
-RGB ICC profiles such as Apple Display P3 are qualified via lcms2. HEIC/HEIF
+RGB ICC profiles such as Apple Display P3 (also the older one in photos from earlier
+iPhones) are qualified via lcms2. HEIC/HEIF
 originals are decoded to temporary lossless 8-bit PNGs with their ICC profile
 preserved and EXIF stripped for scoring. Animation, resizing, HDR (PQ/HLG),
 CMYK, higher bit depths, and malformed or ambiguous metadata remain unavailable.
@@ -1251,6 +1252,13 @@ after a confirmation; it does not bypass the retention window or dry-run protect
 
 Cleanup retention is not a backup policy; retain independent backups of
 irreplaceable media and `/config`.
+
+## Excluded folders and names
+
+**Libraries → Configure → Which files → Exclude paths** skips every file, video, music or photo, with
+this text anywhere in its folder or name. Put one on each line, such as `Extras` or `Samples`. Parts of
+words match too: `live` also skips a folder called `Oliver`, while `Live/` does not. Capital letters make
+no difference. The candidate list shows which text matched.
 
 ## Excluded files
 

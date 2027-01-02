@@ -56,6 +56,7 @@ test('Vietnamese library summaries, playback lines, titles, and dates format cle
     audioTargetCodec: 'aac',
     audioBitrateKbps: 128,
     downmixToStereo: false,
+    minFileSizeBytes: 0,
   }
   const summary = summariseLibrary(
     { ...newLibraryDefaults(), name: 'Phim', path: '/media/movies', mediaType: 'Film' },

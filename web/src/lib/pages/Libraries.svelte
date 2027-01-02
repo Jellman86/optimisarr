@@ -618,7 +618,7 @@
   })
   const placements: WorkPlacement[] = ['Anywhere', 'LocalOnly', 'PreferWorker', 'WorkerOnly']
   // Edited in MB for friendliness; converted to bytes on save.
-  let minSizeMb = $state<number | ''>('')
+  let minSizeMb = $state<number | '' | null>('')
   // The same-codec re-encode threshold is edited in GB (these are "massive" files) and stored as bytes.
   let sameCodecGb = $state<number | ''>('')
   const DEFAULT_SAME_CODEC_GB = 20
@@ -1414,9 +1414,9 @@
   function payload(): SaveLibrary {
     return {
       ...form,
-      minFileSizeBytes: minSizeMb === '' ? null : Math.round(Number(minSizeMb) * BYTES_PER_MB),
-      reencodeSameCodecAboveBytes: sameCodecGb === '' ? null : Math.round(Number(sameCodecGb) * BYTES_PER_GB),
       // A number input that is cleared reads as null, and one never typed in as ''; both are none.
+      minFileSizeBytes: minSizeMb === '' || minSizeMb == null ? null : Math.round(Number(minSizeMb) * BYTES_PER_MB),
+      reencodeSameCodecAboveBytes: sameCodecGb === '' ? null : Math.round(Number(sameCodecGb) * BYTES_PER_GB),
       minimumTrackRemovalSavingPercent: form.minimumTrackRemovalSavingPercent == null || String(form.minimumTrackRemovalSavingPercent) === ''
         ? null : Number(form.minimumTrackRemovalSavingPercent),
       minimumTrackRemovalSavingBytes: trackSavingGb === '' || trackSavingGb == null ? null : Math.round(Number(trackSavingGb) * BYTES_PER_GB),
@@ -1764,9 +1764,10 @@
   </ConfigSection>
 
   <ConfigSection id="library-selection" title={i18n.m.libraryEditor.picks_title} description={i18n.m.libraryEditor.picks_intro}>
-    {#if !isTrackCleanupProfile}
+    <!-- Music and photos have a fixed size of their own, so the setting would do nothing for them. -->
+    {#if showVideoOptions && !isTrackCleanupProfile}
       <SettingRow label={i18n.m.libraries.min_file_size} sentence={i18n.m.libraries.min_file_size_tip} controlId="lib-minsize">
-        <input id="lib-minsize" class="input" type="number" min="0" placeholder={i18n.m.libraryEditor.preset_minimum} bind:value={minSizeMb} />
+        <input id="lib-minsize" class="input" type="number" min="0" placeholder={presetRaw ? String(presetRaw.minFileSizeBytes / BYTES_PER_MB) : ''} bind:value={minSizeMb} />
       </SettingRow>
     {/if}
     {#if showVideoOptions && trackSavingApplies(form)}

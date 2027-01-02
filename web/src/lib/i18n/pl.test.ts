@@ -56,6 +56,7 @@ test('Polish library summaries, playback lines, titles, and dates format cleanly
     audioTargetCodec: 'aac',
     audioBitrateKbps: 128,
     downmixToStereo: false,
+    minFileSizeBytes: 0,
   }
   const summary = summariseLibrary(
     { ...newLibraryDefaults(), name: 'Filmy', path: '/media/movies', mediaType: 'Film' },
