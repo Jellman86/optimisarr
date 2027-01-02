@@ -36,7 +36,7 @@ public sealed class JobRunner(
     PerceptualJobRuntime? perceptual = null, Guid? accountedOwner = null,
     Action<bool, bool>? reportNativeRetirement = null, NativeScratchScope? accountingScope = null,
     Action<int, byte[]>? publishArtwork = null, WorkerSuperResolution? superResolution = null, Func<long?>? freeScratchBytes = null, TimeSpan? leaseLifetime = null,
-    TimeSpan? retryPause = null, Func<string, CancellationToken, Task<string>>? hash = null)
+    TimeSpan? retryPause = null, Func<string, CancellationToken, Task<string>>? hash = null, TimeSpan? stoppingLimit = null)
 {
     /// <summary>How often new log lines go to the server, so a job can be followed as it runs.</summary>
     private static readonly TimeSpan LogInterval = TimeSpan.FromSeconds(3);
@@ -44,6 +44,9 @@ public sealed class JobRunner(
     /// <summary>How long the server holds a job for a worker it cannot hear from.</summary>
     private readonly TimeSpan _leaseLifetime = leaseLifetime ?? Optimisarr.Core.Workers.WorkerLease.Duration;
     private readonly TimeSpan _retryPause = retryPause ?? ServerRetry.DefaultPause;
+
+    /// <summary>Half of what a stopping session waits for its jobs, so their files are removed in that time too.</summary>
+    private readonly TimeSpan _stoppingLimit = stoppingLimit ?? TimeSpan.FromSeconds(10);
     private readonly Func<string, CancellationToken, Task<string>> _hash = hash ?? JobTransfer.HashAsync;
 
     /// <summary>When the server last confirmed each lease. It outlasts a stage, so a new one does not start the count again.</summary>
@@ -222,6 +225,8 @@ public sealed class JobRunner(
                     pairing, assignment, firstStep, scratch, source, cancellationToken);
                 if (settled.Arguments is not { Count: > 0 } chosen)
                 {
+                    // As for an encode: a tool that ended along with its worker says nothing about the file.
+                    cancellationToken.ThrowIfCancellationRequested();
                     await HandBackAsync(assignment, () => client.ReleaseAsync(pairing, assignment.LeaseId, CancellationToken.None), cancellationToken);
                     return new JobOutcome(assignment.JobId, false, settled.Reason ?? "The search chose no quality.");
                 }
@@ -351,6 +356,11 @@ public sealed class JobRunner(
             await HandBackAsync(assignment, () => client.ReleaseForInterruptionAsync(pairing, assignment.LeaseId, CancellationToken.None), cancellationToken);
             return new(assignment.JobId, false, "Native work was interrupted; the server acknowledged the hand-back.");
         }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            await HandBackWhileStoppingAsync(pairing, assignment);
+            throw;
+        }
         catch (SidecarException exception) when (exception.CapacityBlocked)
         {
             // Server staging storage or local capacity is exhausted; hand the lease back via
@@ -432,6 +442,8 @@ public sealed class JobRunner(
 
         if (!result.Succeeded)
         {
+            // Ctrl+C and a Windows shutdown end FFmpeg too, which says nothing about the file.
+            cancellationToken.ThrowIfCancellationRequested();
             await HandBackAsync(assignment, () => client.ReleaseAfterFailureAsync(pairing, assignment.LeaseId,
                 $"FFmpeg exited with code {result.ExitCode}.\n{result.ErrorTail}", CancellationToken.None), cancellationToken);
             return new JobOutcome(assignment.JobId, false,
@@ -519,6 +531,8 @@ public sealed class JobRunner(
         }
         if (result.ExitCode == 0) return null;
 
+        // As for an encode: a tool that ended along with its worker says nothing about the file.
+        cancellationToken.ThrowIfCancellationRequested();
         var problem = result.Error ?? "Super-resolution failed.";
         if (result.OutOfSpace && upscaled == 0)
         {
@@ -1024,6 +1038,23 @@ public sealed class JobRunner(
     /// <summary>Hands the job back while the server could still be holding it, which is counted from when the lease was last heard of.</summary>
     private Task HandBackAsync(Assignment assignment, Func<Task> release, CancellationToken stopping) =>
         ServerRetry.HandBackAsync(release, stopping, _leaseLifetime - SinceHeard(assignment), _retryPause);
+
+    /// <summary>
+    /// Hands the job back because this worker is stopping, which is no opinion about the file. It is asked only
+    /// once: without an answer the server takes the job back by itself when the lease ends.
+    /// </summary>
+    private async Task HandBackWhileStoppingAsync(StoredPairing pairing, Assignment assignment)
+    {
+        using var limit = new CancellationTokenSource(_stoppingLimit);
+        try
+        {
+            await client.ReleaseForInterruptionAsync(pairing, assignment.LeaseId, limit.Token);
+        }
+        catch (Exception problem) when (problem is HttpRequestException or OperationCanceledException or IOException)
+        {
+            JobLogWriter.Say("connection", $"The job could not be handed back, so the server holds it until its lease ends: {problem.Message}", JobLogLevel.Warning);
+        }
+    }
 
     private TimeSpan SinceHeard(Assignment assignment) =>
         _lastHeard.TryGetValue(assignment.LeaseId, out var heard) ? Stopwatch.GetElapsedTime(heard) : TimeSpan.Zero;

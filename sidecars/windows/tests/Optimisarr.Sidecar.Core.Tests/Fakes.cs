@@ -214,6 +214,9 @@ internal sealed class FakeMeasuringTranscoder(
     /// <summary>How long an encode takes, so a test can outlast a lease renewal interval.</summary>
     public TimeSpan EncodeTakes { get; init; }
 
+    /// <summary>Runs as each FFmpeg starts.</summary>
+    public Action? Starting { get; init; }
+
     public long? SizeBudgetExceededAtBytes { get; init; }
     public OutputSizeBudget? LastSizeBudget { get; private set; }
 
@@ -228,6 +231,7 @@ internal sealed class FakeMeasuringTranscoder(
         Arguments = arguments;
         AllRuns.Add(arguments);
         Executables.Add(ffmpeg);
+        Starting?.Invoke();
         encodedSeconds?.Report(12.5);
 
         if (EncodeTakes > TimeSpan.Zero)

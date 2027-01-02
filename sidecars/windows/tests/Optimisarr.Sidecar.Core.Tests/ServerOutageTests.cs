@@ -39,12 +39,12 @@ public sealed class ServerOutageTests : IDisposable
         MaxCandidateBytes: maximum, MinCandidateBytes: minimum);
 
     private JobRunner Runner(int exitCode = 0, TimeSpan? leaseLifetime = null, Func<string, CancellationToken, Task<string>>? hash = null,
-        TimeSpan? retryLimit = null)
+        TimeSpan? retryLimit = null, TimeSpan encodeTakes = default, TimeSpan? stoppingLimit = null, Action? encodeStarts = null)
     {
         var http = new HttpClient(new Arrivals(_server, path => _arriving(path)));
         var pause = TimeSpan.FromMilliseconds(1);
         return new JobRunner(new SidecarClient(http), new JobTransfer(http, pause, retryLimit: retryLimit), new FakeMeasuringTranscoder(exitCode, errorTail: "No space on the encoder")
-            { WriteVmafLogs = true }, Path.Combine(_scratch, "ffmpeg"), _scratch, () => null, leaseLifetime: leaseLifetime, retryPause: pause, hash: hash);
+            { WriteVmafLogs = true, EncodeTakes = encodeTakes, Starting = encodeStarts }, Path.Combine(_scratch, "ffmpeg"), _scratch, () => null, leaseLifetime: leaseLifetime, retryPause: pause, hash: hash, stoppingLimit: stoppingLimit);
     }
 
     private int Calls(string path) => _server.Calls.Count(call => call.EndsWith(path, StringComparison.Ordinal));
@@ -296,6 +296,73 @@ public sealed class ServerOutageTests : IDisposable
     }
 
     [Fact]
+    public async Task A_worker_stopped_during_an_encode_hands_the_job_back_and_says_nothing_against_it()
+    {
+        using var stopping = new CancellationTokenSource(TimeSpan.FromMilliseconds(500));
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Task.Run(() => Runner(encodeTakes: TimeSpan.FromMinutes(5)).RunAsync(Pairing(), Job(), stopping.Token))
+            .WaitAsync(TimeSpan.FromSeconds(20)));
+
+        // A release is counted as this worker refusing the file, and makes its next offer wait.
+        Assert.Equal(1, Calls("/interrupted"));
+        Assert.Equal(0, Calls("/release"));
+        Assert.Empty(Directory.GetDirectories(_scratch));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task An_encoder_that_ends_because_the_worker_is_stopping_is_not_a_failure_of_the_file(bool search)
+    {
+        // Ctrl+C and a Windows shutdown reach FFmpeg as well, so it can be gone before its worker ends it.
+        using var stopping = new CancellationTokenSource();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Runner(exitCode: 255, encodeStarts: stopping.Cancel)
+            .RunAsync(Pairing(), Job(search: search), stopping.Token).WaitAsync(TimeSpan.FromSeconds(20)));
+
+        Assert.Equal(1, Calls("/interrupted"));
+        Assert.Equal(0, Calls("/release"));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_stopping_worker_asks_a_server_that_is_away_only_once_and_then_ends(bool silently)
+    {
+        _server.Away["/interrupted"] = int.MaxValue;
+        if (silently) _arriving = path => path.EndsWith("/interrupted", StringComparison.Ordinal) ? Task.Delay(Timeout.Infinite) : Task.CompletedTask;
+        using var stopping = new CancellationTokenSource(TimeSpan.FromMilliseconds(500));
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Task.Run(() => Runner(encodeTakes: TimeSpan.FromMinutes(5), stoppingLimit: TimeSpan.FromMilliseconds(300)).RunAsync(Pairing(), Job(), stopping.Token))
+            .WaitAsync(TimeSpan.FromSeconds(20)));
+
+        Assert.Equal(silently ? 0 : 1, Calls("/interrupted"));
+        Assert.Empty(Directory.GetDirectories(_scratch));
+    }
+
+    [Theory]
+    [InlineData("/size-budget-exceeded")]
+    [InlineData("/size-budget-undershot")]
+    public async Task A_verdict_on_its_way_when_the_worker_stops_still_arrives(string call)
+    {
+        // Lost, the same hours would be spent again to reach the same answer.
+        using var stopping = new CancellationTokenSource();
+        _arriving = async path =>
+        {
+            if (!path.EndsWith(call, StringComparison.Ordinal)) return;
+            await stopping.CancelAsync();
+            await Task.Delay(200);
+        };
+        var job = call == "/size-budget-exceeded" ? Job(maximum: 1) : Job(minimum: 1_000_000);
+
+        var outcome = await Runner().RunAsync(Pairing(), job, stopping.Token).WaitAsync(TimeSpan.FromSeconds(20));
+
+        Assert.Equal(1, Calls(call));
+        Assert.Equal(0, Calls("/interrupted"));
+        Assert.Contains("byte", outcome.Detail);
+    }
+
+    [Fact]
     public async Task A_lease_the_server_ends_stops_the_wait_for_an_answer()
     {
         _server.Away["/verification"] = int.MaxValue;
@@ -396,7 +463,7 @@ public sealed class ServerOutageTests : IDisposable
     {
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
-            await arriving(request.RequestUri!.AbsolutePath);
+            await arriving(request.RequestUri!.AbsolutePath).WaitAsync(cancellationToken);
             return await base.SendAsync(request, cancellationToken);
         }
     }
