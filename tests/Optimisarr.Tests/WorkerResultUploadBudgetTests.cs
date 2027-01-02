@@ -1727,6 +1727,166 @@ public sealed partial class WorkerResultUploadTests
         Assert.True(Directory.Exists(stagingDir), "Cleanup must not prune an empty work directory that is reserved by another active encode.");
     }
 
+    [Fact]
+    public async Task Single_shot_streaming_upload_hitting_507_midstream_releases_lease_after_five_refusals()
+    {
+        await EnableRemoteWorkers();
+        using var worker = await PairWorker("Single-shot midstream 507");
+        var source = new byte[4 * 1024 * 1024];
+        Array.Fill(source, (byte)0x14);
+        await QueueJobWithSourceAsync(source, requireSizeReduction: true);
+        var (leaseId, sourceHash) = await ClaimAndFetch(worker);
+        var (final, _) = await DeliveryPathsAsync(leaseId);
+        var workDir = Path.GetDirectoryName(final)!;
+        var uploadOptions = _api.Services.GetRequiredService<WorkerUploadOptions>();
+        var originalProbe = uploadOptions.AvailableFreeSpace;
+        var candidate = new byte[2 * 1024 * 1024];
+        Array.Fill(candidate, (byte)0x25);
+        var midstreamProbes = 0;
+
+        try
+        {
+            // Simulate a staging disk with room for chunk 1 (1 MiB) above the reserve, but not
+            // chunk 2 once chunk 1's bytes are sitting on disk.
+            uploadOptions.AvailableFreeSpace = _ =>
+            {
+                var stagedOnDisk = Directory.Exists(workDir)
+                    ? Directory.GetFiles(workDir, "*.partial").Sum(path => new FileInfo(path).Length)
+                    : 0L;
+                if (stagedOnDisk >= 1024 * 1024)
+                {
+                    Interlocked.Increment(ref midstreamProbes);
+                }
+                return SettingsStore.DefaultMinFreeDiskBytes + (1536L * 1024) - stagedOnDisk;
+            };
+
+            for (var attempt = 1; attempt <= 5; attempt++)
+            {
+                using var request = StreamingUpload(leaseId, candidate, sourceHash);
+                request.Headers.TransferEncodingChunked = true;
+                using var refused = await worker.SendAsync(request);
+                Assert.Equal(HttpStatusCode.InsufficientStorage, refused.StatusCode);
+            }
+
+            Assert.Equal(5, midstreamProbes);
+
+            // Attempt 6 must observe the released lease rather than looping forever on 507.
+            using var afterCapRequest = StreamingUpload(leaseId, candidate, sourceHash);
+            afterCapRequest.Headers.TransferEncodingChunked = true;
+            using var afterCap = await worker.SendAsync(afterCapRequest);
+            Assert.Equal(HttpStatusCode.Conflict, afterCap.StatusCode);
+            var error = await afterCap.Content.ReadFromJsonAsync<JsonElement>();
+            Assert.Equal("worker.lease.notHeld", error.GetProperty("code").GetString());
+
+            using var scope = _api.Services.CreateScope();
+            var db = scope.ServiceProvider.GetRequiredService<OptimisarrDbContext>();
+            var lease = await db.JobLeases.AsNoTracking()
+                .Include(l => l.Job)
+                .SingleAsync(l => l.Id == Guid.Parse(leaseId));
+            Assert.Equal(LeaseState.Released, lease.State);
+            Assert.Equal(LeaseEndReason.CapacityUnavailable, lease.EndReason);
+            Assert.Equal(JobStatus.Queued, lease.Job!.Status);
+            Assert.Null(lease.ResultUploadPath);
+            if (Directory.Exists(workDir))
+            {
+                Assert.Empty(Directory.GetFiles(workDir, "*.partial"));
+            }
+        }
+        finally
+        {
+            uploadOptions.AvailableFreeSpace = originalProbe;
+        }
+    }
+
+    [Fact]
+    public async Task Resumable_chunk_write_still_clears_consecutive_507_refusal_counter()
+    {
+        await EnableRemoteWorkers();
+        using var worker = await PairWorker("Resumable 507 reset");
+        await QueueAJob();
+        var (leaseId, _) = await ClaimAndFetch(worker);
+        var (_, staging) = await DeliveryPathsAsync(leaseId);
+        var uploadOptions = _api.Services.GetRequiredService<WorkerUploadOptions>();
+        var originalProbe = uploadOptions.AvailableFreeSpace;
+
+        try
+        {
+            uploadOptions.AvailableFreeSpace = _ => SettingsStore.DefaultMinFreeDiskBytes - 1;
+            for (var attempt = 0; attempt < 4; attempt++)
+            {
+                using var refused = await worker.SendAsync(Chunk(leaseId, CandidateBytes[..256], 0));
+                Assert.Equal(HttpStatusCode.InsufficientStorage, refused.StatusCode);
+            }
+
+            // Durable resumable progress clears the consecutive refusal counter.
+            uploadOptions.AvailableFreeSpace = originalProbe;
+            (await worker.SendAsync(Chunk(leaseId, CandidateBytes[..256], 0))).EnsureSuccessStatusCode();
+            Assert.Equal(256, new FileInfo(staging).Length);
+
+            uploadOptions.AvailableFreeSpace = _ => SettingsStore.DefaultMinFreeDiskBytes - 1;
+            for (var attempt = 0; attempt < 4; attempt++)
+            {
+                using var refused = await worker.SendAsync(Chunk(leaseId, CandidateBytes[256..512], 256));
+                Assert.Equal(HttpStatusCode.InsufficientStorage, refused.StatusCode);
+            }
+
+            using var scope = _api.Services.CreateScope();
+            var lease = await scope.ServiceProvider.GetRequiredService<OptimisarrDbContext>()
+                .JobLeases.AsNoTracking().Include(l => l.Job).SingleAsync(l => l.Id == Guid.Parse(leaseId));
+            Assert.Equal(LeaseState.Held, lease.State);
+            Assert.Equal(JobStatus.Leased, lease.Job!.Status);
+        }
+        finally
+        {
+            uploadOptions.AvailableFreeSpace = originalProbe;
+        }
+    }
+
+    [Fact]
+    public async Task Requeuing_a_lease_after_consecutive_507_refusals_updates_job_UpdatedAt()
+    {
+        await EnableRemoteWorkers();
+        using var worker = await PairWorker("507 requeue UpdatedAt");
+        await QueueAJob();
+        var (leaseId, sourceHash) = await ClaimAndFetch(worker);
+        var staleUpdatedAt = DateTimeOffset.UtcNow.AddMinutes(-15);
+        using (var seedScope = _api.Services.CreateScope())
+        {
+            var db = seedScope.ServiceProvider.GetRequiredService<OptimisarrDbContext>();
+            var lease = await db.JobLeases.Include(l => l.Job).SingleAsync(l => l.Id == Guid.Parse(leaseId));
+            lease.Job!.UpdatedAt = staleUpdatedAt;
+            await db.SaveChangesAsync();
+        }
+
+        var uploadOptions = _api.Services.GetRequiredService<WorkerUploadOptions>();
+        var originalProbe = uploadOptions.AvailableFreeSpace;
+        var before = DateTimeOffset.UtcNow;
+
+        try
+        {
+            uploadOptions.AvailableFreeSpace = _ => SettingsStore.DefaultMinFreeDiskBytes - 1;
+            for (var attempt = 1; attempt <= 5; attempt++)
+            {
+                using var refused = await worker.SendAsync(Upload(leaseId, CandidateBytes, sourceHash));
+                Assert.Equal(HttpStatusCode.InsufficientStorage, refused.StatusCode);
+            }
+
+            using var scope = _api.Services.CreateScope();
+            var lease = await scope.ServiceProvider.GetRequiredService<OptimisarrDbContext>()
+                .JobLeases.AsNoTracking().Include(l => l.Job).SingleAsync(l => l.Id == Guid.Parse(leaseId));
+            Assert.Equal(LeaseState.Released, lease.State);
+            Assert.Equal(LeaseEndReason.CapacityUnavailable, lease.EndReason);
+            Assert.Equal(JobStatus.Queued, lease.Job!.Status);
+            Assert.True(
+                lease.Job.UpdatedAt >= before,
+                $"Expected requeued job UpdatedAt ({lease.Job.UpdatedAt:O}) to be updated to at least {before:O} (was {staleUpdatedAt:O}).");
+        }
+        finally
+        {
+            uploadOptions.AvailableFreeSpace = originalProbe;
+        }
+    }
+
     private sealed class BlockingStream(TaskCompletionSource entered, Task release) : Stream
     {
         public override bool CanRead => true;

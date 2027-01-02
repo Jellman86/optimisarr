@@ -453,14 +453,15 @@ internal static partial class WorkerResultEndpoints
     {
         var loggedUnknownSpace = false;
         var availableBytes = ProbeStagingFreeSpace(uploadOptions ?? WorkerUploadOptions.Default, upload.Path, snapshot.LeaseId, logger, ref loggedUnknownSpace);
-        var (refusal, _) = await AppendUploadBufferCoreAsync(db, claims, snapshot, upload, http, settings, buffer, offset, token, availableBytes);
+        var (refusal, _) = await AppendUploadBufferCoreAsync(db, claims, snapshot, upload, http, settings, buffer, offset, token, availableBytes, singleShot: false);
         return refusal;
     }
 
     private static async Task<(IResult? Refusal, StagingSpaceDecision? SpaceRefusal)> AppendUploadBufferCoreAsync(
         OptimisarrDbContext db, FileOperationClaims claims,
         UploadSnapshot snapshot, UploadState upload, HttpRequest http, SettingsStore settings,
-        ReadOnlyMemory<byte> buffer, long offset, CancellationToken token, long? availableBytes)
+        ReadOnlyMemory<byte> buffer, long offset, CancellationToken token, long? availableBytes,
+        bool singleShot)
     {
         StagingSpaceDecision? spaceRefusal = null;
         var refusal = await WithUploadWriteAsync(db, claims, snapshot, http, settings, upload.Path, async (lease, minFreeDiskBytes) =>
@@ -489,7 +490,10 @@ internal static partial class WorkerResultEndpoints
             await file.FlushAsync(token);
             return null;
         }, token);
-        if (refusal is null)
+        // Only resumable uploads keep staged bytes across retries; a single-shot transfer that
+        // hits 507 on a later chunk discards its partial file, so clearing here would reset the
+        // consecutive-refusal cap on every attempt. Accepted single-shot uploads clear in AcceptAsync.
+        if (refusal is null && !singleShot)
         {
             ClearStorageRefusals(snapshot.LeaseId);
         }
@@ -572,7 +576,7 @@ internal static partial class WorkerResultEndpoints
                         // Probe staging free space outside the SQLite write transaction.
                         var flushAvailable = ProbeStagingFreeSpace(uploadOptions, upload.Path, snapshot.LeaseId, logger, ref loggedUnknownSpace);
                         var (flushRefusal, flushSpaceRefusal) = await AppendUploadBufferCoreAsync(db, claims, snapshot, upload, http, settings,
-                            buffer.AsMemory(0, read), offset, flushToken, flushAvailable);
+                            buffer.AsMemory(0, read), offset, flushToken, flushAvailable, singleShot: false);
                         if (flushRefusal is not null)
                         {
                             var flushStatus = (flushRefusal as IStatusCodeHttpResult)?.StatusCode;
@@ -612,7 +616,7 @@ internal static partial class WorkerResultEndpoints
             // statvfs call cannot stall unrelated control-plane writers.
             var chunkAvailable = ProbeStagingFreeSpace(uploadOptions, upload.Path, snapshot.LeaseId, logger, ref loggedUnknownSpace);
             var (refusal, spaceRefusal) = await AppendUploadBufferCoreAsync(db, claims, snapshot, upload, http, settings,
-                buffer.AsMemory(0, read), offset, token, chunkAvailable);
+                buffer.AsMemory(0, read), offset, token, chunkAvailable, singleShot);
             if (refusal is not null)
             {
                 var status = (refusal as IStatusCodeHttpResult)?.StatusCode;
@@ -910,6 +914,7 @@ internal static partial class WorkerResultEndpoints
                         if (currentJob.Status == JobStatus.Leased)
                         {
                             currentJob.Status = JobStatus.Queued;
+                            currentJob.UpdatedAt = now;
                         }
 
                         if (held is not null
