@@ -17,7 +17,7 @@
   } = $props()
 </script>
 
-<div class="rounded-lg border border-line-soft bg-sunken px-1 py-2 sm:px-2" style:--stops={stops.length}>
+<div class="rounded-lg border border-line-soft bg-sunken py-2 sm:px-2" style:--stops={stops.length}>
   <!-- The browser keeps the whole handle inside the slider, so the slider reaches half a handle past the outer dots. -->
   <div class="mx-[calc(100%/(2*var(--stops))-var(--range-thumb)/2)]">
     <input {id} type="range" min="0" max={stops.length - 1} step="1" value={selected}
