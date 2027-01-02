@@ -109,6 +109,51 @@ public sealed class IntegrationValidationEndpointTests(AdminTokenAuthEndpointTes
         Assert.Equal(before, await StoredAsync());
     }
 
+    [Theory]
+    [InlineData("https://control-\nsecret@media.example:8096")]
+    [InlineData("https://control-\rsecret@media.example:8096")]
+    [InlineData("https://control-\tsecret@media.example:8096")]
+    [InlineData("http://media.example:8096/path\ncontrol-secret")]
+    public async Task Endpoints_and_import_refuse_urls_with_embedded_control_characters(string badUrl)
+    {
+        using var client = Admin();
+        var before = await StoredAsync();
+
+        using var watcher = await client.PostAsJsonAsync("/api/activity-watchers",
+            Named(new { type = "Jellyfin", baseUrl = badUrl, apiToken = "stored-secret" }));
+        using var target = await client.PostAsJsonAsync("/api/notification-targets",
+            Named(new { type = "Webhook", url = badUrl, token = "stored-secret" }));
+        using var arr = await client.PostAsJsonAsync("/api/arr-connections",
+            Named(new { type = "Sonarr", baseUrl = badUrl, apiKey = "stored-secret" }));
+        using var imported = await client.PostAsJsonAsync("/api/settings/import", new ConfigSnapshot(
+            ConfigSnapshot.CurrentVersion, DateTimeOffset.UnixEpoch, new Dictionary<string, string>(), [],
+            [new ActivityWatcherSnapshot($"Ctrl {_mark}", "Jellyfin", badUrl, true, true)],
+            [new NotificationTargetSnapshot($"Ctrl {_mark}", "Webhook", badUrl, true, true, true)],
+            [new ArrConnectionSnapshot($"Ctrl {_mark}", "Sonarr", badUrl, true)]));
+
+        foreach (var refused in new[] { watcher, target, arr, imported })
+        {
+            Assert.Equal(HttpStatusCode.BadRequest, refused.StatusCode);
+            var body = await refused.Content.ReadAsStringAsync();
+            Assert.DoesNotContain("control-", body);
+            Assert.DoesNotContain("secret", body);
+        }
+
+        Assert.Equal(before, await StoredAsync());
+    }
+
+    [Fact]
+    public async Task Endpoints_still_accept_and_trim_outer_whitespace_around_http_urls()
+    {
+        using var client = Admin();
+        using var created = await client.PostAsJsonAsync("/api/activity-watchers",
+            Named(new { type = "Jellyfin", baseUrl = "\thttp://jellyfin:8096\r\n", apiToken = "stored-secret" }));
+
+        Assert.Equal(HttpStatusCode.Created, created.StatusCode);
+        var dto = await created.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal("http://jellyfin:8096", dto.GetProperty("baseUrl").GetString());
+    }
+
     /// <summary>Everything stored for the integrations, secrets included, so any change at all shows.</summary>
     private async Task<string> StoredAsync()
     {

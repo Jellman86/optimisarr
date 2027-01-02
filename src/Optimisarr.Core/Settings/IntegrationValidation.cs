@@ -19,14 +19,17 @@ internal static class IntegrationRules
     public const string NameRequired = "Name is required.";
 
     /// <summary>
-    /// An absolute <c>http</c> or <c>https</c> address, returned trimmed. It asks for nothing more, as
-    /// every address saved so far was held to this rule: a stricter one would refuse a backup, or an
-    /// edit to an entry, that works today.
+    /// An absolute <c>http</c> or <c>https</c> address, returned trimmed. Control characters inside
+    /// the trimmed address are refused because <see cref="Uri"/> strips tabs and line breaks
+    /// instead of failing, which would let userinfo credentials slip past log redaction. It asks
+    /// for nothing more, as every address saved so far was held to this rule: a stricter one would
+    /// refuse a backup, or an edit to an entry, that works today.
     /// </summary>
     public static bool TryReadHttpUrl(string? value, out string url)
     {
         url = value?.Trim() ?? string.Empty;
-        return Uri.TryCreate(url, UriKind.Absolute, out var uri)
+        return !url.Any(char.IsControl)
+            && Uri.TryCreate(url, UriKind.Absolute, out var uri)
             && (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps);
     }
 
