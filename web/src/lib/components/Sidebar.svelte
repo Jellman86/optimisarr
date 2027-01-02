@@ -187,7 +187,7 @@
   </div>
   </div>
 
-  <!-- One foot: theme, language, shortcuts, collapse. Ghost buttons, no strips, no rules. -->
+  <!-- One foot: theme, language, shortcuts, about, collapse. Ghost buttons, no strips, no rules. -->
   <div class="flex shrink-0 items-center gap-1 px-2.5 pt-2 pb-3.5 {railCollapsed ? 'flex-col' : 'justify-between'}">
     <button class="btn btn-ghost px-2" onclick={() => theme.toggle()} title={i18n.m.nav.toggle_theme} aria-label={i18n.m.nav.toggle_theme} aria-describedby="sidebar-theme-mode">
       <Icon name={theme.icon} class="h-5 w-5" />
@@ -200,6 +200,17 @@
         <Icon name="keyboard" class="h-5 w-5" />
       </button>
     {/if}
+    <button
+      class="btn btn-ghost px-2"
+      onclick={() => {
+        router.go('/settings/about')
+        layout.closeMobile()
+      }}
+      title={i18n.m.settings.room_about}
+      aria-label={i18n.m.settings.room_about}
+    >
+      <Icon name="info" class="h-5 w-5" />
+    </button>
     <button class="btn btn-ghost hidden px-2 md:inline-flex" onclick={() => layout.toggle()} title={collapsed ? i18n.m.nav.expand_sidebar : i18n.m.nav.collapse_sidebar} aria-label={collapsed ? i18n.m.nav.expand_sidebar : i18n.m.nav.collapse_sidebar} aria-expanded={!collapsed}>
       <svg class="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
         <path stroke-linecap="round" stroke-linejoin="round" d={collapsed ? 'M13 5l7 7-7 7M5 5l7 7-7 7' : 'M11 19l-7-7 7-7m8 14l-7-7 7-7'} />

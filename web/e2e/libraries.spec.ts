@@ -1888,6 +1888,21 @@ test('library settings stay calm: labelled media type, codec names in capitals, 
   await expect(bitrate.getByText(/Starting points for the chosen codec/)).toBeVisible()
 })
 
+test('more about a setting stays inside the window at 200% text size', async ({ page }) => {
+  await page.setViewportSize({ width: 700, height: 900 })
+  await mockLibraries(page)
+  await page.goto('/#/libraries/1/configure/video')
+  await page.addStyleTag({ content: 'html { font-size: 200% !important; }' })
+  const more = page.getByRole('button', { name: 'More about this', exact: true })
+  for (const index of [0, 1, 2, 3]) {
+    await more.nth(index).click()
+    const popover = page.locator('.more-popover:popover-open')
+    await expect(popover).toHaveCount(1)
+    await expect.poll(async () => { const box = (await popover.boundingBox())!; return box.x >= 0 && box.x + box.width <= 700 }).toBe(true)
+    await page.keyboard.press('Escape')
+  }
+})
+
 for (const [width, height] of [[1280, 720], [375, 667]] as const) {
   test(`more about a setting opens in a raised popover that moves nothing at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height })
