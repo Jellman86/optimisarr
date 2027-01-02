@@ -183,12 +183,7 @@ finally
 
 async Task<JobOutcome> RunJobAsync(StoredPairing pairing, Assignment assignment, CancellationToken ct)
 {
-    var required = assignment.RequiredScratchBytes ?? (assignment.SourceBytes is > 0 and <= long.MaxValue / 2 ? assignment.SourceBytes * 2 : long.MaxValue);
-    if (assignment.SourceBytes <= 0 || required <= 0 || FreeBytes() < required)
-    {
-        await ServerRetry.HandBackAsync(() => client.ReleaseAsync(pairing, assignment.LeaseId, CancellationToken.None), ct);
-        return new JobOutcome(assignment.JobId, false, "Insufficient scratch capacity or invalid source size.", CapacityBlocked: true);
-    }
+    if (await ArrivingJob.RefuseAsync(client, pairing, assignment, FreeBytes(), ct) is { } refused) return refused;
     dashboard.Start(assignment);
     _ = ShowArtworkAsync(pairing, assignment, ct);
     var succeeded = false;
