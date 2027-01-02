@@ -1370,7 +1370,14 @@ The release check closes that gap:
       and human-viewing calibration remain planned. Compare against the
       current SSIM and Butteraugli on photographs, edges/text, gradients, colour and alpha.
       Preserve existing SSIM choices and metadata/animation safety. Do not claim unproved
-      HDR or transparent-image fidelity from one perceptual score.
+      HDR or transparent-image fidelity from one perceptual score. Since 2 January 2027 turning the
+      gate on starts from a suggested 80, because a blank limit left people to guess. The suggestion is
+      the point where the metric's authors say most people see no difference side by side, and
+      [23 measured pictures](engineering/hardware-validation/2027-01-02-image-limits.md) show what each
+      limit takes. It can be changed before saving, the gate stays off by default, and saved limits are
+      never changed. The same measurements show that the default SSIM floor of 0.95 refuses 19 of 23
+      pictures at the default JPEG quality of 80. The page now says so. Changing either default is a
+      separate decision and has not been made.
     - **Audio direction:** Google's newer Zimtohrli is implemented for the documented
       mono/stereo coverage. Extend qualification using free speech, music,
       mixed soundtracks and stereo/5.1 fixtures with actual Opus/AAC/MP3 encodes. ViSQOL is

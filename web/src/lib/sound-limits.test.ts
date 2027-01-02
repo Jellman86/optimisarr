@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { SUGGESTED_SOUND_LIMIT, isBitrateTooLow, searchableBitrate, soundLimits, soundLimitStop, usualBitrate } from './sound-limits.ts'
+import { SUGGESTED_SOUND_LIMIT, isBitrateTooLow, searchableBitrate, soundLimits, usualBitrate } from './sound-limits.ts'
 
 test('the named limits run from strictest to most relaxed, and the suggested one is among them', () => {
   const values = soundLimits.map((limit) => limit.value)
@@ -20,14 +20,6 @@ test('a limit no conversion meets has no bitrate, and a format that was not meas
   assert.equal(usualBitrate('opus', 0.0001), null)
   assert.equal(usualBitrate('copy', 0.002), undefined)
   assert.equal(usualBitrate('constructor', 0.002), undefined)
-})
-
-test('a saved limit is shown as its named stop only when it is exactly that number', () => {
-  assert.equal(soundLimitStop(0.002), 2)
-  assert.equal(soundLimitStop(0.001), -1)
-  assert.equal(soundLimitStop(0), -1)
-  assert.equal(soundLimitStop(null), -1)
-  assert.equal(soundLimitStop(Number.NaN), -1)
 })
 
 test('a bitrate is too low only when a higher one was measured to be needed', () => {

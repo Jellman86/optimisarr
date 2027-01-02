@@ -1,9 +1,8 @@
 <script lang="ts">
-  // How close a converted soundtrack must sound to its original: named stops or a number of the
-  // operator's own, and under them what that limit takes in the codec in use.
+  // How close a converted soundtrack must sound to its original, and what that takes in the codec in use.
   import { i18n, t } from '../i18n/i18n.svelte'
-  import { AUDIBLE_SOUND_DIFFERENCE, SUGGESTED_SOUND_LIMIT, isBitrateTooLow, searchableBitrate, soundLimits, soundLimitStop, usualBitrate } from '../sound-limits'
-  import StopSlider from './StopSlider.svelte'
+  import { AUDIBLE_SOUND_DIFFERENCE, SUGGESTED_SOUND_LIMIT, isBitrateTooLow, searchableBitrate, soundLimits, usualBitrate } from '../sound-limits'
+  import QualityLimit, { type LimitHint } from './QualityLimit.svelte'
 
   let { id, value = $bindable(), codec, codecLabel, bitrate, searching, invalid, errorId }: {
     id: string
@@ -20,18 +19,7 @@
 
   const words = $derived(i18n.m.soundCheck)
   const number = $derived(new Intl.NumberFormat(i18n.locale, { maximumFractionDigits: 20 }))
-  // Custom stays chosen while its number happens to match a named stop.
-  let customChosen = $state(false)
-  const named = $derived(customChosen ? -1 : soundLimitStop(value))
-  const stops = $derived([
-    ...soundLimits.map((limit) => ({ label: words[limit.name], title: t(words.limit_value, { value: number.format(limit.value) }) })),
-    { label: i18n.m.libraries.stop_custom },
-  ])
-  const selected = $derived(named < 0 ? soundLimits.length : named)
-  const limitText = $derived(value == null || invalid ? '' : t(words.limit_value, { value: number.format(Number(value)) }))
-
-  const hint = $derived.by((): { text: string; warn?: boolean } | null => {
-    if (value == null || invalid) return null
+  const hint = $derived.by((): LimitHint | null => {
     const limit = Number(value)
     const nearest = searchableBitrate(codec, bitrate)
     if (searching && nearest !== bitrate) return { text: t(words.hint_start, { codec: codecLabel, bitrate, nearest }), warn: true }
@@ -43,28 +31,8 @@
     if (limit < soundLimits[soundLimits.length - 1].value) return { text: t(words.hint_usual, { codec: codecLabel, bitrate: usual }) }
     return { text: searching ? t(words.hint_faults_search, { codec: codecLabel }) : t(words.hint_faults, { codec: codecLabel, bitrate: usual }) }
   })
-
-  function select(index: number) {
-    customChosen = index === soundLimits.length
-    if (!customChosen) value = soundLimits[index].value
-  }
 </script>
 
-<div class="min-w-0" data-quality-limit>
-  <StopSlider id="{id}-stop" label={words.limit_label} {stops} {selected} valueText={[stops[selected].label, limitText].filter(Boolean).join(' · ')}
-    describedby="{id}-hint" onselect={select} />
-  <div class="mt-3 flex min-w-0 flex-wrap items-center gap-2">
-    <span class="text-sm font-semibold text-ink-2">{stops[selected].label}</span>
-    {#if named >= 0 && value === SUGGESTED_SOUND_LIMIT}<span class="badge tone-accent">{words.suggested}</span>{/if}
-    {#if limitText}<span class="badge tone-neutral" data-limit-value>{limitText}</span>{/if}
-  </div>
-  {#if selected === soundLimits.length}
-    <div class="mt-3 max-w-[16rem]">
-      <label class="label" for="{id}-limit">{i18n.m.libraries.stop_custom}</label>
-      <input id="{id}-limit" class="input" type="number" min="0" max="1" step="any" aria-invalid={invalid} aria-describedby="{errorId} {id}-range"
-        oninput={() => (customChosen = true)} bind:value />
-      <p id="{id}-range" class="mt-1 text-xs leading-relaxed text-ink-3">{t(words.custom_range, { low: number.format(0.0002), high: number.format(0.008) })}</p>
-    </div>
-  {/if}
-  <p id="{id}-hint" role="status" class="mt-2 text-sm leading-relaxed {hint?.warn ? 'font-medium text-warn' : 'text-ink-3'}" data-limit-hint={hint?.warn ? 'warn' : ''}>{hint?.text ?? ''}</p>
-</div>
+<QualityLimit {id} label={words.limit_label} bind:value limits={soundLimits.map((limit) => ({ value: limit.value, label: words[limit.name] }))}
+  suggested={SUGGESTED_SOUND_LIMIT} limitText={(limit) => t(words.limit_value, { value: number.format(limit) })} hints={hint ? [hint] : []}
+  custom={{ max: 1, range: t(words.custom_range, { low: number.format(0.0002), high: number.format(0.008) }) }} {invalid} {errorId} />

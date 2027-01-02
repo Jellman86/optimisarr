@@ -314,9 +314,9 @@ the selected media type:
 | Perceptual quality (VMAF) | Video re-encodes | Visually lossless for new video re-encode libraries; existing saved policies are unchanged |
 | Audio loudness drift (EBU R128) | Video and audio | Off |
 | Audio clipping (true peak) | Video and audio | Off |
-| Image SSIM | Images | On, 0.95 |
-| Image metadata | Images | On |
-| SSIMULACRA2 perceptual image quality | Supported still images | Off, no preset score |
+| Older picture check (SSIM) | Images | On, 0.95 |
+| Keep camera details and colour | Images | On |
+| Image quality (SSIMULACRA2) | Supported still images | Off; 80 is suggested when you turn it on |
 
 Enabled measurement gates fail closed. If Optimisarr cannot measure an enabled
 VMAF, loudness, true-peak, SSIM, or metadata gate, the job fails instead of
@@ -917,36 +917,93 @@ Dry-run blocks replacement and purge while allowing encoding and verification.
 
 ## Perceptual image quality reports and gates (development)
 
-This build provides independent **Image quality first** and
-**Audio quality first** controls beneath their enabled quality gates. Both start off and require
-an explicit target. Local searches test at most four settings, choose the smallest measured
+### Convert photos
+
+In a photo or mixed library, open **Images**. **Which images should be converted?** decides what the
+library touches:
+
+| New format | Only if nothing is lost | Also when a little quality is lost |
+|---|---|---|
+| JPEG (default) | Nothing. JPEG always loses a little. | PNG, BMP, HEIC and AVIF become JPEG. Images with transparency are left alone. |
+| WebP | PNG, BMP and GIF become WebP without any loss. | JPEG, HEIC and AVIF become WebP and lose a little. PNG, BMP and GIF become WebP without any loss. |
+
+JPEG with **Only if nothing is lost** is how a new photo library starts, so it converts nothing until
+you choose. The page says so. TIFF and animated images are always left alone, and photos that are
+already in the new format are not converted again. Neither are pictures under 200 KB, or pictures with
+more than 8 bits per colour. Plex does not show WebP.
+
+A converted image keeps its camera details (EXIF) and colour profile. It loses captions, ratings and
+keywords saved inside the file as XMP or IPTC. If your photo app stores those in the files, leave
+photos alone until they are carried over.
+
+**Quality number** goes from 1 to 100 and is 80 when blank. Every app counts differently, so 80 here
+is not 80 in another photo app. **Largest size** shrinks bigger images and never enlarges smaller ones.
+
+### How close must it look?
+
+**Image quality** checks how close each new image looks to the original, as VMAF does for video. It
+uses SSIMULACRA2, a model of human sight made for judging compressed images, where 100 means
+identical. It starts on **Nothing**. What should it do?
+
+- **Nothing**: images are not compared this way.
+- **Show me the result**: the score appears in the job. It never blocks replacement.
+- **Refuse images that look too different**: an image under the limit, or one that cannot be measured,
+  is refused and the original stays. BMP, GIF and images over 26 megapixels cannot be measured.
+- **Choose the quality for me**: tries up to four qualities on each image and uses the smallest file
+  that gets close enough. The finished image is then checked like any other.
+
+The limit is a slider with named stops. Turning it on starts from **Very good**, and a saved limit is
+never changed.
+
+| Stop | Score | What it means | JPEG usually needs | WebP usually needs |
+|---|---|---|---|---|
+| Excellent | 85 | No difference for most people, even when the two are swapped in place | Often out of reach | 98 |
+| Very good | 80 | No difference for most people, side by side | 99 | 95 |
+| Good | 70 | Flaws are barely noticeable, side by side | 90 | 85 |
+| Fair | 50 | Flaws are noticeable and slightly annoying | 70 | 55 |
+| Custom | 0 to 100 | Your own number | | |
+
+The meanings are the ones SSIMULACRA2's authors publish. "Usually needs" is the quality number that
+was enough for four in five of [23 measured pictures](../engineering/hardware-validation/2027-01-02-image-limits.md),
+and the page shows it beside the slider.
+
+![Image quality settings: four choices, and a slider with named stops for the limit](../images/optimisarr-image-quality-settings-dark.png)
+
+A resized image cannot be compared with its original, so **Choose the quality for me** is not
+available with **Largest size** set, and refusing would refuse every image that gets resized.
+
+The **Older picture check (SSIM)**, under **Checks**, is separate and on by default at 0.95. It
+compares pixels instead of what people notice, so it can refuse photos that look fine: of the 23
+pictures it passed 4 saved as JPEG at quality 80, and 20 at quality 95. An image must pass both checks
+when both are on. The Images page warns when the older check can refuse ordinary images, and links
+to it. **Keep camera details and colour** refuses an image that lost all its EXIF details or its
+colour profile. It does not check captions, ratings or keywords, which are not kept.
+
+### How the quality is chosen
+
+**Choose the quality for me** and its counterpart for music, **Choose the bitrate for me**, both start
+off and need a limit. Local searches test at most four settings, choose the smallest measured
 passing candidate, and retain the samples and selection reason separately from final
 verification. Images compare the whole supported still and preserve the saved SSIM floor;
 standalone mono/stereo audio compares up to three disjoint windows totalling at most 90 seconds.
 Every probe comes from the original. Neither search permits replacement or weakens any final
 check. A missing/noisy measurement falls back to the saved setting and still requires final
 quality evidence. Resizing and standalone-audio downmixing are outside the current search contract.
-Enabling image quality first permits lossy WebP from lossless originals, judged against the
-explicit target and all final gates. Fixed WebP settings continue preserving lossless sources.
+Choosing the quality permits lossy WebP from lossless originals, judged against the
+limit and all final checks. A fixed WebP quality continues preserving lossless sources.
 
 Completed probes appear in the queue while searching and survive an interrupted search.
 Only a finished search displays a selected setting. If only the final perceptual gate fails,
 one higher-fidelity retry can run; both final verdicts remain in attempt history. Failures of
 size, decode, timing, metadata or other independent checks cannot trigger that retry.
 
-Standalone audio and still-image quality-first jobs can run on compatible protocol-11-or-newer
+Standalone audio and still-image searches can run on compatible protocol-11-or-newer
 workers with the required proved tools and resources. Older workers cannot claim them; worker-only
 placement waits for a compatible worker. Per-soundtrack bitrate selection runs on the server before
 either a local or worker encode. See the [parity completion
 matrix](../development/adaptive-audio-image-parity.md).
 
-In a photo or mixed library, open **Images**. Set **Image quality** to **Report only**
-for optional SSIMULACRA2 evidence. Reporting alone does not block
-replacement. Choose **Require a limit** and a **Minimum SSIMULACRA2 score** from 0 to
-100 to require it before replacement. There is no default or calibrated universal threshold;
-the score of 80 in the screenshots illustrates a saved operator policy.
-
-![Image quality settings with separate reporting and gate controls and an explicit score](../images/optimisarr-image-quality-settings-dark.png)
+### What the picture check measures
 
 Scores can be negative, and 100 represents identical decoded pixels. The gate compares the
 lowest score across the two backgrounds used for transparency and separately requires an

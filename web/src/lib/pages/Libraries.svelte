@@ -12,6 +12,7 @@
   import InfoTip from '../components/InfoTip.svelte'
   import MorePopover from '../components/MorePopover.svelte'
   import SoundLimit from '../components/SoundLimit.svelte'
+  import ImageLimit from '../components/ImageLimit.svelte'
   import SettingRow, { type SettingOrigin, type SettingTag } from '../components/SettingRow.svelte'
   import LibrarySummary from '../components/LibrarySummary.svelte'
   import Banner from '../components/Banner.svelte'
@@ -35,6 +36,7 @@
   import { filesChoice } from '../files-choice'
   import { withMediaType } from '../library-defaults'
   import { codecName, presetChanges, presetName, summariseLibrary, trackSavingApplies, vmafLevelName, vmafLevels, type SummaryTopic } from '../library-summary'
+  import { SUGGESTED_IMAGE_SCORE, isUnderUsualQuality, ssimCanRefuseResizing, usualImageQuality, usualImageQualityForSsim } from '../image-limits'
   import { AUDIBLE_SOUND_DIFFERENCE, SUGGESTED_SOUND_LIMIT } from '../sound-limits'
   import { encoderFamily, encoderIgnores, encoderName, type EncoderSetting } from '../encoder-support'
 
@@ -166,11 +168,6 @@
   // a named preset. Loaded libraries still derive Custom from any non-preset values.
   let vmafCustomSelected = $state(false)
 
-  // SSIMULACRA2's authors publish these anchors (very high, high, medium, low quality); they
-  // name the metric's scale, not an Optimisarr default.
-  const imageScoreStops = [90, 70, 50, 30] as const
-  let imageScoreCustomSelected = $state(false)
-
   // Reporting, the gate and "choose by measurement" were three switches per kind of media, and
   // the server refuses the combinations that make no sense. They read as one choice of four.
   type MeasureMode = 'off' | 'report' | 'require' | 'target'
@@ -196,41 +193,32 @@
       form.imagePerceptualReportingEnabled = reporting; form.imagePerceptualGateEnabled = gate; form.adaptiveImageQuality = adaptive
     }
   }
-  const measureModes = $derived<{ value: MeasureMode; label: string }[]>([
-    { value: 'off', label: i18n.m.common.off },
-    { value: 'report', label: i18n.m.libraryEditor.mode_report },
-    { value: 'require', label: i18n.m.libraryEditor.mode_require },
-    { value: 'target', label: i18n.m.libraryEditor.mode_target },
-  ])
 
-  // The same four answers for sound, each saying what it does. Measuring needs a limit, so turning
-  // it on starts from the suggested one; a limit that is already there is never changed.
-  const soundChoices = $derived((kind: 'audio' | 'soundtrack'): ChoiceCard<MeasureMode>[] => {
+  // The same four answers for sound and pictures, each saying what it does. Measuring needs a limit,
+  // so turning it on starts from the suggested one; a limit that is already there is never changed.
+  const measureChoices = $derived((kind: MeasureKind): ChoiceCard<MeasureMode>[] => {
     const words = i18n.m.soundCheck
-    const searchable = kind === 'audio' || soundtrackSearchAvailable
+    const image = i18n.m.imageCheck
+    const off = { value: 'off' as const, label: words.off, description: kind === 'image' ? image.off_desc : kind === 'audio' ? words.off_music : words.off_soundtrack }
+    const report = { value: 'report' as const, label: words.report, description: words.report_desc }
+    const unavailable = kind === 'image' ? (imagesResized ? image.target_resized : null)
+      : kind === 'soundtrack' && !soundtrackSearchAvailable ? words.target_needs_conversion : null
     return [
-      { value: 'off', label: words.off, description: kind === 'audio' ? words.off_music : words.off_soundtrack },
-      { value: 'report', label: words.report, description: words.report_desc },
-      { value: 'require', label: words.require, description: words.require_desc },
-      { value: 'target', label: words.target, description: searchable ? words.target_desc : words.target_needs_conversion,
-        disabled: !searchable && measureMode(kind) !== 'target' },
+      off,
+      report,
+      { value: 'require', label: kind === 'image' ? image.require : words.require, description: kind === 'image' ? image.require_desc : words.require_desc },
+      { value: 'target', label: kind === 'image' ? image.target : words.target,
+        description: unavailable ?? (kind === 'image' ? image.target_desc : words.target_desc),
+        disabled: unavailable !== null && measureMode(kind) !== 'target' },
     ]
   })
-  const soundChoiceName = (kind: 'audio' | 'soundtrack') => soundChoices(kind).find((choice) => choice.value === measureMode(kind))?.label ?? ''
-  function setSoundCheck(kind: 'audio' | 'soundtrack', mode: MeasureMode) {
+  const measureChoiceName = (kind: MeasureKind) => measureChoices(kind).find((choice) => choice.value === measureMode(kind))?.label ?? ''
+  function chooseMeasure(kind: MeasureKind, mode: MeasureMode) {
     setMeasureMode(kind, mode)
     if (mode !== 'require' && mode !== 'target') return
     if (kind === 'audio') form.maximumAudioQualityDistance ??= SUGGESTED_SOUND_LIMIT
-    else form.maximumSoundtrackQualityDistance ??= SUGGESTED_SOUND_LIMIT
-  }
-  const imageScoreChoice = $derived.by(() => {
-    if (imageScoreCustomSelected) return 'custom'
-    if (form.minimumImagePerceptualScore == null) return ''
-    return imageScoreStops.some((stop) => stop === Number(form.minimumImagePerceptualScore)) ? String(Number(form.minimumImagePerceptualScore)) : 'custom'
-  })
-  function setImageScore(choice: string) {
-    imageScoreCustomSelected = choice === 'custom'
-    if (choice !== 'custom' && choice !== '') form.minimumImagePerceptualScore = Number(choice)
+    else if (kind === 'soundtrack') form.maximumSoundtrackQualityDistance ??= SUGGESTED_SOUND_LIMIT
+    else form.minimumImagePerceptualScore ??= SUGGESTED_IMAGE_SCORE
   }
 
   let audioEncodingSelection = $state<AudioEncodingMode | null>(null)
@@ -337,7 +325,11 @@
       || Number(form.minimumImageSsim) > 1) {
       return i18n.m.settings.validation_ssim
     }
-    if (showImageOptions && form.adaptiveImageQuality && form.imagePerceptualGateEnabled && form.imageDownscaleMode !== 'None') return i18n.m.quality_first.image_no_resize
+    const imageQuality = toNullableNumber(form.imageQuality)
+    if (showImageOptions && imageQuality != null && (!Number.isInteger(imageQuality) || imageQuality < 1 || imageQuality > 100)) {
+      return i18n.m.imageCheck.validation_quality
+    }
+    if (showImageOptions && form.adaptiveImageQuality && form.imagePerceptualGateEnabled && form.imageDownscaleMode !== 'None') return i18n.m.imageCheck.validation_resized
     if (showAudioOptions && form.adaptiveAudioQuality && form.audioQualityGateEnabled && form.downmixToStereo) return i18n.m.quality_first.audio_no_downmix
     if (showAudioOptions && form.trimAudioSilence) {
       if (form.audioQualityReportingEnabled || form.audioQualityGateEnabled || form.adaptiveAudioQuality) return i18n.m.libraryEditor.trim_silence_no_measure
@@ -849,9 +841,41 @@
   }
 
   const imageFormats = ['jpeg', 'webp'] as const
-  const imagePresetSummaries: Record<string, string> = $derived({
-    jpeg: i18n.m.libraries.image_preset_jpeg,
-    webp: i18n.m.libraries.image_preset_webp,
+  const imageFormat = $derived(form.targetImageFormat ?? 'jpeg')
+  const imagesResized = $derived(form.imageDownscaleMode !== 'None')
+  // WebP can hold a lossless original exactly, JPEG never can. Choosing the quality by measurement
+  // means a lossy WebP as well.
+  const losslessStaysIdentical = $derived(imageFormat === 'webp' && measureMode('image') !== 'target')
+  const imagesKeepIdentical = $derived(losslessStaysIdentical && !form.reencodeLossyImages)
+  const noImagesConverted = $derived(imageFormat === 'jpeg' && !form.reencodeLossyImages)
+  const imageSourceChoices = $derived.by((): ChoiceCard<'lossless' | 'all'>[] => {
+    const words = i18n.m.imageCheck
+    const jpeg = imageFormat === 'jpeg'
+    return [
+      { value: 'lossless', label: words.sources_lossless,
+        description: jpeg ? words.sources_lossless_jpeg : losslessStaysIdentical ? words.sources_lossless_webp : words.sources_lossless_webp_chosen },
+      { value: 'all', label: words.sources_all,
+        description: jpeg ? words.sources_all_jpeg : losslessStaysIdentical ? words.sources_all_webp : words.sources_all_webp_chosen },
+    ]
+  })
+  // The older SSIM check applies beside the newer one and compares pixels, so it can refuse ordinary
+  // photos at the usual quality numbers, and images that were only made smaller.
+  const olderImageCheckWarning = $derived.by((): string | null => {
+    if (!form.imageQualityGateEnabled || noImagesConverted || (imagesKeepIdentical && !imagesResized)) return null
+    const words = i18n.m.imageCheck
+    const ssim = Number(form.minimumImageSsim)
+    if (imagesResized) return ssimCanRefuseResizing(ssim) ? words.older_refuses_resized : null
+    const format = codecName(imageFormat)
+    const quality = form.imageQuality || DEFAULT_IMAGE_QUALITY
+    const usual = usualImageQualityForSsim(imageFormat, ssim)
+    if (usual === undefined) return null
+    if (usual === null) return t(words.older_out_of_reach, { format })
+    if (measureMode('image') === 'target') {
+      // The limit above already says so when its own score is out of reach.
+      const forScore = usualImageQuality(imageFormat, Number(form.minimumImagePerceptualScore))
+      return forScore ? t(words.older_with_target, { format, usual: Math.max(usual, forScore) }) : null
+    }
+    return isUnderUsualQuality(imageFormat, quality, usual) ? t(words.older_refuses, { format, quality, usual }) : null
   })
 
   // Downscale UI: a friendly mode picker maps onto the stored (mode, value) pair. The named caps
@@ -1210,7 +1234,6 @@
     if (options.mediaTypes.length) form.mediaType = options.mediaTypes[0]
     if (options.ruleProfiles.length) form.ruleProfile = options.ruleProfiles[0]
     vmafCustomSelected = false
-    imageScoreCustomSelected = false
     audioEncodingSelection = null
     videoAudioEncodingSelection = null
     minSizeMb = ''
@@ -1358,7 +1381,6 @@
     sameCodecGb = library.reencodeSameCodecAboveBytes != null ? Number((library.reencodeSameCodecAboveBytes / BYTES_PER_GB).toFixed(6)) : ''
     trackSavingGb = library.minimumTrackRemovalSavingBytes != null ? Number((library.minimumTrackRemovalSavingBytes / BYTES_PER_GB).toFixed(6)) : ''
     vmafCustomSelected = false
-    imageScoreCustomSelected = false
     audioEncodingSelection = null
     videoAudioEncodingSelection = null
     activeTab = 'rules'
@@ -1617,7 +1639,7 @@
 
   // Which page holds the control behind a validation message, so "review invalid settings" can lead there.
   const verificationErrorPage = $derived<LibraryPage>(
-    verificationError === i18n.m.quality_first.image_no_resize || verificationError === i18n.m.image_quality.validation ? 'images'
+    verificationError === i18n.m.imageCheck.validation_quality || verificationError === i18n.m.imageCheck.validation_resized || verificationError === i18n.m.image_quality.validation ? 'images'
       : verificationError === i18n.m.quality_first.audio_no_downmix || verificationError === i18n.m.soundtrack_quality.validation || verificationError === i18n.m.audio_quality.validation ? 'audio'
         : 'checks',
   )
@@ -2226,7 +2248,7 @@
     description={music ? words.intro_music : words.intro_soundtrack}>
     <SettingRow label={words.mode_label} sentence={words.mode_sentence} more={`${t(words.how, { audible: new Intl.NumberFormat(i18n.locale).format(AUDIBLE_SOUND_DIFFERENCE) })} ${music ? words.how_music : words.how_soundtrack}\n\n${words.how_refused}\n\n${words.how_search}`} stacked
       tags={mode === 'off' ? [] : [{ text: i18n.m.libraries.experimental, tone: 'accent' }]}>
-      <ChoiceCards name="lib-{kind}-quality-mode" label={words.mode_label} choices={soundChoices(kind)} value={mode} onselect={(chosen) => setSoundCheck(kind, chosen)} />
+      <ChoiceCards name="lib-{kind}-quality-mode" label={words.mode_label} choices={measureChoices(kind)} value={mode} onselect={(chosen) => chooseMeasure(kind, chosen)} />
       {#if !music && mode !== 'off' && codec === 'copy'}<p class="callout tone-warn mt-3 text-sm" data-sound-copied>{words.copied}</p>{/if}
     </SettingRow>
     {#if mode === 'require' || mode === 'target'}
@@ -2354,74 +2376,65 @@
 {/snippet}
 
 {#snippet imagesPage()}
-  {@const format = form.targetImageFormat ?? 'jpeg'}
-  <ConfigSection id="library-images" title={i18n.m.libraries.images} description={i18n.m.libraries.images_desc}>
-    <SettingRow label={i18n.m.libraries.target_format} sentence={imagePresetSummaries[format] ?? i18n.m.libraries.target_format_tip} controlId="lib-image-format">
-      <select id="lib-image-format" class="input" value={format} onchange={(event) => (form.targetImageFormat = event.currentTarget.value === 'jpeg' ? null : event.currentTarget.value)}>
+  {@const words = i18n.m.imageCheck}
+  {@const mode = measureMode('image')}
+  <ConfigSection id="library-images" title={i18n.m.libraries.images} description={words.images_desc}>
+    <SettingRow label={words.format_label} sentence={imageFormat === 'webp' ? words.format_webp : words.format_jpeg} controlId="lib-image-format">
+      <select id="lib-image-format" class="input" value={imageFormat} onchange={(event) => (form.targetImageFormat = event.currentTarget.value === 'jpeg' ? null : event.currentTarget.value)}>
         {#each imageFormats.filter((candidate) => candidate === 'jpeg' || options.imageFormats.includes(candidate)) as candidate}
           <option value={candidate}>{codecName(candidate)}</option>
         {/each}
       </select>
     </SettingRow>
-    <SettingRow label={i18n.m.libraries.quality} sentence={i18n.m.libraryEditor.image_quality_sentence} controlId="lib-image-quality">
-      <input id="lib-image-quality" class="input" type="number" min="1" max="100" step="1" placeholder={String(DEFAULT_IMAGE_QUALITY)} bind:value={form.imageQuality} />
+    <SettingRow label={words.sources_label} sentence={words.sources_sentence} stacked>
+      <ChoiceCards name="lib-image-sources" label={words.sources_label} choices={imageSourceChoices}
+        value={form.reencodeLossyImages ? 'all' : 'lossless'} onselect={(chosen) => (form.reencodeLossyImages = chosen === 'all')} />
+      {#if noImagesConverted}<p class="callout tone-warn mt-3 text-sm" data-no-images-converted>{words.nothing_converted}</p>{/if}
     </SettingRow>
-    <SettingRow label={i18n.m.libraries.reencode_lossy_images} sentence={i18n.m.libraries.reencode_lossy_images_hint}>
-      <Toggle bare bind:checked={form.reencodeLossyImages} label={i18n.m.libraries.reencode_lossy_images} />
+    <SettingRow label={words.quality_label} sentence={mode === 'target' ? words.quality_fallback : words.quality_sentence} more={words.quality_more} controlId="lib-image-quality"
+      disabledReason={imagesKeepIdentical ? words.quality_unused : null}>
+      <input id="lib-image-quality" class="input" type="number" min="1" max="100" step="1" placeholder={String(DEFAULT_IMAGE_QUALITY)} disabled={imagesKeepIdentical && verificationError !== words.validation_quality}
+        aria-invalid={verificationError === words.validation_quality} aria-describedby="lib-verification-error" bind:value={form.imageQuality} />
     </SettingRow>
-    <!-- Downscale: optional dimension reduction. Aspect ratio is always kept and images are
-         never enlarged; an intentional downscale is allowed past verification. -->
-    <SettingRow label={i18n.m.libraries.downscale} sentence={i18n.m.libraries.downscale_tip} controlId="lib-image-downscale"
+    <SettingRow label={words.resize_label} sentence={words.resize_sentence} controlId="lib-image-downscale"
       tags={downscaleChoice !== 'none' ? pictureChanged : []}>
       <select id="lib-image-downscale" class="input" value={downscaleChoice} onchange={(e) => setDownscaleChoice(e.currentTarget.value as DownscaleChoice)}>
-        <option value="none">{i18n.m.libraries.downscale_none}</option>
-        <option value="4k">{i18n.m.libraries.downscale_4k}</option>
-        <option value="1080p">{i18n.m.libraries.downscale_1080p}</option>
-        <option value="longedge">{i18n.m.libraries.downscale_longedge}</option>
-        <option value="percent">{i18n.m.libraries.downscale_percent}</option>
+        <option value="none">{words.resize_none}</option>
+        <option value="4k">{words.resize_4k}</option>
+        <option value="1080p">{words.resize_hd}</option>
+        <option value="longedge">{words.resize_other}</option>
+        <option value="percent">{words.resize_percent}</option>
       </select>
       {#if downscaleChoice === 'longedge'}
-        <label class="label mt-3" for="lib-image-longedge">{i18n.m.libraries.max_long_edge}</label>
+        <label class="label mt-3" for="lib-image-longedge">{words.longest_side}</label>
         <input id="lib-image-longedge" class="input" type="number" min="16" max="100000" step="1" bind:value={form.imageDownscaleValue} />
-        <p class="mt-1 text-xs text-ink-4">{i18n.m.libraries.max_long_edge_hint}</p>
       {:else if downscaleChoice === 'percent'}
-        <label class="label mt-3" for="lib-image-percent">{i18n.m.libraries.scale_to}</label>
+        <label class="label mt-3" for="lib-image-percent">{words.percent_of_original}</label>
         <input id="lib-image-percent" class="input" type="number" min="1" max="99" step="1" bind:value={form.imageDownscaleValue} />
-        <p class="mt-1 text-xs text-ink-4">{i18n.m.libraries.scale_to_hint}</p>
       {/if}
     </SettingRow>
   </ConfigSection>
 
-  <ConfigSection id="library-image-quality" title={i18n.m.libraryEditor.image_quality_label} description={i18n.m.image_quality.limits}>
-    <SettingRow label={i18n.m.libraryEditor.image_quality_label} sentence={i18n.m.libraryEditor.image_quality_measure_sentence} controlId="lib-image-quality-mode"
-      more={`${i18n.m.image_quality.report_hint} ${i18n.m.image_quality.gate_hint} ${i18n.m.image_quality.adaptive_hint}`}
-      tags={measureMode('image') === 'off' ? [] : [{ text: i18n.m.libraries.experimental, tone: 'accent' }]}>
-      <select id="lib-image-quality-mode" class="input" value={measureMode('image')} onchange={(event) => setMeasureMode('image', event.currentTarget.value as MeasureMode)}>
-        {#each measureModes as option}<option value={option.value}>{option.label}</option>{/each}
-      </select>
+  <ConfigSection id="library-image-quality" title={i18n.m.libraryEditor.image_quality_label} description={words.intro}>
+    <SettingRow label={i18n.m.soundCheck.mode_label} sentence={i18n.m.soundCheck.mode_sentence} more={`${words.how}\n\n${words.how_limits}\n\n${words.how_search}`} stacked
+      tags={mode === 'off' ? [] : [{ text: i18n.m.libraries.experimental, tone: 'accent' }]}>
+      <ChoiceCards name="lib-image-quality-mode" label={i18n.m.soundCheck.mode_label} choices={measureChoices('image')} value={mode} onselect={(chosen) => chooseMeasure('image', chosen)} />
     </SettingRow>
-    {#if form.imagePerceptualGateEnabled}
-      <SettingRow label={i18n.m.image_quality.minimum} sentence={i18n.m.quality_first.image_scale} controlId="lib-image-quality-stop">
-        <div data-quality-limit="image">
-          <select id="lib-image-quality-stop" class="input" value={imageScoreChoice} onchange={(event) => setImageScore(event.currentTarget.value)}>
-            {#if imageScoreChoice === ''}<option value="" disabled>{i18n.m.libraryEditor.limit_choose}</option>{/if}
-            {#each [i18n.m.quality_first.image_very_high, i18n.m.quality_first.image_high, i18n.m.quality_first.image_medium, i18n.m.quality_first.image_low] as level, index}
-              <option value={String(imageScoreStops[index])}>{t(i18n.m.libraryEditor.level_score, { level, score: imageScoreStops[index] })}</option>
-            {/each}
-            <option value="custom">{i18n.m.libraries.stop_custom}</option>
-          </select>
-          {#if imageScoreChoice === 'custom'}
-            <label class="label mt-3" for="lib-image-perceptual-score">{i18n.m.libraries.stop_custom}</label>
-            <input id="lib-image-perceptual-score" class="input" type="number" min="0" max="100" step="0.1"
-              aria-invalid={verificationError === i18n.m.image_quality.validation} aria-describedby="lib-verification-error"
-              bind:value={form.minimumImagePerceptualScore} />
-          {/if}
-          {#if imageScoreChoice === ''}<p class="mt-2 text-xs font-medium text-warn">{i18n.m.quality_first.choose_target}</p>{/if}
-          {#if form.adaptiveImageQuality && form.imageQualityGateEnabled}
-            <p class="callout tone-warn mt-3 text-xs">{t(i18n.m.quality_first.ssim_also, { value: form.minimumImageSsim })}</p>
-          {/if}
-        </div>
+    {#if mode === 'require' || mode === 'target'}
+      <SettingRow label={words.limit_label} sentence={mode === 'target' ? i18n.m.soundCheck.limit_search : i18n.m.soundCheck.limit_refuse} stacked>
+        <ImageLimit id="lib-image-score" bind:value={form.minimumImagePerceptualScore} format={imageFormat} formatLabel={codecName(imageFormat)}
+          quality={form.imageQuality || DEFAULT_IMAGE_QUALITY} searching={mode === 'target'} identical={imagesKeepIdentical && !imagesResized}
+          invalid={verificationError === i18n.m.image_quality.validation} errorId="lib-verification-error" />
+        <p class="mt-3 text-caption text-ink-3" data-unmeasured-refused>{words.how_refused}</p>
+        <!-- A resized image has other dimensions, which cannot be compared, and what cannot be measured is refused. -->
+        {#if mode === 'require' && imagesResized}<p class="callout tone-warn mt-3 text-sm" data-resized-refused>{words.resized_refused}</p>{/if}
       </SettingRow>
+    {/if}
+    {#if olderImageCheckWarning}
+      <div class="callout tone-warn mt-4 flex flex-wrap items-center justify-between gap-3 text-sm" data-older-image-check>
+        <p class="min-w-0 flex-1 basis-64">{olderImageCheckWarning}</p>
+        <button type="button" class="btn" onclick={() => goPage('checks', 'library-image-older-check')}>{words.older_open}</button>
+      </div>
     {/if}
     {#if !showVideoOptions && !showAudioOptions}{@render qualityCheckRow()}{/if}
   </ConfigSection>
@@ -2487,10 +2500,10 @@
     </SettingRow>
     {#if showVideoOptions && !isNoEncodeProfile}
       {@render elsewhereCheck(i18n.m.libraryEditor.picture_check_label, vmafMode === 'off' ? i18n.m.libraryEditor.not_checked : t(i18n.m.libraryEditor.must_score, { target: vmafTargetLabel }), 'video', 'library-quality')}
-      {@render elsewhereCheck(i18n.m.libraryEditor.soundtrack_quality_label, soundChoiceName('soundtrack'), 'audio', 'library-soundtrack-quality')}
+      {@render elsewhereCheck(i18n.m.libraryEditor.soundtrack_quality_label, measureChoiceName('soundtrack'), 'audio', 'library-soundtrack-quality')}
     {/if}
     {#if showAudioOptions}
-      {@render elsewhereCheck(i18n.m.libraryEditor.audio_quality_label, soundChoiceName('audio'), 'audio', 'library-audio-quality')}
+      {@render elsewhereCheck(i18n.m.libraryEditor.audio_quality_label, measureChoiceName('audio'), 'audio', 'library-audio-quality')}
     {/if}
     {#if showVideoOptions || showAudioOptions}
       <SettingRow label={i18n.m.settings.loudness_label} sentence={i18n.m.libraryEditor.loudness_sentence} more={i18n.m.settings.loudness_hint}>
@@ -2519,20 +2532,22 @@
       </SettingRow>
     {/if}
     {#if showImageOptions}
-      {@render elsewhereCheck(i18n.m.libraryEditor.image_quality_label, measureModes.find((option) => option.value === measureMode('image'))?.label ?? '', 'images', 'library-image-quality')}
-      <SettingRow label={i18n.m.settings.ssim_label} sentence={i18n.m.libraryEditor.ssim_sentence} more={`${i18n.m.settings.ssim_hint} ${i18n.m.settings.ssim_min_tip}`}>
-        <Toggle bare bind:checked={form.imageQualityGateEnabled} label={i18n.m.settings.ssim_label} />
+      {@render elsewhereCheck(i18n.m.libraryEditor.image_quality_label, measureChoiceName('image'), 'images', 'library-image-quality')}
+      <div id="library-image-older-check" tabindex="-1" class="outline-none">
+      <SettingRow label={i18n.m.imageCheck.older_label} sentence={i18n.m.imageCheck.older_sentence} more={i18n.m.imageCheck.older_more}>
+        <Toggle bare bind:checked={form.imageQualityGateEnabled} label={i18n.m.imageCheck.older_label} />
         {#if form.imageQualityGateEnabled}
           <div class="mt-2 flex min-w-0 items-center justify-end gap-2 text-sm">
-            <label class="text-ink-3" for="lib-image-ssim">{i18n.m.settings.ssim_min}</label>
+            <label class="text-ink-3" for="lib-image-ssim">{i18n.m.imageCheck.older_minimum}</label>
             <input id="lib-image-ssim" class="input w-24" type="number" step="0.01" min="0" max="1"
               aria-invalid={verificationError === i18n.m.settings.validation_ssim} aria-describedby="lib-verification-error"
               bind:value={form.minimumImageSsim} />
           </div>
         {/if}
       </SettingRow>
-      <SettingRow label={i18n.m.settings.exif_label} sentence={i18n.m.libraryEditor.exif_sentence} more={`${i18n.m.settings.exif_hint} ${i18n.m.settings.exif_note}`}>
-        <Toggle bare bind:checked={form.imageMetadataGateEnabled} label={i18n.m.settings.exif_label} />
+      </div>
+      <SettingRow label={i18n.m.imageCheck.details_label} sentence={i18n.m.imageCheck.details_sentence} more={i18n.m.imageCheck.details_more}>
+        <Toggle bare bind:checked={form.imageMetadataGateEnabled} label={i18n.m.imageCheck.details_label} />
       </SettingRow>
     {/if}
     {#if showVideoOptions && !isNoEncodeProfile}

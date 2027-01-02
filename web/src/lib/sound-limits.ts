@@ -50,8 +50,3 @@ export function searchableBitrate(codec: string, bitrate: number): number {
   if (codec !== 'mp3') return within
   return standardMp3.reduce((best, kbps) => (Math.abs(kbps - within) < Math.abs(best - within) ? kbps : best))
 }
-
-/** The named stop that is exactly this limit, or -1. A saved number is never rounded to a name. */
-export function soundLimitStop(value: number | null | undefined): number {
-  return value == null ? -1 : soundLimits.findIndex((limit) => limit.value === Number(value))
-}

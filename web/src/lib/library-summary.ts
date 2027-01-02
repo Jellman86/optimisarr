@@ -338,12 +338,18 @@ function audioLine(library: SaveLibrary, { m, locale, preset }: SummaryContext):
 
 function imagesLine(library: SaveLibrary, { m }: SummaryContext): SummaryLine {
   const s = m.librarySummary
+  const jpeg = (library.targetImageFormat ?? 'jpeg') === 'jpeg'
+  // JPEG always loses a little, so it never applies to a library that only converts without loss.
+  if (jpeg && !library.reencodeLossyImages) return { topic: 'images', title: m.libraries.images, text: s.images_nothing, detail: null, tags: [] }
+
   const tags: SummaryTag[] = []
   const format = codecName(library.targetImageFormat ?? 'jpeg')
-  const sentences = [library.adaptiveImageQuality && library.imagePerceptualGateEnabled
-    ? fill(s.images_target, { format, score: library.minimumImagePerceptualScore ?? '' })
-    : fill(s.images_convert, { format, quality: library.imageQuality ?? 80 })]
-  sentences.push(library.reencodeLossyImages ? s.images_lossy_too : s.images_lossy_left)
+  const score = library.minimumImagePerceptualScore ?? ''
+  const searched = library.adaptiveImageQuality && library.imagePerceptualGateEnabled
+  const sentences = library.reencodeLossyImages
+    ? [searched ? fill(s.images_target, { format, score }) : fill(s.images_convert, { format, quality: library.imageQuality ?? 80 })]
+    : [searched ? fill(s.images_target_lossless, { format, score }) : fill(s.images_identical, { format }), s.images_lossy_left]
+  if (library.reencodeLossyImages && !searched && !jpeg) sentences.push(s.images_identical_too)
   if (library.imageDownscaleMode === 'MaxLongEdge') sentences.push(fill(s.images_fit, { pixels: library.imageDownscaleValue }))
   else if (library.imageDownscaleMode === 'Percent') sentences.push(fill(s.images_percent, { percent: library.imageDownscaleValue }))
   else sentences.push(s.images_not_resized)
