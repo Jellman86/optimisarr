@@ -115,14 +115,12 @@ setup again**.
 
 ![Encoding settings showing primary media slots and advanced workload lanes](../images/optimisarr-settings-general-dark.png)
 
-**Settings → Encoding → Queue** sets the primary media slots for video encoding and full
-container verification. Open **Advanced workload lanes** to choose **Automatic** or **Manual**.
-Automatic conservatively reserves an extra audio/image slot on servers with sufficient CPU and
-memory, and one or two slots for validating strict sidecar evidence. Manual lets you set 0–4 extra
-audio/image slots and 1–4 evidence slots; the effective capacity preview shows the result before
-you save. At zero extra audio/image slots, those jobs can still use a free primary slot. Worker
-capacity is independent of these local slots. The Queue page shows each lane's active capacity,
-waiting work, and the current reason for a wait.
+**Settings → Encoding → Jobs at once** sets how many videos this server works on at the same time.
+Start with 1. Music and photo jobs use a free place too. Open **Extra jobs alongside video** to let
+small jobs run beside a video instead of waiting for it. **Automatic** goes by this server's
+processor and memory. **Manual** lets you set 0 to 4 extra music and photo jobs, and how many worker
+results (1 to 4) are checked at once. **What that gives** shows the outcome before you save. Workers
+have limits of their own. The Queue page shows what is running, what is waiting, and why.
 
 ## Admin token
 
@@ -226,12 +224,12 @@ the former global policy into each existing library so behaviour does not change
 | Control | Behaviour |
 |---|---|
 | Library scan interval | Rescans every enabled library at the configured interval (one hour by default), the only scheduling control in global settings. Scanning also runs once at startup. A Sonarr or Radarr [import webhook](../integrations/media-servers.md#import-webhook) picks up an imported file straight away instead. |
-| Primary media slots | Bounds video encodes and full container media verification. Audio/image work can use a free slot. Advanced workload lanes provide independent extra audio/image and strict sidecar-evidence capacity. |
-| CPU threads | Limits FFmpeg CPU usage where applicable, and how many pictures AI upscaling saves at once on this server. Workers are not affected. |
-| Work-disk threshold | Prevents new starts when `/work` is too full. |
-| Encoder mode | Auto, CPU, NVIDIA NVENC, Intel QSV, or VA-API. CPU is a software-encoding policy and also binds remote workers: they use their proved CPU encoder, and a worker that proved none is not offered video re-encodes. A vendor mode names this server's GPU family only; workers then use the best hardware they proved, as under Auto. |
+| Jobs at once | How many videos are encoded or fully checked at the same time. Music and photo jobs use a free place too. **Extra jobs alongside video** adds places for small jobs and for checking worker results. |
+| CPU thread limit | **No limit** by default. **Limit each job** limits FFmpeg CPU usage where applicable, and how many pictures AI upscaling saves at once on this server. Workers are not affected. |
+| Free space on the work disk | **Wait when space runs low** holds new jobs while `/work` has less than this left (10 GiB by default). **Start jobs anyway** turns the check off. |
+| What does the encoding | Automatic, CPU, NVIDIA NVENC, AMD AMF, Intel QSV, or VA-API. Only what passed this server's own test can be chosen, and the page says which video formats it can make: a library that saves another format would fail. CPU is a software-encoding policy and also binds remote workers: they use their proved CPU encoder, and a worker that proved none is not offered video re-encodes. A vendor mode names this server's GPU family only; workers then use the best hardware they proved, as under Auto. |
 | Hardware decoding | Uses GPU decode with hardware encoders when possible, including eligible SDR VMAF passes. Runtime failures fall back to CPU decode, and a below-floor accelerated VMAF result is confirmed in software before rejection. |
-| HDR tone-map engine | Software is the compatible default. Hardware uses Intel QSV or VA-API for a freshly confirmed non-Dolby-Vision HDR10/PQ source under an existing **Tone-map to SDR** library rule when hardware decoding is active, and retries once with software if that path fails. HLG, Dolby Vision, unknown transfer metadata, VMAF-gated work, and disposable comparisons retain the software transform. |
+| How HDR is turned into SDR | Software is the compatible default. Hardware uses Intel QSV or VA-API for a freshly confirmed non-Dolby-Vision HDR10/PQ source under an existing **Tone-map to SDR** library rule when hardware decoding is active, and retries once with software if that path fails. HLG, Dolby Vision, unknown transfer metadata, VMAF-gated work, and disposable comparisons retain the software transform. |
 
 There is no global processing window: *when* work runs is set per library (see
 below). Manually queued jobs in a library with auto-optimise enabled also obey its
@@ -307,13 +305,13 @@ the selected media type:
 
 | Gate | Applies to | Default |
 |---|---|---|
-| Duration tolerance | Video and audio | On, 1% |
+| Length may differ by | Video and audio | On, 1% |
 | Require audio tracks retained | Video and audio | On |
 | Require subtitle tracks retained | Video | Off |
 | Require output smaller than original | Video, audio, image | On |
 | Perceptual quality (VMAF) | Video re-encodes | Visually lossless for new video re-encode libraries; existing saved policies are unchanged |
-| Audio loudness drift (EBU R128) | Video and audio | Off |
-| Audio clipping (true peak) | Video and audio | Off |
+| Loudness must stay the same (EBU R128) | Video and audio | Off |
+| No new distortion on loud sounds (true peak) | Video and audio | Off |
 | Older picture check (SSIM) | Images | On, 0.95 |
 | Keep camera details and colour | Images | On |
 | Image quality (SSIMULACRA2) | Supported still images | Off; 80 is suggested when you turn it on |
@@ -1234,23 +1232,23 @@ replaced for good: it does not go to Quarantine and cannot be put back.
 
 ![Replace automatically confirmation with the risk warning, Quarantine retention notice, acknowledgement, and disabled enable button](../images/optimisarr-auto-accept-confirmation-dark.png)
 
-**Dry-run mode** is a global replacement safety switch. It leaves scanning,
+**Lock replacing (dry-run)** is a global safety switch. It leaves scanning,
 queueing, transcoding, verification, previews, and rollback available, but blocks
 manual replacement, auto-replace, and quarantine-original purge. Expired failed
 outputs under `/work` are still cleaned because that never touches an original.
 Use dry-run for first passes over a real library when you want evidence without
 any original-file changes.
 
-**Cleanup retention** applies one simple retention window to quarantined originals
-and failed outputs under `/work`. The timed sweep runs at startup and every six
+**Keep replaced originals** is one choice for quarantined originals and failed outputs
+under `/work`: **Until I approve each one**, the default, or **For a number of days**. The timed sweep runs at startup and every six
 hours. When a failed output expires, its job row, verification report, FFmpeg log,
 failure classification, and measured output size remain available for diagnosis;
-only the reproducible scratch file is removed. A value of `0` keeps both kinds of
-file indefinitely. The reclaimable-space preview beside the setting uses the saved
+only the reproducible scratch file is removed. With **Until I approve each one**, no space
+is freed before you approve. The reclaimable-space preview beside the setting uses the saved
 policy and current file sizes. **Clean up now** applies that same policy immediately
 after a confirmation; it does not bypass the retention window or dry-run protection.
 
-Cleanup retention is not a backup policy; retain independent backups of
+Quarantine is not a backup; retain independent backups of
 irreplaceable media and `/config`.
 
 ## Excluded folders and names

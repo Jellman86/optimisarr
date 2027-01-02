@@ -1,6 +1,8 @@
 // Which encoder tuning settings the encoder this server uses will honour, so the library editor
 // can keep a setting in view and say why it does nothing. Mirrors EncoderTuningPolicy on the
 // server, which passes each encoder only what it understands.
+import type { EncoderCapability } from './api'
+
 export type EncoderFamily = 'x26x' | 'svtav1' | 'nvenc' | 'qsv' | 'vaapi' | 'amf'
 export type EncoderSetting = 'contentTune' | 'maxBitrate' | 'minBitrate' | 'adaptiveQuantisation'
 
@@ -39,4 +41,24 @@ export function encoderIgnores(family: EncoderFamily | null, setting: EncoderSet
 
 export function encoderName(family: EncoderFamily): string {
   return names[family]
+}
+
+// The names the server's hardware test gives each encoder mode; see EncoderSelector.
+const testedModes: Record<string, string> = {
+  Cpu: 'CPU', NvidiaNvenc: 'NVIDIA NVENC', AmdAmf: 'AMD AMF', IntelQsv: 'Intel QSV', Vaapi: 'VAAPI',
+}
+const formats = [['hevc', 'HEVC'], ['h264', 'H.264'], ['av1', 'AV1']] as const
+
+/**
+ * Which video formats a chosen encoder can make on this server, going by the server's own test.
+ * Null while that is unknown, and for Auto, which picks an encoder that works for each job.
+ */
+export function encoderFormats(encoderMode: string, tested: readonly EncoderCapability[] | null): { works: string[]; missing: string[] } | null {
+  const mode = testedModes[encoderMode]
+  if (!mode || !tested?.length) return null
+  const works = (codec: string) => tested.some((encoder) => encoder.available && encoder.mode === mode && encoder.codec === codec)
+  return {
+    works: formats.filter(([codec]) => works(codec)).map(([, name]) => name),
+    missing: formats.filter(([codec]) => !works(codec)).map(([, name]) => name),
+  }
 }

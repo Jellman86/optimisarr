@@ -31,7 +31,7 @@ test('Polish translation preserves Optimisarr terms and uses Polish diacritics',
   assert.equal(pl.language.label, 'Język')
   assert.match(JSON.stringify(pl), /[ąćęłńóśźżĄĆĘŁŃÓŚŹŻ]/)
   assert.match(pl.imageCheck.how, /SSIMULACRA2/)
-  assert.match(pl.settings.vmaf_hint, /libvmaf/)
+  assert.match(pl.settings.vmaf_hint, /VMAF/)
   assert.match(pl.libraries.vmaf_thresholds, /VMAF/)
 })
 
@@ -57,6 +57,7 @@ test('Polish library summaries, playback lines, titles, and dates format cleanly
     audioBitrateKbps: 128,
     downmixToStereo: false,
     minFileSizeBytes: 0,
+    skipsEfficientSources: true,
   }
   const summary = summariseLibrary(
     { ...newLibraryDefaults(), name: 'Filmy', path: '/media/movies', mediaType: 'Film' },

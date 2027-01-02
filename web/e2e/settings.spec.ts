@@ -48,6 +48,7 @@ const tools = [
 const hardware = {
   hardwareAccelerators: ['cuda', 'vaapi', 'qsv', 'drm', 'opencl', 'vulkan'],
   encoders: [
+    ...['h264', 'hevc', 'av1'].map(codec => ({ name: `software_${codec}`, codec, mode: 'CPU', available: true })),
     { name: 'h264_qsv', codec: 'h264', mode: 'Intel QSV', available: true },
     { name: 'hevc_qsv', codec: 'hevc', mode: 'Intel QSV', available: true },
     { name: 'av1_qsv', codec: 'av1', mode: 'Intel QSV', available: false },
@@ -151,16 +152,16 @@ test('advanced workload controls preview and save independent local capacity', a
       saved = route.request().postDataJSON()
       return json(route, saved)
     }
-    return json(route, { ...settings, workloadConcurrencyMode: 'Automatic', nonVideoSlots: 0,
+    return json(route, { ...settings, remoteWorkersAvailable: true, remoteWorkersEnabled: true, workloadConcurrencyMode: 'Automatic', nonVideoSlots: 0,
       evidenceValidationSlots: 1, automaticNonVideoSlots: 1, automaticEvidenceValidationSlots: 2 })
   })
   await page.goto('/#/settings/encoding')
-  await page.getByText('Advanced workload lanes').click()
-  await expect(page.getByText('1 video · 1 extra audio/image · 2 evidence')).toBeVisible()
-  await page.getByLabel('Lane allocation').selectOption('Manual')
-  await page.getByLabel('Extra audio & image slots').fill('2')
-  await page.getByLabel('Evidence validation slots').fill('3')
-  await expect(page.getByText('1 video · 2 extra audio/image · 3 evidence')).toBeVisible()
+  await page.getByText('Extra jobs alongside video').click()
+  await expect(page.getByText('1 video · 1 extra music or photo · 2 worker results')).toBeVisible()
+  await page.getByLabel('How many extra jobs').selectOption('Manual')
+  await page.getByLabel('Extra music and photo jobs').fill('2')
+  await page.getByLabel('Worker results checked at once').fill('3')
+  await expect(page.getByText('1 video · 2 extra music or photo · 3 worker results')).toBeVisible()
   await page.getByRole('button', { name: 'Save settings' }).click()
   expect(saved).toMatchObject({ workloadConcurrencyMode: 'Manual', nonVideoSlots: 2, evidenceValidationSlots: 3 })
   await page.setViewportSize({ width: 375, height: 667 })
@@ -175,7 +176,7 @@ test('strict sidecar verification defaults on and an explicit opt-out is saved',
     return json(route, current)
   })
   await page.goto('/#/settings/files')
-  const strict = page.getByRole('checkbox', { name: 'Verify entirely on the sidecar', exact: true })
+  const strict = page.getByRole('checkbox', { name: 'Workers check what they encode', exact: true })
   await expect(strict).toHaveCount(0)
   await page.getByRole('checkbox', { name: 'Remote workers', exact: true }).check()
   await expect(strict).toBeChecked()
@@ -443,10 +444,10 @@ test('the overview is two grouped lists with body-sized state and quiet icons', 
 test('Encoding and Files & safety are setting rows that light up when changed and can be put back', async ({ page }) => {
   await mockSettings(page)
   await page.goto('/#/settings/encoding')
-  for (const label of ['Hardware decoding', 'HDR tone-map engine']) {
+  for (const label of ['Hardware decoding', 'How HDR is turned into SDR']) {
     await expect(page.locator(`[data-setting-row="${label}"]`)).toBeVisible()
   }
-  const toneMap = page.locator('[data-setting-row="HDR tone-map engine"]')
+  const toneMap = page.locator('[data-setting-row="How HDR is turned into SDR"]')
   await page.locator('#hdr-tone-map-mode').selectOption('Hardware')
   await expect(toneMap).toHaveAttribute('data-setting-changed', '')
   await expect(toneMap.getByText('was Software (compatible)')).toBeVisible()
@@ -455,27 +456,133 @@ test('Encoding and Files & safety are setting rows that light up when changed an
   await expect(toneMap).not.toHaveAttribute('data-setting-changed', '')
 
   await page.goto('/#/settings/files')
-  for (const label of ['Dry-run mode', 'Allow cross-filesystem replacement', 'Minimum free work disk', 'Cleanup retention']) {
+  for (const label of ['Lock replacing (dry-run)', 'Allow replacing between different disks', 'Free space on the work disk', 'Keep replaced originals']) {
     await expect(page.locator(`[data-setting-row="${label}"]`)).toBeVisible()
   }
   await expect(page.locator('.settings-detail .card .card')).toHaveCount(0)
 
-  const crossFs = page.locator('[data-setting-row="Allow cross-filesystem replacement"]')
-  await page.getByRole('checkbox', { name: 'Allow cross-filesystem replacement', exact: true }).check()
+  const crossFs = page.locator('[data-setting-row="Allow replacing between different disks"]')
+  await page.getByRole('checkbox', { name: 'Allow replacing between different disks', exact: true }).check()
   await expect(crossFs).toHaveAttribute('data-setting-changed', '')
   await expect(crossFs.getByText('was Off')).toBeVisible()
   await crossFs.getByRole('button', { name: 'put back' }).click()
-  await expect(page.getByRole('checkbox', { name: 'Allow cross-filesystem replacement', exact: true })).not.toBeChecked()
+  await expect(page.getByRole('checkbox', { name: 'Allow replacing between different disks', exact: true })).not.toBeChecked()
 
-  const freeDisk = page.locator('[data-setting-row="Minimum free work disk"]')
-  await page.locator('#free-disk').fill('20')
+  const freeDisk = page.locator('[data-setting-row="Free space on the work disk"]')
+  await page.locator('#free-disk-number').fill('20')
   await expect(freeDisk).toHaveAttribute('data-setting-changed', '')
   const actions = page.locator('[data-settings-actions]')
   await expect(actions).toHaveClass(/\bsticky-actions\b/)
   await expect(actions).toContainText('1 unsaved change')
   await actions.getByRole('button', { name: 'Discard' }).click()
-  await expect(page.locator('#free-disk')).toHaveValue('10')
+  await expect(page.locator('#free-disk-number')).toHaveValue('10')
   await expect(actions).toHaveCount(0)
+})
+
+test('the files room says how long originals stay, and whether free space is checked', async ({ page }) => {
+  await mockSettings(page)
+  await page.route('**/api/settings', route => json(route, { ...settings, dryRunMode: false }))
+  await page.goto('/#/settings/files')
+  const state = page.locator('[data-settings-room="files"]')
+  await page.locator('#cleanup-retention-number').fill('30')
+  await page.getByRole('navigation', { name: 'Breadcrumb' }).getByRole('link', { name: 'Settings' }).click()
+  await expect(state).toContainText('originals deleted after 30 days')
+  await state.click()
+  await page.locator('#cleanup-retention').selectOption({ label: 'Until I approve each one' })
+  await page.getByRole('navigation', { name: 'Breadcrumb' }).getByRole('link', { name: 'Settings' }).click()
+  await expect(state).toContainText('Keeps 10 GB free · originals kept until you approve')
+  await state.click()
+  await page.locator('#free-disk').selectOption({ label: 'Start jobs anyway' })
+  await page.getByRole('navigation', { name: 'Breadcrumb' }).getByRole('link', { name: 'Settings' }).click()
+  await expect(state).toContainText('Free space not checked · originals kept until you approve')
+})
+
+test('a number that can be switched off never needs a 0, and an empty box brings the last one back', async ({ page }) => {
+  await mockSettings(page)
+  let saved: Record<string, unknown> | null = null
+  await page.route('**/api/settings', async route => {
+    if (route.request().method() !== 'PUT') return json(route, settings)
+    saved = route.request().postDataJSON() as Record<string, unknown>
+    return json(route, saved)
+  })
+  await page.goto('/#/settings/files')
+  const keep = page.getByLabel('Keep replaced originals', { exact: true }).and(page.locator('select'))
+  const days = page.getByRole('spinbutton', { name: 'Keep replaced originals' })
+  await expect(keep.locator('option:checked')).toHaveText('For a number of days')
+  await expect(days).toHaveValue('14')
+
+  // Nothing but a whole number above 0 is taken over.
+  for (const typed of ['', '0', '-3', '2.5']) {
+    await days.fill(typed)
+    await days.blur()
+    await expect(days).toHaveValue('14')
+  }
+  await expect(page.locator('[data-settings-actions]')).toHaveCount(0)
+
+  await keep.selectOption({ label: 'Until I approve each one' })
+  await expect(days).toHaveCount(0)
+  await expect(page.locator('[data-setting-row="Keep replaced originals"]').getByText('was 14 days')).toBeVisible()
+  await page.getByRole('button', { name: 'Save settings' }).click()
+  await expect(page.getByText('Settings saved')).toBeVisible()
+  expect(saved).toMatchObject({ replacementQuarantineRetentionDays: 0 })
+
+  // Switching it on again starts from the number it had.
+  await keep.selectOption({ label: 'For a number of days' })
+  await expect(days).toHaveValue('14')
+
+  await page.goto('/#/settings/encoding')
+  await expect(page.locator('#cpu-threads option:checked')).toHaveText('No limit')
+  await page.locator('#cpu-threads').selectOption({ label: 'Limit each job' })
+  await expect(page.locator('#cpu-threads-number')).toHaveValue('4')
+})
+
+test('only encoders this server has can be chosen, and the page says what the chosen one can make', async ({ page }) => {
+  await mockSettings(page)
+  await page.goto('/#/settings/encoding')
+  const encoder = page.locator('#encoder-mode')
+  const formats = page.locator('[data-encoder-formats]')
+  await expect(encoder.locator('option')).toHaveText(['Automatic', 'Processor (CPU)', 'NVIDIA graphics (NVENC): not found here',
+    'AMD graphics (AMF): not found here', 'Intel graphics (Quick Sync)', 'Linux graphics driver (VAAPI): not found here'])
+  await expect(encoder.locator('option:disabled')).toHaveCount(3)
+  await expect(formats).toHaveCount(0)
+
+  await encoder.selectOption('IntelQsv')
+  await expect(formats).toHaveText('Works on this server for HEVC and H.264. Libraries that save video as AV1 will fail on this server.')
+  await encoder.selectOption('Cpu')
+  await expect(formats).toHaveText('Works on this server for HEVC, H.264, and AV1.')
+})
+
+test('a saved encoder this server no longer has stays visible, with what to do', async ({ page }) => {
+  await mockSettings(page)
+  await page.route('**/api/settings', route => json(route, { ...settings, encoderMode: 'NvidiaNvenc' }))
+  await page.goto('/#/settings/encoding')
+  await expect(page.locator('#encoder-mode')).toHaveValue('NvidiaNvenc')
+  await expect(page.locator('[data-encoder-formats]')).toHaveText('This server doesn’t have it, so every video it encodes will fail. Choose Automatic.')
+})
+
+test('every encoder is offered while the server cannot test its hardware', async ({ page }) => {
+  await mockSettings(page)
+  await page.route('**/api/system/hardware', route => json(route, { code: 'x', error: 'no' }, 500))
+  await page.goto('/#/settings/encoding')
+  await expect(page.locator('#encoder-mode option')).toHaveCount(6)
+  await expect(page.locator('#encoder-mode option:disabled')).toHaveCount(0)
+})
+
+test('worker results are only mentioned while workers are on', async ({ page }) => {
+  await mockSettings(page)
+  let workers = false
+  await page.route('**/api/settings', route => json(route, { ...settings, workloadConcurrencyMode: 'Manual', nonVideoSlots: 1, evidenceValidationSlots: 2,
+    automaticNonVideoSlots: 1, automaticEvidenceValidationSlots: 1, remoteWorkersAvailable: true, remoteWorkersEnabled: workers }))
+  await page.goto('/#/settings/encoding')
+  await page.getByText('Extra jobs alongside video', { exact: true }).click()
+  await expect(page.locator('#non-video-slots')).toBeVisible()
+  await expect(page.locator('#evidence-slots')).toHaveCount(0)
+  await expect(page.locator('[data-workload-preview] strong')).toHaveText('1 video · 1 extra music or photo')
+  workers = true
+  await page.reload()
+  await page.getByText('Extra jobs alongside video', { exact: true }).click()
+  await expect(page.locator('#evidence-slots')).toBeVisible()
+  await expect(page.locator('[data-workload-preview] strong')).toHaveText('1 video · 1 extra music or photo · 2 worker results')
 })
 
 test('the settings save bar stays in reach, but scrolls with the page on a short viewport', async ({ page }) => {
@@ -796,21 +903,20 @@ test('AI super-resolution settings stay hidden behind the experimental switch un
   await page.route('**/api/system/super-resolution/realcugan', route => { detections++; return json(route, realCugan) })
   await page.goto('/#/settings')
 
-  await expect(page.getByText('Off — video jobs keep the normal pipeline')).toBeVisible()
+  await expect(page.getByRole('button', { name: /^AI super-resolution/ }).locator('[data-room-state]')).toHaveText('Off')
   await page.getByRole('button', { name: /^AI super-resolution/ }).click()
 
   // Off: only the switch is offered, and nothing about the engine runs.
   const toggle = page.getByLabel('Enable AI super-resolution (experimental)')
   await expect(toggle).toBeVisible()
   await expect(page.locator('#sr-preset')).toHaveCount(0)
-  await expect(page.getByRole('button', { name: 'Test with a real sample run' })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Test with a small picture' })).toHaveCount(0)
   expect(detections).toBe(0)
 
   // Switching it on reveals the engine settings; testing waits until the switch is saved.
   await toggle.check()
   await expect(page.getByText('Save to turn AI super-resolution on, then check and test the engine here.')).toBeVisible()
-  await page.getByLabel('Content preset').selectOption('pro')
-  // The preset's tooltip also says "denoise level", so target the control itself.
+  await page.locator('#sr-preset').selectOption('pro')
   await page.locator('#sr-noise').selectOption('3')
   await page.getByRole('button', { name: 'Save settings' }).click()
   await expect(page.getByText('Settings saved')).toBeVisible()
@@ -818,7 +924,7 @@ test('AI super-resolution settings stay hidden behind the experimental switch un
   expect(section).toMatchObject({ enabled: true, preset: 'pro', noiseLevel: 3 })
 
   // Saved on, the room checks the machine's real, mocked readiness.
-  await expect(page.getByText('Installed and configured — run the probe to prove the runtime.')).toBeVisible()
+  await expect(page.getByText('Installed. Run the test to make sure it works.')).toBeVisible()
 
   // Restoring defaults resets the engine configuration but leaves the switch as it was.
   await page.getByRole('button', { name: 'Restore defaults' }).click()
@@ -835,8 +941,8 @@ test('the super-resolution probe reports a real sample run and a failed save sta
     json(route, { success: true, exitCode: 0, error: null, outputTail: '', deviceUsed: 'auto' }))
   await page.goto("/#/settings/super-resolution")
 
-  await page.getByRole('button', { name: 'Test with a real sample run' }).click()
-  await expect(page.getByText('The engine produced an upscaled sample on device auto.')).toBeVisible()
+  await page.getByRole('button', { name: 'Test with a small picture' }).click()
+  await expect(page.getByText('It works. A small picture was upscaled on auto.')).toBeVisible()
 
   // A rejected save surfaces the server's specific error instead of pretending it worked.
   await page.route('**/api/settings', async route => {
@@ -844,7 +950,7 @@ test('the super-resolution probe reports a real sample run and a failed save sta
     // The wire error shape is flat: { code, error } with a human fallback string.
     return json(route, { code: 'superResolution.modelUnavailable', error: 'The models-pro model set ships no model for scale 2x at noise level 1.' }, 400)
   })
-  await page.getByLabel('Content preset').selectOption('pro')
+  await page.locator('#sr-preset').selectOption('pro')
   await page.getByRole('button', { name: 'Save settings' }).click()
   await expect(page.getByText('no model for scale 2x')).toBeVisible()
 })
@@ -857,10 +963,10 @@ test('super-resolution offers specific GPUs, keeps a saved device visible, and d
 
   const device = page.locator('#sr-device')
   await expect(device).toHaveValue('gpu:5')
-  await expect(device.locator('option')).toHaveText(['Automatic (Vulkan)', 'CPU', 'Vulkan GPU 0', 'Vulkan GPU 1', 'Vulkan GPU 2', 'Vulkan GPU 3', 'Vulkan GPU 5'])
+  await expect(device.locator('option')).toHaveText(['Automatic', 'Processor (very slow)', 'Graphics card 0', 'Graphics card 1', 'Graphics card 2', 'Graphics card 3', 'Graphics card 5'])
   await device.selectOption('gpu:1')
   await expect(device).toHaveValue('gpu:1')
-  await expect(page.getByText('At 3×, a 1080p source becomes 3240p.')).toBeVisible()
+  await expect(page.getByText('At 3×, a 1080p video becomes 3240p.')).toBeVisible()
 })
 
 test('the managers can be asked which files they track, and one that cannot answer says so', async ({ page }) => {
@@ -995,10 +1101,180 @@ test('each super-resolution engine can be checked and tested on its own', async 
 
   await page.getByLabel('Engine to check').selectOption('realesrgan')
 
-  await expect(page.getByText('Not installed — the engine executable was not found.')).toBeVisible()
-  await page.getByRole('button', { name: 'Test with a real sample run' }).click()
-  await expect(page.getByText('The engine produced an upscaled sample on device auto.')).toBeVisible()
+  await expect(page.getByText('Not installed. The program was not found.')).toBeVisible()
+  await page.getByRole('button', { name: 'Test with a small picture' }).click()
+  await expect(page.getByText('It works. A small picture was upscaled on auto.')).toBeVisible()
   expect(probed).toBe(true)
+})
+
+test('clearing a number key by key brings back the number it had, not a part of it', async ({ page }) => {
+  await mockSettings(page)
+  let saved: Record<string, unknown> | null = null
+  const thirtyDays = { ...settings, replacementQuarantineRetentionDays: 30 }
+  await page.route('**/api/settings', async route => {
+    if (route.request().method() !== 'PUT') return json(route, thirtyDays)
+    saved = route.request().postDataJSON() as Record<string, unknown>
+    return json(route, saved)
+  })
+  await page.goto('/#/settings/files')
+  const days = page.getByRole('spinbutton', { name: 'Keep replaced originals' })
+  const actions = page.locator('[data-settings-actions]')
+
+  // 30, 3, empty. Originals older than 3 days would be deleted if 3 were kept.
+  await days.press('End')
+  await days.press('Backspace')
+  await days.press('Backspace')
+  await expect(days).toHaveValue('')
+  await days.blur()
+  await expect(days).toHaveValue('30')
+  await expect(actions).toHaveCount(0)
+
+  // The same for a number that is only possible on the way to an impossible one.
+  await days.press('ControlOrMeta+a')
+  await days.pressSequentially('2.5')
+  await days.blur()
+  await expect(days).toHaveValue('30')
+  await expect(actions).toHaveCount(0)
+
+  // Clearing it and typing another number still works, and is what gets saved.
+  await days.press('End')
+  await days.press('Backspace')
+  await days.press('Backspace')
+  await days.pressSequentially('45')
+  await expect(days).toHaveValue('45')
+  await page.getByRole('button', { name: 'Save settings' }).click()
+  await expect(page.getByText('Settings saved')).toBeVisible()
+  expect(saved).toMatchObject({ replacementQuarantineRetentionDays: 45 })
+
+  // From then on, 45 is the number that comes back.
+  await days.press('End')
+  await days.press('Backspace')
+  await days.press('Backspace')
+  await days.blur()
+  await expect(days).toHaveValue('45')
+})
+
+test('switching a number on again starts from the saved one, also after another page', async ({ page }) => {
+  await mockSettings(page)
+  await page.route('**/api/settings', route => json(route, { ...settings, replacementQuarantineRetentionDays: 90 }))
+  await page.goto('/#/settings/files')
+  await page.locator('#cleanup-retention').selectOption('off')
+  await page.getByRole('navigation', { name: 'Breadcrumb' }).getByRole('link', { name: 'Settings' }).click()
+  await page.getByRole('button', { name: /^Files & safety/ }).click()
+  await page.locator('#cleanup-retention').selectOption('on')
+  await expect(page.getByRole('spinbutton', { name: 'Keep replaced originals' })).toHaveValue('90')
+  await expect(page.locator('[data-settings-actions]')).toHaveCount(0)
+})
+
+test('a number typed while a save is running never hides the number that counts', async ({ page }) => {
+  await mockSettings(page)
+  let finishSave = () => {}
+  const held = new Promise<void>(resolve => { finishSave = resolve })
+  await page.route('**/api/settings', async route => {
+    if (route.request().method() !== 'PUT') return json(route, { ...settings, replacementQuarantineRetentionDays: 30 })
+    await held
+    return json(route, route.request().postDataJSON())
+  })
+  await page.goto('/#/settings/files')
+  const days = page.getByRole('spinbutton', { name: 'Keep replaced originals' })
+  await days.fill('45')
+  await page.getByRole('button', { name: 'Save settings' }).click()
+  await days.press('ControlOrMeta+a')
+  await days.pressSequentially('60')
+  await expect(days).toHaveValue('60')
+  finishSave()
+  await expect(page.getByText('Settings saved')).toBeVisible()
+  await expect(days).toBeFocused()
+  await expect(days).toHaveValue('45')
+})
+
+test('a saved upscaling choice its model does not have is shown and can be put right', async ({ page }) => {
+  await mockSettings(page)
+  let saved: Record<string, unknown> | null = null
+  const restored = { ...settings, superResolution: { ...settings.superResolution, enabled: true, preset: 'nose', scale: 4, noiseLevel: 1 } }
+  await page.route('**/api/settings', async route => {
+    if (route.request().method() !== 'PUT') return json(route, restored)
+    saved = route.request().postDataJSON() as Record<string, unknown>
+    return json(route, saved)
+  })
+  await page.goto('/#/settings/super-resolution')
+  const size = page.locator('#sr-scale')
+  const warning = page.locator('[data-upscale-impossible]')
+  await expect(size).toBeEnabled()
+  await expect(size.locator('option:checked')).toHaveText('4× (720p → 2880p): not in this model')
+  await expect(page.locator('#sr-noise option:checked')).toHaveText('Light: not in this model')
+  await expect(warning).toHaveText('The chosen model does not have this size with this noise removal. No setting can be saved until you choose another.')
+  await expect(page.locator('[data-settings-actions]')).toHaveCount(0)
+
+  await size.selectOption('2')
+  await expect(warning).toHaveCount(0)
+  await expect(size.locator('option')).toHaveText(['2× (720p → 1440p)'])
+  await expect(size).toBeDisabled()
+  await expect(page.locator('#sr-noise option:checked')).toHaveText('None')
+  await page.getByRole('button', { name: 'Save settings' }).click()
+  await expect(page.getByText('Settings saved')).toBeVisible()
+  expect(saved).toMatchObject({ superResolution: { preset: 'nose', scale: 2, noiseLevel: 0 } })
+})
+
+test('a saved upscaling choice its model does not have is also shown while upscaling is off', async ({ page }) => {
+  // Backups never switch the engine on, so this is how a restored one arrives.
+  await mockSettings(page)
+  let saved: Record<string, unknown> | null = null
+  const restored = { ...settings, superResolution: { ...settings.superResolution, enabled: false, preset: 'nose', scale: 4, noiseLevel: 1 } }
+  await page.route('**/api/settings', async route => {
+    if (route.request().method() !== 'PUT') return json(route, restored)
+    saved = route.request().postDataJSON() as Record<string, unknown>
+    return json(route, saved)
+  })
+  await page.goto('/#/settings')
+  const room = page.getByRole('button', { name: /^AI super-resolution/ })
+  await expect(room.locator('[data-room-state]')).toContainText('No setting can be saved until you choose another.')
+
+  await room.click()
+  const size = page.locator('#sr-scale')
+  const warning = page.locator('[data-upscale-impossible]')
+  await expect(warning).toBeVisible()
+  await expect(size).toHaveAccessibleDescription(/No setting can be saved until you choose another\./)
+  await expect(page.locator('#sr-device')).toHaveCount(0)
+
+  // The boxes stay until it is saved, so the choice can still be seen and changed.
+  await size.selectOption('2')
+  await expect(warning).toHaveCount(0)
+  await expect(size).toBeVisible()
+  await page.getByRole('button', { name: 'Save settings' }).click()
+  await expect(page.getByText('Settings saved')).toBeVisible()
+  expect(saved).toMatchObject({ superResolution: { enabled: false, preset: 'nose', scale: 2, noiseLevel: 0 } })
+  await expect(size).toHaveCount(0)
+})
+
+test('only sizes and noise levels the chosen upscaling model has are offered', async ({ page }) => {
+  await mockSettings(page)
+  const enabled = { ...settings, superResolution: { ...settings.superResolution, enabled: true } }
+  await page.route('**/api/settings', route => json(route, enabled))
+  await page.goto('/#/settings/super-resolution')
+  const model = page.locator('#sr-preset'), size = page.locator('#sr-scale'), noise = page.locator('#sr-noise')
+  await expect(size.locator('option')).toHaveText(['2× (720p → 1440p)', '3× (720p → 2160p)', '4× (720p → 2880p)'])
+  await expect(noise.locator('option')).toHaveText(['Careful: changes least', 'None', 'Light', 'Medium', 'Strong'])
+  await expect(noise).toHaveValue('1')
+
+  // At 4× this model has no light or medium, so the nearest level it has is taken.
+  await size.selectOption('4')
+  await expect(noise.locator('option')).toHaveText(['Careful: changes least', 'None', 'Strong'])
+  await expect(noise).toHaveValue('0')
+
+  // Putting back a level that only exists at the saved size puts the size back with it.
+  await page.locator('[data-setting-row="Noise removal"]').getByRole('button', { name: 'put back' }).click()
+  await expect(noise).toHaveValue('1')
+  await expect(size).toHaveValue('2')
+  await expect(page.locator('[data-settings-actions]')).toHaveCount(0)
+
+  await model.selectOption('nose')
+  await expect(size).toBeDisabled()
+  await expect(noise).toBeDisabled()
+  await expect(noise).toHaveValue('0')
+  await expect(page.locator('[data-setting-row="How much larger"] [data-setting-reason]')).toHaveText('This model has no other choice here.')
+  await page.getByRole('navigation', { name: 'Breadcrumb' }).getByRole('link', { name: 'Settings' }).click()
+  await expect(page.getByRole('button', { name: /^AI super-resolution/ }).locator('[data-room-state]')).toHaveText('NoSE (2× only) · 2× · noise removal: None')
 })
 
 test('choosing the CPU warns that Real-ESRGAN cannot use it', async ({ page }) => {
@@ -1009,7 +1285,7 @@ test('choosing the CPU warns that Real-ESRGAN cannot use it', async ({ page }) =
 
   await page.locator('#sr-device').selectOption('cpu')
 
-  await expect(page.getByText('Real-ESRGAN has no CPU mode')).toBeVisible()
+  await expect(page.getByText('Real-ESRGAN can’t use the processor')).toBeVisible()
 })
 
 test('switching engines while a check runs never shows the other engines answer', async ({ page }) => {
@@ -1028,8 +1304,8 @@ test('switching engines while a check runs never shows the other engines answer'
   await page.getByLabel('Engine to check').selectOption('realesrgan')
   answerCugan()
 
-  await expect(page.getByText('Not installed — the engine executable was not found.')).toBeVisible()
-  await expect(page.getByText('Installed and configured — run the probe to prove the runtime.')).toHaveCount(0)
+  await expect(page.getByText('Not installed. The program was not found.')).toBeVisible()
+  await expect(page.getByText('Installed. Run the test to make sure it works.')).toHaveCount(0)
 })
 
 test('the super-resolution probe shows software Vulkan, driver diagnostics and hardware GPUs', async ({ page }) => {
@@ -1049,7 +1325,7 @@ test('the super-resolution probe shows software Vulkan, driver diagnostics and h
     }))
   await page.goto('/#/settings/super-resolution')
 
-  await page.getByRole('button', { name: 'Test with a real sample run' }).click()
+  await page.getByRole('button', { name: 'Test with a small picture' }).click()
   const warnBanner = page.locator('.tone-warn')
   await expect(warnBanner).toContainText('llvmpipe')
   await expect(warnBanner).toContainText('NVIDIA_DRIVER_CAPABILITIES')
@@ -1070,7 +1346,7 @@ test('the super-resolution probe shows software Vulkan, driver diagnostics and h
       usingSoftwareVulkan: false,
       warning: null,
     }))
-  await page.getByRole('button', { name: 'Test with a real sample run' }).click()
+  await page.getByRole('button', { name: 'Test with a small picture' }).click()
   await expect(page.locator('.tone-ok')).toContainText('NVIDIA GeForce GTX 1050')
 })
 
@@ -1082,7 +1358,7 @@ test('typing the saved free-disk headroom back clears the dirty state, and saved
   })
   await page.goto('/#/settings/files')
 
-  const freeDisk = page.locator('#free-disk')
+  const freeDisk = page.locator('#free-disk-number')
   const freeDiskRow = page.locator('[data-setting-row]', { has: freeDisk })
   await freeDisk.fill('20')
   await expect(freeDiskRow).toHaveAttribute('data-setting-changed', '')

@@ -54,7 +54,7 @@ Settings after Tools has validated the encoder.
 ### HDR-to-SDR tone mapping
 
 The per-library **HDR handling** drop-down remains the output policy: only **Tone-map to SDR**
-requests a colour conversion. **Settings → Encoding → HDR tone-map engine** chooses its
+requests a colour conversion. **Settings → Encoding → How HDR is turned into SDR** chooses its
 machine-specific implementation:
 
 - **Software (compatible)** is the default and uses the established `zscale`/Hable Rec.709 path.
@@ -81,7 +81,7 @@ offers it as **AMD AMF**. It is used only where a real test encode proved it: on
 Optimisarr asks AMF for constant quantisation (`-rc cqp` with the same `-qp_i` and `-qp_p`),
 with the same headroom as the other hardware encoders, and passes a library's
 [keyframe interval](configuration.md#keyframe-interval) as `-g`. AMF encodes frames decoded in
-software, so **Hardware decoding** does not apply to it. Content tuning, bitrate limits and
+software, so **Hardware decoding** does not apply to it. **Type of picture**, bitrate limits and
 adaptive quantisation are not passed to AMF. AV1 AMF (`av1_amf`) is not used, because it reads
 its quantiser on a 0–255 scale rather than the scale Optimisarr's quality number is on.
 

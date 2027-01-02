@@ -304,6 +304,8 @@ export type RuleProfileSpec = {
   audioBitrateKbps?: number
   downmixToStereo: boolean
   minFileSizeBytes: number
+  /** Whether the preset leaves files alone that are already small for their picture. AV1 tries them. */
+  skipsEfficientSources: boolean
 }
 
 export type LibraryOptions = {

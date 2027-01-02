@@ -31,7 +31,7 @@ test('Vietnamese translation preserves Optimisarr terms and uses Vietnamese diac
   assert.equal(vi.language.label, 'Ngôn ngữ')
   assert.match(JSON.stringify(vi), /[ăâđêôơưĂÂĐÊÔƠƯạảấầẩẫậắằẳẵặẹẻẽếềểễệọỏốồổỗộớờởỡợụủứừửữựỳỵỷỹ]/)
   assert.match(vi.imageCheck.how, /SSIMULACRA2/)
-  assert.match(vi.settings.vmaf_hint, /libvmaf/)
+  assert.match(vi.settings.vmaf_hint, /VMAF/)
   assert.match(vi.libraries.vmaf_thresholds, /VMAF/)
 })
 
@@ -57,6 +57,7 @@ test('Vietnamese library summaries, playback lines, titles, and dates format cle
     audioBitrateKbps: 128,
     downmixToStereo: false,
     minFileSizeBytes: 0,
+    skipsEfficientSources: true,
   }
   const summary = summariseLibrary(
     { ...newLibraryDefaults(), name: 'Phim', path: '/media/movies', mediaType: 'Film' },

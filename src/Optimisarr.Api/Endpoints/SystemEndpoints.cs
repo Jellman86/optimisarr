@@ -144,7 +144,8 @@ internal static class SystemEndpoints
                     audioTargetCodec = rules.TargetAudioCodec,
                     audioBitrateKbps = rules.AudioBitrateKbps,
                     downmixToStereo = rules.DownmixToStereo,
-                    minFileSizeBytes = rules.MinFileSizeBytes
+                    minFileSizeBytes = rules.MinFileSizeBytes,
+                    skipsEfficientSources = rules.MinSourceBitsPerPixelSecond is not null
                 };
             }),
             hdrHandlings = Enum.GetNames<HdrHandling>(),

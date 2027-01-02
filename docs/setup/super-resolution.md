@@ -54,7 +54,7 @@ means for one minute of 24 fps video:
 
 | Engine and model | Upscale | Intel Arrow Lake integrated GPU | NVIDIA RTX 4070 |
 |---|---|---|---|
-| Real-CUGAN `mixed` | 1080p, 2× | about 6 s (2.5 hours) | about 0.3 s (8 minutes) |
+| Real-CUGAN SE | 1080p, 2× | about 6 s (2.5 hours) | about 0.3 s (8 minutes) |
 | Real-ESRGAN `animevideov3` | 1080p, 2× | not measured | about 0.2 s (4 minutes) |
 | Real-ESRGAN `animevideov3` | 720p, 2× | about 2.5 s (1 hour) | about 1.2 s (30 minutes) |
 | Real-ESRGAN `animevideov3` | 720p, 4× | about 3.5 s (1.5 hours) | about 1.3 s (30 minutes) |
@@ -76,24 +76,25 @@ limit** setting counts here too. Workers use half of their own processor threads
 
 In **Settings → AI super-resolution**, switch on **Enable AI super-resolution (experimental)** and
 save. The engine settings then appear, and the status card checks the machine. Choose which engine
-to check, and **Test with a real sample run** upscales one small picture: the only check that proves
+to check, and **Test with a small picture** upscales one small picture: the only check that proves
 the Vulkan runtime and device work. For Real-ESRGAN it runs `animevideov3` at 2×, and the status
 checks that the files for every model are present.
 
-The preset, upscale factor and denoise level below are Real-CUGAN's, used by a library that has not
-chosen Real-ESRGAN. The device applies to both engines.
+The model, size and noise removal below are Real-CUGAN's, used by a library that has not chosen
+Real-ESRGAN. **Runs on** applies to both engines. Only combinations the chosen model has are offered: if
+you change the model or the size, the noise level moves to the nearest one it has.
 
 | Setting | Values | Notes |
 |---|---|---|
-| Content preset | `mixed` (default) / `pro` / `nose` | Names the model set: `mixed` → `models-se` (2×/3×/4×, every denoise level), `pro` → `models-pro` (2×/3×, denoise −1/0/3), `nose` → `models-nose` (2×, no denoise). |
-| Upscale factor | 2 (default) / 3 / 4 | Every frame is upscaled by this factor. |
-| Denoise level | −1 to 3 (default 1) | −1 conservative, 0 none, 1–3 strength. A combination the model set does not ship is rejected with a specific error, never substituted. |
-| Device | Automatic (default) / CPU / Vulkan GPU 0–3 | Automatic lets the engine pick. Only choose a specific GPU that the sample run has verified. |
-| Engine executable / models directory | empty or absolute paths | Empty uses the bundled engine. Set these only to use a different installation. Each engine has its own pair. Real-ESRGAN's models directory must contain a folder named `models`. |
+| Real-CUGAN model | SE (default) / Pro / NoSE | The model sets that come with Real-CUGAN: SE is its folder `models-se` (every size and noise level), Pro is `models-pro` (2× or 3×, without Light and Medium), NoSE is `models-nose` (2× only, no noise removal). |
+| How much larger | 2× (default) / 3× / 4× | Every picture is made larger by this much. |
+| Noise removal | Careful / None / Light (default) / Medium / Strong | Careful changes the picture least. Light and Medium exist only for SE at 2×. |
+| Runs on | Automatic (default) / Processor / Graphics card 0–3 | Automatic lets the engine pick. Only choose a card that the test below has used. |
+| Program / models folder | empty or absolute paths | Empty uses the bundled engine. Set these only to use a different installation. Each engine has its own pair. Real-ESRGAN's models directory must contain a folder named `models`. |
 
 **Restore defaults** resets the engine settings but leaves the switch as it is. Backups keep
-Real-CUGAN's preset, scale and denoise level and each library's model choice. They never turn the
-engine on or set its device or paths, because those depend on the machine.
+Real-CUGAN's model, size and noise level and each library's model choice. They never turn the
+engine on or set what it runs on or its paths, because those depend on the machine.
 
 ## Enable per library
 
@@ -106,13 +107,13 @@ The two Real-ESRGAN `x4plus` models are fixed 4× networks. Asked for a smaller 
 exits successfully but crops and misstitches the picture, and no later check can tell, so Optimisarr
 refuses those combinations.
 
-When a library opts in, also choose its **Quality check for upscaled results**:
+When a library opts in, also choose **How upscaled video is checked**:
 
 | Choice | What it does |
 |---|---|
-| Catch broken frames (recommended, default) | VMAF is measured and recorded, and only its broken-frame floor applies: the lowest frame must stay above the library's catastrophic floor (40 if none is set). It catches corrupted or glitched output without refusing the intended changes. |
-| Full VMAF gate | The library's normal VMAF gates apply. Most upscales will be refused. |
-| Off | No VMAF; only the structural checks apply. |
+| Catch broken pictures (recommended, default) | VMAF is measured and recorded, and only its broken-frame floor applies: the lowest frame must stay above the library's catastrophic floor (40 if none is set). It catches corrupted or glitched output without refusing the intended changes. |
+| Must meet the quality target | The library's normal VMAF gates apply. Most upscales will be refused. |
+| Don't compare pictures | No VMAF; only the structural checks apply. |
 
 VMAF measures how close a result stays to the original, and an AI upscale changes the picture on
 purpose. On real anime, a good Real-CUGAN upscale scored about 72 on VMAF v1 where a plain
@@ -171,7 +172,7 @@ it is until the result passes and you accept it.
 starts. The server then offers the job again. If only the server restarts, the worker carries on for up to
 five minutes and delivers once it is back. After that the job is offered again from the start.
 
-The engine paths, device and sample run in the settings below are for the server. A worker uses its
+The program paths, **Runs on** and test in the settings above are for the server. A worker uses its
 own; `OPTIMISARR_REALCUGAN` and `OPTIMISARR_REALESRGAN` point it at a different copy.
 
 ## What a job does
@@ -248,17 +249,17 @@ Audio and subtitles are copied untouched; the library's audio re-encode rules do
 ## Troubleshooting
 
 - **Not installed:** no engine was found. Use the x86-64 image, or set the executable path.
-- **Configuration problem:** the chosen combination has no model, a model file is missing, or the
+- **Something is not set up correctly:** the chosen combination has no model, a model file is missing, or the
   engine is not executable. The status names what is missing.
-- **The Vulkan loader is not available:** the image includes it, so this means a custom
+- **Vulkan was not found:** the image includes it, so this means a custom
   installation without `libvulkan.so.1`.
-- **The sample run fails with `vkCreateInstance failed`:** no GPU driver is reachable. Check the
+- **The test fails with `vkCreateInstance failed`:** no GPU driver is reachable. Check the
   device mapping, or the NVIDIA `graphics` capability.
-- **The sample run warns about software Vulkan (`llvmpipe`):** the engine used CPU rendering.
+- **The test warns about software Vulkan (`llvmpipe`):** the engine used CPU rendering.
   On NVIDIA in Docker, check that `NVIDIA_DRIVER_CAPABILITIES` includes `graphics`
   (`compute,video,utility,graphics`); on Intel or AMD, pass `/dev/dri`.
   If NVIDIA encoding works and the warning persists with `graphics` enabled, temporarily set
-  `VK_LOADER_DEBUG=error,warn,driver` in the container environment and repeat the sample run.
+  `VK_LOADER_DEBUG=error,warn,driver` in the container environment and repeat the test.
   Open **Technical details** below the result to see which Vulkan driver manifests the loader found
   and any errors loading them.
   On a native Linux host, compare this with `vulkaninfo --summary` on the host. If the GPU appears
