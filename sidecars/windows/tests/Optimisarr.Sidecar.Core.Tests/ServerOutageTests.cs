@@ -38,11 +38,12 @@ public sealed class ServerOutageTests : IDisposable
         FullVerification: strict ? new RemoteVerificationContract(1, Guid.NewGuid(), false) : null,
         MaxCandidateBytes: maximum, MinCandidateBytes: minimum);
 
-    private JobRunner Runner(int exitCode = 0, TimeSpan? leaseLifetime = null, Func<string, CancellationToken, Task<string>>? hash = null)
+    private JobRunner Runner(int exitCode = 0, TimeSpan? leaseLifetime = null, Func<string, CancellationToken, Task<string>>? hash = null,
+        TimeSpan? retryLimit = null)
     {
         var http = new HttpClient(new Arrivals(_server, path => _arriving(path)));
         var pause = TimeSpan.FromMilliseconds(1);
-        return new JobRunner(new SidecarClient(http), new JobTransfer(http, pause), new FakeMeasuringTranscoder(exitCode, errorTail: "No space on the encoder")
+        return new JobRunner(new SidecarClient(http), new JobTransfer(http, pause, retryLimit: retryLimit), new FakeMeasuringTranscoder(exitCode, errorTail: "No space on the encoder")
             { WriteVmafLogs = true }, Path.Combine(_scratch, "ffmpeg"), _scratch, () => null, leaseLifetime: leaseLifetime, retryPause: pause, hash: hash);
     }
 
@@ -228,6 +229,70 @@ public sealed class ServerOutageTests : IDisposable
         Assert.True(outcome.Delivered, outcome.Detail);
         Assert.Equal(["source", "candidate.mkv"], reads.Names);
         reads.AssertEachHadItsOwnStage();
+    }
+
+    [Theory]
+    [InlineData("/result")]
+    [InlineData("/result/complete")]
+    public async Task A_file_the_server_is_busy_with_is_waited_for_and_the_finished_encode_is_kept(string call)
+    {
+        // A clean-up elsewhere on the server holds its files for a moment. The encode may have taken hours.
+        _server.Away[call] = 3;
+        (_server.AwayStatus, _server.AwayCode) = (HttpStatusCode.Conflict, "dedupe.reserved");
+
+        var outcome = await Runner().RunAsync(Pairing(), Job(), CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(20));
+
+        Assert.True(outcome.Delivered, outcome.Detail);
+        Assert.Equal(4, Calls(call));
+        Assert.Equal(1, Calls("/result/offset"));
+        Assert.Equal("encoded-bytes", Encoding.UTF8.GetString(_server.Delivered));
+    }
+
+    [Fact]
+    public async Task A_file_the_server_never_lets_go_of_is_not_waited_for_without_end()
+    {
+        _server.Away["/result"] = int.MaxValue;
+        (_server.AwayStatus, _server.AwayCode) = (HttpStatusCode.Conflict, "dedupe.reserved");
+
+        var outcome = await Runner(retryLimit: TimeSpan.FromMilliseconds(200)).RunAsync(Pairing(), Job(), CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(20));
+
+        Assert.False(outcome.Delivered);
+        Assert.True(_server.Released);
+    }
+
+    [Theory]
+    [InlineData("worker.result.budgetUnavailable")]
+    [InlineData("worker.result.contractMissing")]
+    [InlineData("worker.result.evidenceMissing")]
+    [InlineData("worker.result.attemptEnded")]
+    [InlineData("worker.result.jobNotLeased")]
+    [InlineData("worker.lease.notHeld")]
+    public async Task A_refusal_that_waiting_cannot_change_hands_the_job_back_at_once(string code)
+    {
+        _server.Away["/result"] = int.MaxValue;
+        (_server.AwayStatus, _server.AwayCode) = (HttpStatusCode.Conflict, code);
+
+        var outcome = await Runner().RunAsync(Pairing(), Job(), CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(20));
+
+        Assert.False(outcome.Delivered);
+        Assert.Equal(1, Calls("/result"));
+        Assert.True(_server.Released);
+    }
+
+    [Theory]
+    [InlineData("worker.result.offsetMismatch")]
+    [InlineData("worker.result.uploadChanged")]
+    public async Task A_server_that_refuses_the_same_place_again_and_again_ends_the_delivery(string code)
+    {
+        // A part the server has lost is refused this way for good, and each try sends eight megabytes.
+        _server.Away["/result"] = int.MaxValue;
+        (_server.AwayStatus, _server.AwayCode) = (HttpStatusCode.Conflict, code);
+
+        var outcome = await Runner().RunAsync(Pairing(), Job(), CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(20));
+
+        Assert.False(outcome.Delivered);
+        Assert.InRange(Calls("/result"), 2, 5);
+        Assert.True(_server.Released);
     }
 
     [Fact]

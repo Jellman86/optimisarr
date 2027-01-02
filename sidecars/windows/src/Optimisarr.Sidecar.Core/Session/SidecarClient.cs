@@ -679,12 +679,19 @@ public sealed class SidecarClient(HttpClient http, JobLogSpool? log = null, Devi
         response.StatusCode == HttpStatusCode.NotFound && await CodeAsync(response, cancellationToken) == "worker.lease.notFound";
 
     /// <summary>
-    /// Whether the same request may be answered a little later: the server was away, or a proxy in front of
-    /// it answered in its place. The server's own 404 carries a code and is final.
+    /// Whether the same request may be answered a little later: the server was away, a proxy in front of it
+    /// answered in its place, or another operation there has the file for a moment. The server's own 404
+    /// carries a code and is final.
     /// </summary>
     internal static async Task<bool> MayPassAsync(HttpResponseMessage response, CancellationToken cancellationToken) =>
-        ServerRetry.MayPass(response.StatusCode)
-        && (response.StatusCode != HttpStatusCode.NotFound || await CodeAsync(response, cancellationToken) is null);
+        response.StatusCode == HttpStatusCode.Conflict
+            ? await CodeAsync(response, cancellationToken) == "dedupe.reserved"
+            : ServerRetry.MayPass(response.StatusCode)
+                && (response.StatusCode != HttpStatusCode.NotFound || await CodeAsync(response, cancellationToken) is null);
+
+    /// <summary>Whether a refused part of a candidate means that the server holds more or less of it than this worker thought.</summary>
+    internal static async Task<bool> UploadMovedAsync(HttpResponseMessage response, CancellationToken cancellationToken) =>
+        await CodeAsync(response, cancellationToken) is "worker.result.offsetMismatch" or "worker.result.uploadChanged";
 
     private static async Task<string?> CodeAsync(HttpResponseMessage response, CancellationToken cancellationToken)
     {
