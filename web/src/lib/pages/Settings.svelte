@@ -1290,7 +1290,7 @@ let settings = $state<Settings>({
 
       <SettingRow label={i18n.m.settings.sr_noise} sentence={i18n.m.settings.sr_noise_hint} controlId="sr-noise" tip={i18n.m.settings.sr_noise_tip} changed={isSrChanged('noiseLevel')}
         disabledReason={onlyUpscaleChoice(upscaleNoiseLevels) ? i18n.m.settings.sr_only_choice : null}>
-        <select id="sr-noise" class="input" value={settings.superResolution.noiseLevel} disabled={onlyUpscaleChoice(upscaleNoiseLevels)} onchange={(event) => chooseUpscaling({ noiseLevel: Number(event.currentTarget.value) })}>
+        <select id="sr-noise" class="input" aria-describedby={upscaleIsPossible ? undefined : 'sr-impossible'} value={settings.superResolution.noiseLevel} disabled={onlyUpscaleChoice(upscaleNoiseLevels)} onchange={(event) => chooseUpscaling({ noiseLevel: Number(event.currentTarget.value) })}>
           {#each withSaved(upscaleNoiseLevels, settings.superResolution.noiseLevel) as level (level)}<option value={level}>{upscaleOption(noiseNames[level], upscaleNoiseLevels, level)}</option>{/each}
         </select>
         {@render wasSrChanged('noiseLevel', noiseNames[savedSettings?.superResolution.noiseLevel ?? 0] ?? '')}

@@ -1203,6 +1203,7 @@ test('a saved upscaling choice its model does not have is shown and can be put r
   await expect(size).toBeEnabled()
   await expect(size.locator('option:checked')).toHaveText('4× (720p → 2880p): not in this model')
   await expect(page.locator('#sr-noise option:checked')).toHaveText('Light: not in this model')
+  for (const box of [size, page.locator('#sr-noise')]) await expect(box).toHaveAccessibleDescription(/^The chosen model does not have this size/)
   await expect(warning).toHaveText('The chosen model does not have this size with this noise removal. No setting can be saved until you choose another.')
   await expect(page.locator('[data-settings-actions]')).toHaveCount(0)
 

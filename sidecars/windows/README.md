@@ -342,7 +342,7 @@ Where this library's work may run**. **Only on workers** keeps eligible video an
 container; **Prefer a worker** allows server fallback after ten minutes. Remote workers must remain
 enabled for these placement choices to apply. Remuxes and image jobs remain server work. Standalone audio needs protocol 6 and its selected audio encoder.
 
-**Verify entirely on the sidecar** defaults on for new installations and applies to new assignments.
+**Workers check what they encode** defaults on for new installations and applies to new assignments.
 It asks updated sidecars for source/candidate probes, complete candidate decode, timestamp checks,
 optional audio loudness measurements and any configured VMAF measurements. The server binds this
 evidence to the transferred source and candidate hashes and evaluates its safety rules. Missing or
