@@ -40,9 +40,16 @@ def para(*values):
     return b'para\0\0\0\0\0\3\0\0' + b''.join(struct.pack('>i', round(v * 65536)) for v in values)
 
 
+def curv_entries(entries):
+    return b'curv\0\0\0\0' + struct.pack('>I', len(entries)) + b''.join(struct.pack('>H', value) for value in entries)
+
+
 def table(curve, entries=1024):
-    return b'curv\0\0\0\0' + struct.pack('>I', entries) + b''.join(
-        struct.pack('>H', round(65535 * curve(i / (entries - 1)))) for i in range(entries))
+    return curv_entries([round(65535 * curve(i / (entries - 1))) for i in range(entries)])
+
+
+def srgb_eotf(signal):
+    return signal / 12.92 if signal <= 0.04045 else ((signal + 0.055) / 1.055) ** 2.4
 
 
 def pq(signal):
@@ -57,6 +64,7 @@ def hlg(signal):
 
 
 D50 = (0xf6d6 / 65536, 1.0, 0xd32d / 65536)
+SRGB_COLORANTS = ((0.43607, 0.22249, 0.01392), (0.38515, 0.71687, 0.09708), (0.14307, 0.06061, 0.71410))
 SRGB_CURVE = para(2.39999, 0.94786, 0.05214, 0.07739, 0.04045)
 # The Display P3 profile Apple shipped in 2015, in years of iPhone photos, rounds the same curve.
 ROUNDED_SRGB_CURVE = para(2.39999, 0.948, 0.052, 0.077, 0.039)
@@ -93,8 +101,8 @@ def cicp(primaries, transfer, matrix=0, full_range=1):
     return b'cicp', b'cicp\0\0\0\0' + bytes((primaries, transfer, matrix, full_range))
 
 
-def grey(curve, connection=b'XYZ '):
-    return profile(b'GRAY', [(b'kTRC', curve)], connection)
+def grey(curve, connection=b'XYZ ', extra=()):
+    return profile(b'GRAY', [(b'kTRC', curve), *extra], connection)
 
 
 def lookup_table(curve):
@@ -130,6 +138,7 @@ class NativeImageQualityTests(unittest.TestCase):
             self.assertEqual(value['preparation'], 'sdr-srgb-native-still-v1')
             return value
         self.assertFalse(result.stdout.strip(), result.stdout)
+        return result.stderr
 
     def test_identity_and_deliberate_damage(self):
         self.assertAlmostEqual(self.measure()['score'], 100, places=6)
@@ -346,20 +355,52 @@ class NativeImageQualityTests(unittest.TestCase):
 
     def test_a_damaged_profile_cannot_hide_a_ruined_picture(self):
         gamma = lambda x: x ** 2.2
+        # Rises only at the 32 evenly spaced points k/32 and stays flat at every 8-bit pixel value j/255.
+        n_32k = 32767
+        only_32_steps = [32768] * n_32k
+        only_32_steps[0], only_32_steps[-1] = 0, 65535
+        for step in range(1, 32):
+            centre = round(step * (n_32k - 1) / 32)
+            for delta in (-1, 0, 1):
+                only_32_steps[centre + delta] = 32768 + step * 2
+        # Matches sRGB only at the five levels libjxl samples per channel, and stays flat elsewhere.
+        n_5lvl = 4001
+        five_level_srgb = [32768] * n_5lvl
+        five_level_srgb[0], five_level_srgb[-1] = 0, 65535
+        for level in (0.001, 0.201, 0.401, 0.601, 0.801):
+            centre = round(level * (n_5lvl - 1))
+            value = round(65535 * srgb_eotf(level))
+            for delta in (-1, 0, 1):
+                five_level_srgb[centre + delta] = value
+        # Jumps to nearly half light at pixel 1, then creeps up at a quarter of the reference slope.
+        cliff_steps = [0.25 * min((i + 1) / 255 - i / 255, ((i + 1) / 255) ** 3 - (i / 255) ** 3) for i in range(255)]
+        cliff = [0.0]
+        for step in cliff_steps:
+            cliff.append(cliff[-1] + step)
+        offset = 0.52 - 0.5 * (cliff[127] + cliff[128])
+        cliff_curve = curv_entries([0, *(round(65535 * min(1.0, max(0.0, offset + cliff[i]))) for i in range(1, 255)), 65535])
         self.assert_unavailable([
             ('flat white curve', display_p3(table(lambda x: 1))),
             ('flat grey curve', display_p3(table(lambda x: 0.5))),
             ('nearly flat curve', display_p3(table(lambda x: 0.5 + x / 100))),
+            ('single-entry gamma 1/256', display_p3(b'curv\0\0\0\0\0\0\0\1\0\1')),
+            ('gamma 0.02', display_p3(table(lambda x: x ** 0.02))),
+            ('33-entry nearly flat table', display_p3(curv_entries([0, *(32768 + i for i in range(31)), 65535]))),
+            ('32767-entry table rising only at 32 steps', display_p3(curv_entries(only_32_steps))),
+            ('Display P3 five-level sRGB mimic', display_p3(curv_entries(five_level_srgb))),
+            ('sRGB five-level mimic', display_p3(curv_entries(five_level_srgb), colorants=SRGB_COLORANTS)),
             ('upside-down curve', display_p3(table(lambda x: 1 - x))),
             ('clipped curve', display_p3(table(lambda x: min(1, 2 * gamma(x))))),
             ('dim white', display_p3(table(lambda x: 0.9 * gamma(x)))),
             ('raised black', display_p3(table(lambda x: 0.1 + 0.9 * gamma(x)))),
+            ('cliff jump at black', display_p3(cliff_curve)),
             ('tiny primaries', display_p3(ROUNDED_SRGB_CURVE, primaries=0.001)),
             ('half-size primaries', display_p3(ROUNDED_SRGB_CURVE, primaries=0.5)),
             ('negative primaries', display_p3(ROUNDED_SRGB_CURVE, primaries=-1)),
             ('HLG clipped at its own white', display_p3(table(lambda x: min(1, hlg(x) / hlg(0.75))))),
             ('curve clipped from three quarters', display_p3(table(lambda x: min(1, gamma(x / 0.76))))),
             ('staircase', display_p3(table(lambda x: gamma(math.floor(x * 8) / 8)))),
+            ('32-step staircase', display_p3(table(lambda x: gamma(math.floor(x * 32) / 32)))),
             ('three equal primaries', display_p3(ROUNDED_SRGB_CURVE, colorants=(tuple(v / 3 for v in D50),) * 3))])
         self.assert_unavailable([('flat grey-scale curve', grey(table(lambda x: 1)))], grey=True)
 
@@ -374,14 +415,88 @@ class NativeImageQualityTests(unittest.TestCase):
             ('PQ curves', display_p3(table(pq), [named_p3])),
             ('HLG curves', display_p3(table(hlg), [named_p3])),
             ('PQ named beside sRGB curves', display_p3(SRGB_CURVE, [cicp(9, 16, matrix=9, full_range=0)])),
-            ('cut short', display_p3(SRGB_CURVE, [(b'cicp', named_p3[1][:8])]))])
-        self.assert_unavailable([('flat grey-scale curve', profile(b'GRAY', [(b'kTRC', flat), named_srgb]))], grey=True)
+            ('HLG named beside sRGB curves', display_p3(SRGB_CURVE, [cicp(9, 18, matrix=9, full_range=0)])),
+            ('cut short', display_p3(SRGB_CURVE, [(b'cicp', named_p3[1][:8])])),
+            ('oversized cicp tag', display_p3(SRGB_CURVE, [(b'cicp', named_p3[1] + b'\0\0\0\0')])),
+            ('wrong cicp tag type', display_p3(SRGB_CURVE, [(b'cicp', b'text\0\0\0\0\1\x0d\0\1')]))])
+        self.assert_unavailable([
+            ('grey PQ cicp', grey(SRGB_CURVE, extra=[cicp(9, 16, matrix=9, full_range=0)]))], grey=True)
+        # A tagged grey profile must reach the grey curve check rather than fail in pixel conversion.
+        png(self.reference, extra=iccp(grey(flat, extra=[named_srgb])), grey=True)
+        png(self.candidate, damaged=True, extra=iccp(grey(flat, extra=[named_srgb])), grey=True)
+        stderr = self.measure(success=False)
+        self.assertNotIn('Pixel conversion failed', stderr)
 
     def test_an_ordinary_profile_that_also_carries_a_cicp_tag_is_measured(self):
         expected = self.damaged_score(display_p3(SRGB_CURVE))
-        for name, tag in (('named', cicp(12, 13)), ('named for video', cicp(12, 13, matrix=6, full_range=0)), ('not specified', cicp(2, 2))):
+        for name, tag in (('named', cicp(12, 13)),
+                          ('named for video', cicp(12, 13, matrix=6, full_range=0)),
+                          ('not specified', cicp(2, 2)),
+                          ('linear tag beside sRGB curves', cicp(1, 8))):
             with self.subTest(tag=name):
-                self.assertAlmostEqual(self.damaged_score(display_p3(SRGB_CURVE, [tag])), expected, delta=0.05)
+                self.assertAlmostEqual(self.damaged_score(display_p3(SRGB_CURVE, [tag])), expected, places=6)
+        # Collision guard: hiding cicp still works when the profile already carries an xc00 tag.
+        with self.subTest(tag='existing xc00 tag'):
+            self.assertAlmostEqual(
+                self.damaged_score(display_p3(SRGB_CURVE, [(b'xc00', b'data\0\0\0\0'), cicp(12, 13)])),
+                expected, places=6)
+        # A linear cicp tag beside sRGB curves on sRGB primaries must not skip the sRGB curve.
+        srgb_untagged = display_p3(SRGB_CURVE, colorants=SRGB_COLORANTS)
+        srgb_linear_tag = display_p3(SRGB_CURVE, [cicp(1, 8)], colorants=SRGB_COLORANTS)
+        with self.subTest(tag='sRGB with linear cicp'):
+            self.assertAlmostEqual(self.damaged_score(srgb_linear_tag), self.damaged_score(srgb_untagged), places=6)
+        with self.subTest(tag='sRGB with linear cicp bright-tone damage'):
+            bright_rows = bytearray()
+            for y in range(64):
+                bright_rows.append(0)
+                for x in range(96):
+                    for value in (x * 255 // 96, y * 255 // 64, (x * 13 + y * 7) % 256):
+                        bright_rows.append(255 if value >= 180 else value)
+            ihdr = chunk(b'IHDR', struct.pack('>IIBBBBB', 96, 64, 8, 2, 0, 0, 0))
+            idat = chunk(b'IDAT', zlib.compress(bright_rows))
+            iend = chunk(b'IEND', b'')
+            scores = []
+            for prof in (srgb_untagged, srgb_linear_tag):
+                extra = iccp(prof)
+                png(self.reference, extra=extra)
+                self.candidate.write_bytes(b'\x89PNG\r\n\x1a\n' + ihdr + extra + idat + iend)
+                scores.append(self.measure()['score'])
+            self.assertAlmostEqual(scores[1], scores[0], places=6)
+        # A valid grey profile with a cicp tag is measured identically to one without the tag.
+        for name, tag in (('named sRGB', cicp(1, 13)), ('linear tag', cicp(1, 8))):
+            with self.subTest(grey_tag=name):
+                untagged = iccp(grey(SRGB_CURVE))
+                tagged = iccp(grey(SRGB_CURVE, extra=[tag]))
+                png(self.reference, extra=untagged, grey=True)
+                png(self.candidate, damaged=True, extra=untagged, grey=True)
+                expected_grey = self.measure()['score']
+                png(self.reference, extra=tagged, grey=True)
+                png(self.candidate, extra=tagged, grey=True)
+                self.assertAlmostEqual(self.measure()['score'], 100, places=6)
+                png(self.candidate, damaged=True, extra=tagged, grey=True)
+                self.assertAlmostEqual(self.measure()['score'], expected_grey, places=6)
+
+    def test_linear_and_rounded_16_bit_gamma_tables_are_measured(self):
+        linear_identity = b'curv\0\0\0\0\0\0\0\0'
+        linear_para = para(1.0, 1.0, 0.0, 0.0, 0.0)
+        for name, prof in [
+            ('linear Display P3 identity', display_p3(linear_identity)),
+            ('linear sRGB identity', display_p3(linear_identity, colorants=SRGB_COLORANTS)),
+            ('linear parametric', display_p3(linear_para)),
+            ('linear parametric with cicp', display_p3(linear_para, [cicp(12, 8)])),
+        ]:
+            with self.subTest(profile=name):
+                self.assertLess(self.damaged_score(prof), 80)
+        self.assertAlmostEqual(self.damaged_score(display_p3(linear_para, [cicp(12, 8)])),
+                               self.damaged_score(display_p3(linear_para)), places=6)
+        for exponent in (1.0, 1.8, 2.2, 2.4, 3.0):
+            for entries in (256, 1024, 4096):
+                with self.subTest(gamma=exponent, entries=entries):
+                    self.assertLess(self.damaged_score(display_p3(table(lambda x, g=exponent: x ** g, entries))), 80)
+        # Real 16-bit tables can round several near-black entries to zero.
+        with_zero_toe = curv_entries([0 if i < 5 else round(65535 * (i / 255) ** 2.2) for i in range(256)])
+        with self.subTest(profile='five zero entries at black'):
+            self.assertLess(self.damaged_score(display_p3(with_zero_toe)), 80)
 
     def test_incomplete_jpeg_icc_and_conflicting_png_colour_are_unavailable(self):
         jpeg = (Path(__file__).with_name('fixtures') / 'colour.jpg').read_bytes()
