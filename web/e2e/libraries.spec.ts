@@ -62,12 +62,12 @@ async function mockLibraries(page: Page, configuredLibrary = library, superResol
       mediaTypes: ['Film', 'TV', 'Music', 'Photo', 'Other'],
       ruleProfiles: ['CompatibilityH264', 'ConservativeHevc', 'ExperimentalAv1', 'ScottsSettings', 'RemuxCleanup', 'TrackCleanup'],
       ruleProfileSpecs: [
-        { profile: 'CompatibilityH264', codec: 'h264', container: 'mp4', crf: 20, hdrHandling: 'Exclude', videoAudioCodec: 'aac', videoAudioBitrateKbps: 160, downmixToStereo: false },
-        { profile: 'ConservativeHevc', codec: 'hevc', container: 'mp4', crf: 24, hdrHandling: 'Exclude', videoAudioCodec: 'aac', videoAudioBitrateKbps: 160, downmixToStereo: false },
-        { profile: 'ExperimentalAv1', codec: 'av1', container: 'mkv', crf: 30, hdrHandling: 'Preserve', videoAudioCodec: null, videoAudioBitrateKbps: 160, downmixToStereo: false },
-        { profile: 'ScottsSettings', codec: 'hevc', container: 'mp4', crf: 24, hdrHandling: 'TonemapToSdr', videoAudioCodec: 'aac', videoAudioBitrateKbps: 96, audioTargetCodec: 'aac', audioBitrateKbps: 96, downmixToStereo: true },
-        { profile: 'RemuxCleanup', codec: null, container: 'mkv', crf: null, hdrHandling: 'Preserve', videoAudioCodec: null, videoAudioBitrateKbps: 160, downmixToStereo: false },
-        { profile: 'TrackCleanup', codec: null, container: null, crf: null, hdrHandling: 'Preserve', videoAudioCodec: null, videoAudioBitrateKbps: 160, downmixToStereo: false },
+        { profile: 'CompatibilityH264', codec: 'h264', container: 'mp4', crf: 20, hdrHandling: 'Exclude', videoAudioCodec: 'aac', videoAudioBitrateKbps: 160, downmixToStereo: false, minFileSizeBytes: 209_715_200 },
+        { profile: 'ConservativeHevc', codec: 'hevc', container: 'mp4', crf: 24, hdrHandling: 'Exclude', videoAudioCodec: 'aac', videoAudioBitrateKbps: 160, downmixToStereo: false, minFileSizeBytes: 209_715_200 },
+        { profile: 'ExperimentalAv1', codec: 'av1', container: 'mkv', crf: 30, hdrHandling: 'Preserve', videoAudioCodec: null, videoAudioBitrateKbps: 160, downmixToStereo: false, minFileSizeBytes: 209_715_200 },
+        { profile: 'ScottsSettings', codec: 'hevc', container: 'mp4', crf: 24, hdrHandling: 'TonemapToSdr', videoAudioCodec: 'aac', videoAudioBitrateKbps: 96, audioTargetCodec: 'aac', audioBitrateKbps: 96, downmixToStereo: true, minFileSizeBytes: 209_715_200 },
+        { profile: 'RemuxCleanup', codec: null, container: 'mkv', crf: null, hdrHandling: 'Preserve', videoAudioCodec: null, videoAudioBitrateKbps: 160, downmixToStereo: false, minFileSizeBytes: 0 },
+        { profile: 'TrackCleanup', codec: null, container: null, crf: null, hdrHandling: 'Preserve', videoAudioCodec: null, videoAudioBitrateKbps: 160, downmixToStereo: false, minFileSizeBytes: 0 },
       ],
       hdrHandlings: ['Exclude', 'Preserve', 'TonemapToSdr'],
       videoCodecs: ['h264', 'hevc', 'av1'], containers: ['mp4', 'mkv'],
@@ -761,6 +761,29 @@ test('the checks page lists the checks that are always on, then every optional o
   await expect(page.getByRole('checkbox', { name: 'Preserve image EXIF/ICC metadata' })).toBeVisible()
   await expect(page.locator('#lib-image-ssim')).toBeVisible()
   await expect(page.locator('#lib-duration-tolerance')).toHaveCount(0)
+})
+
+test('the smallest file size is offered where it is used, with the size a blank box means', async ({ page }) => {
+  await mockLibraries(page)
+  await page.goto('/#/libraries/1/configure/files')
+  await expect(page.locator('#lib-minsize')).toHaveAttribute('placeholder', '200')
+  await page.getByLabel('Media type', { exact: true }).selectOption('Other')
+  await expect(page.locator('#lib-minsize')).toBeVisible()
+  for (const mediaType of ['Music', 'Photo']) {
+    await page.getByLabel('Media type', { exact: true }).selectOption(mediaType)
+    await expect(page.locator('#lib-minsize')).toHaveCount(0)
+    await expect(page.locator('#lib-exclude')).toBeVisible()
+  }
+})
+
+test('clearing the smallest file size saves none, so the size the blank box shows applies', async ({ page }) => {
+  await mockLibraries(page, { ...library, mediaType: 'Film', minFileSizeBytes: 500 * 1024 * 1024 })
+  await page.goto('/#/libraries/1/configure/files')
+  await expect(page.locator('#lib-minsize')).toHaveValue('500')
+  await page.locator('#lib-minsize').fill('')
+  const saved = savedRequest(page)
+  await page.getByRole('button', { name: 'Save', exact: true }).click()
+  expect((await saved).postDataJSON()).toMatchObject({ minFileSizeBytes: null })
 })
 
 test('every control has one home, on the page for its topic, for every media kind', async ({ page }) => {

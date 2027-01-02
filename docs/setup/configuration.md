@@ -1195,6 +1195,13 @@ after a confirmation; it does not bypass the retention window or dry-run protect
 Cleanup retention is not a backup policy; retain independent backups of
 irreplaceable media and `/config`.
 
+## Excluded folders and names
+
+**Libraries → Configure → Which files → Exclude paths** skips every file, video, music or photo, with
+this text anywhere in its folder or name. Put one on each line, such as `Extras` or `Samples`. Parts of
+words match too: `live` also skips a folder called `Oliver`, while `Live/` does not. Capital letters make
+no difference. The candidate list shows which text matched.
+
 ## Excluded files
 
 You can exclude individual files so they are never optimised. From a failed or
