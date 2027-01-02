@@ -498,6 +498,7 @@ public sealed class AdminTokenAuthEndpointTests
             var profile = Enum.Parse<RuleProfile>(spec["profile"]!.GetValue<string>());
             var rules = Optimisarr.Core.Rules.RuleProfileDefaults.For(profile);
             Assert.Equal(rules.MinFileSizeBytes, spec["minFileSizeBytes"]!.GetValue<long>());
+            Assert.Equal(rules.MinSourceBitsPerPixelSecond is not null, spec["skipsEfficientSources"]!.GetValue<bool>());
             Assert.Equal(rules.TargetAudioCodec, spec["audioTargetCodec"]!.GetValue<string>());
             Assert.Equal(rules.AudioBitrateKbps, spec["audioBitrateKbps"]!.GetValue<int>());
         }

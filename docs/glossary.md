@@ -8,7 +8,7 @@ These terms appear throughout Optimisarr and the documentation.
 | Auto-optimise | A per-library setting that queues and starts eligible work inside that library's time window. |
 | Auto-replace | A per-library setting that applies a verified output automatically. The original is still quarantined first. |
 | Candidate | A discovered media file after Optimisarr has applied the library rules and decided whether it is eligible. |
-| Dry-run mode | A global safety setting that allows scanning, probing, preview, transcoding, and verification, but refuses replacement and purge actions. |
+| Dry-run | **Lock replacing (dry-run)** in Settings: a global safety setting that allows scanning, probing, preview, transcoding, and verification, but refuses replacement and purge actions. |
 | Eligible | A file that matches the current library rules and can be queued. |
 | Exclusion | A path-keyed record telling Optimisarr not to optimise a file again until the exclusion is removed. |
 | FFmpeg | The tool Optimisarr uses to transcode media and perform verification checks. |

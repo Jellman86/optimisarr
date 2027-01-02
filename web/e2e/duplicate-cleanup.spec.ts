@@ -170,7 +170,7 @@ test('automatic cleanup says what its last run did and when the next one is', as
 test('automatic cleanup warns when dry-run mode stops it, and is not offered outside film and TV', async ({ page }) => {
   await mock(page, { schedule: { ...offSchedule, enabled: true, dryRun: true, lastRunAt: '2026-11-07T03:00:00Z', lastOutcome: 'DryRun' } })
   await page.goto('/#/libraries/1/duplicates')
-  await expect(page.getByTestId('duplicate-schedule')).toContainText('Dry-run mode is on, so the daily cleanup moves nothing.')
+  await expect(page.getByTestId('duplicate-schedule')).toContainText('Replacing is locked (dry-run), so the daily cleanup moves nothing.')
 
   await page.unrouteAll()
   await mock(page, { schedule: { ...offSchedule, supported: false } })

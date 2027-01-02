@@ -55,7 +55,7 @@ behind an authenticated reverse proxy; see [reverse proxy](reverse-proxy.md).
 
 ## First workflow
 
-1. Enable **Dry-run mode** in **Settings → Files & safety → Replacement and cleanup**.
+1. Turn on **Lock replacing (dry-run)** in **Settings → Files & safety → Replacement and cleanup**.
 2. Add a library below `/data/media` and select its media type and rule profile.
 3. Scan it, if you added it after first-run setup, which scans for you. Newly found files are probed
    in the background.
@@ -64,13 +64,13 @@ behind an authenticated reverse proxy; see [reverse proxy](reverse-proxy.md).
    Long video previews use a 60-second middle sample and label the verification report as
    segment-only; full queue jobs still encode and verify the whole file.
 6. Queue a small test set and inspect its verification report.
-7. Disable dry-run only after the reports look right, then replace outputs you
+7. Turn the lock off only after the reports look right, then replace outputs you
    have reviewed. Originals remain in **Quarantine**
    until approved or retention purges them.
 
-Set **Cleanup retention** after choosing how long you need for rollback and failed-output
-inspection. The same window applies to quarantined originals and failed `/work` outputs;
-`0` keeps both indefinitely.
+**Settings → Files & safety → Keep replaced originals** starts at **Until I approve each one**. Change it to
+**For a number of days** once you know how long you need for rollback and failed-output inspection. The same
+choice applies to quarantined originals and failed `/work` outputs.
 
 After that manual test, optional **Auto-optimise** and **Auto-replace** settings
 can automate the same workflow per library. See [configuration and scheduling](configuration.md)

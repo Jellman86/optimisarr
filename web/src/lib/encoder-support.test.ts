@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { encoderFamily, encoderIgnores, encoderName } from './encoder-support.ts'
+import { encoderFamily, encoderFormats, encoderIgnores, encoderName } from './encoder-support.ts'
 
 test('the encoder is known only when one fixed encoder does every job', () => {
   assert.equal(encoderFamily('Auto', 'hevc', false), null)
@@ -27,4 +27,21 @@ test('each encoder ignores exactly what the server would not pass to it', () => 
 test('nothing is called ignored while the encoder is not known', () => {
   assert.equal(encoderIgnores(null, 'contentTune'), false)
   assert.equal(encoderName('qsv'), 'Intel Quick Sync')
+})
+
+const here = (...names: [string, string, boolean][]) => names.map(([mode, codec, available]) => ({ name: `${codec}_${mode}`, mode, codec, available }))
+
+test('the formats an encoder can make are the ones that passed the test on this server', () => {
+  const tested = here(['CPU', 'hevc', true], ['CPU', 'h264', true], ['CPU', 'av1', true], ['Intel QSV', 'hevc', true], ['Intel QSV', 'h264', true], ['Intel QSV', 'av1', false], ['VAAPI', 'hevc', false])
+
+  assert.deepEqual(encoderFormats('IntelQsv', tested), { works: ['HEVC', 'H.264'], missing: ['AV1'] })
+  assert.deepEqual(encoderFormats('Cpu', tested), { works: ['HEVC', 'H.264', 'AV1'], missing: [] })
+  assert.deepEqual(encoderFormats('Vaapi', tested), { works: [], missing: ['HEVC', 'H.264', 'AV1'] })
+  assert.deepEqual(encoderFormats('NvidiaNvenc', tested), { works: [], missing: ['HEVC', 'H.264', 'AV1'] })
+})
+
+test('nothing is said about an encoder before the test has answered, or when it is chosen per job', () => {
+  assert.equal(encoderFormats('IntelQsv', null), null)
+  assert.equal(encoderFormats('IntelQsv', []), null)
+  assert.equal(encoderFormats('Auto', here(['CPU', 'hevc', true])), null)
 })

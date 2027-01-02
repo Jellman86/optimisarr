@@ -3,6 +3,7 @@
   import { tick } from 'svelte'
   import {
     api,
+    type EncoderCapability,
     type Settings,
     type SuperResolutionEngine,
     type SuperResolutionSettings,
@@ -22,7 +23,9 @@
     type ConnectionTestResult,
     type PlexDiscoveredServer,
   } from '../api'
+  import { encoderFormats } from '../encoder-support'
   import { formatSize, formatVersionLabel } from '../format'
+  import { isPossibleChoice, noiseLevelsFor, scaleName, scalesFor, toPossibleChoice, withSaved } from '../upscale-choices'
   // `t` is aliased to `tr` here because this component already uses `t`/`c`/`w` as local
   // names for notification-target, connection, and watcher records.
   import { i18n, plural, t as tr } from '../i18n/i18n.svelte'
@@ -33,6 +36,7 @@
   import { SETTINGS_ROOM_PATHS, settingsRoomFromPath, type SettingsRoomKey } from '../route-meta'
   import { setup } from '../stores/setup.svelte'
   import Toggle from '../components/Toggle.svelte'
+  import OptionalNumber from '../components/OptionalNumber.svelte'
   import SettingRow from '../components/SettingRow.svelte'
   import Icon from '../components/Icon.svelte'
   import OkMark from '../components/OkMark.svelte'
@@ -643,10 +647,51 @@ let settings = $state<Settings>({
 
   function revertSr(field: keyof Settings['superResolution']) {
     if (!savedSettings) return
-    settings = detach({
-      ...settings,
-      superResolution: { ...settings.superResolution, [field]: savedSettings.superResolution[field] },
-    })
+    const saved = savedSettings.superResolution
+    const putBack = { ...settings.superResolution, [field]: saved[field] }
+    // The saved model, size and noise level belong together: one of them alone may not exist beside the others.
+    const { preset, scale, noiseLevel } = saved
+    settings = detach({ ...settings, superResolution: isPossibleChoice(putBack) ? putBack : { ...putBack, preset, scale, noiseLevel } })
+  }
+
+  function chooseUpscaling(change: Partial<SuperResolutionSettings>) {
+    settings.superResolution = toPossibleChoice({ ...settings.superResolution, ...change })
+  }
+
+  const upscaleModelNames = $derived<Record<string, string>>({ mixed: i18n.m.settings.sr_preset_mixed, pro: i18n.m.settings.sr_preset_pro, nose: i18n.m.settings.sr_preset_nose })
+  const noiseNames = $derived<Record<number, string>>({
+    [-1]: i18n.m.settings.sr_noise_conservative, 0: i18n.m.settings.sr_noise_none, 1: i18n.m.settings.sr_noise_1, 2: i18n.m.settings.sr_noise_2, 3: i18n.m.settings.sr_noise_3,
+  })
+  const upscaleScales = $derived(scalesFor(settings.superResolution.preset))
+  const upscaleNoiseLevels = $derived(noiseLevelsFor(settings.superResolution.preset, settings.superResolution.scale))
+  // A restored backup can hold a size or noise level its model does not have. It is shown as it is,
+  // because the server then refuses to save any setting until another one is chosen.
+  const upscaleIsPossible = $derived(isPossibleChoice(settings.superResolution))
+  const savedUpscaleIsPossible = $derived(!savedSettings || isPossibleChoice(savedSettings.superResolution))
+  const onlyUpscaleChoice = (possible: readonly number[]) => upscaleIsPossible && possible.length === 1
+  const upscaleOption = (name: string, possible: readonly number[], value: number) =>
+    possible.includes(value) ? name : tr(i18n.m.settings.sr_not_in_model, { choice: name })
+  const deviceName = (device: string) => device === 'auto' ? i18n.m.settings.sr_device_auto : device === 'cpu' ? i18n.m.settings.sr_device_cpu : tr(i18n.m.settings.sr_device_gpu, { index: device.replace('gpu:', '') })
+
+  // The server's own test of its encoders. Until it answers, or if it cannot, every encoder is offered.
+  let testedEncoders = $state<EncoderCapability[] | null>(null)
+  const encoderNames = $derived<Record<string, string>>({
+    Auto: i18n.m.settings.encoder_auto, Cpu: i18n.m.settings.encoder_cpu, NvidiaNvenc: i18n.m.settings.encoder_nvenc,
+    AmdAmf: i18n.m.settings.encoder_amf, IntelQsv: i18n.m.settings.encoder_qsv, Vaapi: i18n.m.settings.encoder_vaapi,
+  })
+  const encoderChoices = $derived(Object.entries(encoderNames).map(([mode, name]) => {
+    const absent = encoderFormats(mode, testedEncoders)?.works.length === 0
+    return { mode, label: absent ? tr(i18n.m.settings.encoder_not_here, { encoder: name }) : name, disabled: absent && mode !== savedSettings?.encoderMode }
+  }))
+  const chosenFormats = $derived(encoderFormats(settings.encoderMode, testedEncoders))
+  const formatList = (names: string[]) => new Intl.ListFormat(i18n.locale, { type: 'conjunction' }).format(names)
+
+  async function loadEncoders() {
+    try {
+      testedEncoders = (await api.hardware()).encoders
+    } catch {
+      testedEncoders = null
+    }
   }
 
   function revert(field: keyof Settings | 'minFreeDiskBytes') {
@@ -666,7 +711,13 @@ let settings = $state<Settings>({
     error = null
   }
 
+  const workersOn = $derived(settings.remoteWorkersAvailable && settings.remoteWorkersEnabled)
+
   /** What each row says about its own section without being opened. */
+  const retentionDays = $derived(Math.max(0, Math.floor(Number(settings.replacementQuarantineRetentionDays) || 0)))
+  const filesState = (checksSpace: boolean, deletesOriginals: boolean) => checksSpace
+    ? deletesOriginals ? i18n.m.settings.room_files_state : i18n.m.settings.room_files_state_forever
+    : deletesOriginals ? i18n.m.settings.room_files_state_unchecked : i18n.m.settings.room_files_state_unchecked_forever
   let rooms = $derived([
     {
       key: 'encoding' as RoomKey,
@@ -674,7 +725,7 @@ let settings = $state<Settings>({
       description: i18n.m.settings.room_encoding_desc,
       state: tr(i18n.m.settings.room_encoding_state, {
         jobs: settings.maxConcurrentJobs,
-        encoder: settings.encoderMode,
+        encoder: encoderNames[settings.encoderMode] ?? settings.encoderMode,
         hours: settings.libraryScanIntervalHours,
       }),
     },
@@ -682,11 +733,11 @@ let settings = $state<Settings>({
       key: 'superResolution' as RoomKey,
       title: i18n.m.settings.room_super_resolution,
       description: i18n.m.settings.room_super_resolution_desc,
-      state: settings.superResolution.enabled
+      state: !upscaleIsPossible ? i18n.m.settings.sr_impossible : settings.superResolution.enabled
         ? tr(i18n.m.settings.room_super_resolution_state_on, {
-            preset: settings.superResolution.preset,
+            preset: upscaleModelNames[settings.superResolution.preset] ?? settings.superResolution.preset,
             scale: settings.superResolution.scale,
-            noise: settings.superResolution.noiseLevel,
+            noise: noiseNames[settings.superResolution.noiseLevel] ?? settings.superResolution.noiseLevel,
           })
         : i18n.m.settings.room_super_resolution_state_off,
     },
@@ -696,9 +747,9 @@ let settings = $state<Settings>({
       description: i18n.m.settings.room_files_desc,
       state: settings.dryRunMode
         ? i18n.m.settings.room_files_state_dry_run
-        : tr(i18n.m.settings.room_files_state, {
+        : tr(filesState(gibToBytes(minFreeDiskGiB) > 0, retentionDays > 0), {
             size: formatSize(gibToBytes(minFreeDiskGiB)),
-            days: Math.max(0, Math.floor(Number(settings.replacementQuarantineRetentionDays) || 0)),
+            days: retentionDays,
           }),
     },
     {
@@ -725,7 +776,7 @@ let settings = $state<Settings>({
     },
     // Keep worker management discoverable when available and enabled.
     // Explicitly disabled installations retain the switch in Files & safety.
-    ...(settings.remoteWorkersAvailable && settings.remoteWorkersEnabled
+    ...(workersOn
       ? [{
           key: 'workers' as RoomKey,
           title: i18n.m.settings.room_workers,
@@ -810,6 +861,10 @@ let settings = $state<Settings>({
   // time the room is opened instead of waiting for a Detect button that only exists once a
   // status has come back. The button re-checks whenever the operator wants (after fixing a
   // path or installing a driver), and it stays reachable in the error state below.
+  $effect(() => {
+    if (openRoom === 'encoding') void loadEncoders()
+  })
+
   $effect(() => {
     if (openRoom === 'superResolution' && savedSettings?.superResolution.enabled && !engineLoading && !engineStatus && !engineError) {
       void loadEngineStatus()
@@ -1136,33 +1191,39 @@ let settings = $state<Settings>({
             <input id="non-video-slots" class="input" type="number" min="0" max="4" step="1" bind:value={settings.nonVideoSlots} />
             {@render wasChanged('nonVideoSlots', String(savedSettings?.nonVideoSlots ?? ''))}
           </SettingRow>
+          {#if workersOn}
           <SettingRow label={i18n.m.settings.workload_evidence} sentence={i18n.m.settings.workload_evidence_hint} controlId="evidence-slots" tip={i18n.m.settings.workload_evidence_tip} changed={isChanged('evidenceValidationSlots')}>
             <input id="evidence-slots" class="input" type="number" min="1" max="4" step="1" bind:value={settings.evidenceValidationSlots} />
             {@render wasChanged('evidenceValidationSlots', String(savedSettings?.evidenceValidationSlots ?? ''))}
           </SettingRow>
+          {/if}
         {/if}
         <div class="surface-sunken mt-4 grid gap-1.5 p-4" aria-live="polite" data-workload-preview>
           <span class="text-caption text-ink-3">{i18n.m.settings.workload_effective}</span>
-          <strong class="text-body font-semibold text-ink">{tr(i18n.m.settings.workload_preview, { video: Math.max(1, Number(settings.maxConcurrentJobs) || 1), nonvideo: settings.workloadConcurrencyMode === 'Automatic' ? settings.automaticNonVideoSlots : Math.min(4, Math.max(0, Number(settings.nonVideoSlots) || 0)), evidence: settings.workloadConcurrencyMode === 'Automatic' ? settings.automaticEvidenceValidationSlots : Math.min(4, Math.max(1, Number(settings.evidenceValidationSlots) || 1)) })}</strong>
-          <small class="text-caption text-ink-3">{i18n.m.settings.workload_preview_note}</small>
+          <strong class="text-body font-semibold text-ink">{tr(workersOn ? i18n.m.settings.workload_preview : i18n.m.settings.workload_preview_local, { video: Math.max(1, Number(settings.maxConcurrentJobs) || 1), nonvideo: settings.workloadConcurrencyMode === 'Automatic' ? settings.automaticNonVideoSlots : Math.min(4, Math.max(0, Number(settings.nonVideoSlots) || 0)), evidence: settings.workloadConcurrencyMode === 'Automatic' ? settings.automaticEvidenceValidationSlots : Math.min(4, Math.max(1, Number(settings.evidenceValidationSlots) || 1)) })}</strong>
+          {#if workersOn}<small class="text-caption text-ink-3">{i18n.m.settings.workload_preview_note}</small>{/if}
         </div>
       </details>
 
       <SettingRow label={i18n.m.settings.encoder_mode} sentence={i18n.m.settings.encoder_hint} controlId="encoder-mode" tip={i18n.m.settings.encoder_mode_tip} changed={isChanged('encoderMode')}>
         <select id="encoder-mode" class="input" bind:value={settings.encoderMode}>
-          <option value="Auto">Auto</option>
-          <option value="Cpu">CPU</option>
-          <option value="NvidiaNvenc">NVIDIA NVENC</option>
-          <option value="AmdAmf">AMD AMF</option>
-          <option value="IntelQsv">Intel QSV</option>
-          <option value="Vaapi">VAAPI</option>
+          {#each encoderChoices as choice (choice.mode)}<option value={choice.mode} disabled={choice.disabled}>{choice.label}</option>{/each}
         </select>
-        {@render wasChanged('encoderMode', String(savedSettings?.encoderMode ?? ''))}
+        {#if chosenFormats && chosenFormats.works.length === 0}
+          <p class="mt-2 text-xs leading-relaxed text-warn" data-encoder-formats>{i18n.m.settings.encoder_absent}</p>
+        {:else if chosenFormats}
+          <p class="mt-2 text-xs leading-relaxed {chosenFormats.missing.length ? 'text-warn' : 'text-ink-3'}" data-encoder-formats>
+            {tr(i18n.m.settings.encoder_works, { formats: formatList(chosenFormats.works) })}
+            {#if chosenFormats.missing.length}{tr(i18n.m.settings.encoder_cannot, { formats: formatList(chosenFormats.missing) })}{/if}
+          </p>
+        {/if}
+        {@render wasChanged('encoderMode', encoderNames[savedSettings?.encoderMode ?? ''] ?? '')}
       </SettingRow>
 
       <SettingRow label={i18n.m.settings.cpu_threads} sentence={i18n.m.settings.threads_hint} controlId="cpu-threads" tip={i18n.m.settings.cpu_threads_tip} changed={isChanged('cpuThreadLimit')}>
-        <input id="cpu-threads" class="input" type="number" min="0" bind:value={settings.cpuThreadLimit} />
-        {@render wasChanged('cpuThreadLimit', String(savedSettings?.cpuThreadLimit ?? ''))}
+        <OptionalNumber id="cpu-threads" bind:value={settings.cpuThreadLimit} offLabel={i18n.m.settings.threads_off} onLabel={i18n.m.settings.threads_on}
+          numberLabel={i18n.m.settings.cpu_threads} unit={i18n.m.settings.threads_unit} startAt={savedSettings?.cpuThreadLimit || 4} />
+        {@render wasChanged('cpuThreadLimit', savedSettings?.cpuThreadLimit ? `${savedSettings.cpuThreadLimit} ${i18n.m.settings.threads_unit}` : i18n.m.settings.threads_off)}
       </SettingRow>
 
       <SettingRow label={i18n.m.settings.scan_interval} sentence={i18n.m.settings.scan_hint} controlId="scan-interval" tip={i18n.m.settings.scan_interval_tip} changed={isChanged('libraryScanIntervalHours')}>
@@ -1178,7 +1239,7 @@ let settings = $state<Settings>({
         {@render wasChanged('hardwareDecode', savedSettings?.hardwareDecode ? i18n.m.settings.enabled : i18n.m.common.off)}
       </SettingRow>
 
-      <SettingRow label={i18n.m.settings.hdr_tone_map_mode} sentence={i18n.m.settings.hdr_tone_map_mode_tip} controlId="hdr-tone-map-mode" changed={isChanged('hdrToneMapMode')}>
+      <SettingRow label={i18n.m.settings.hdr_tone_map_mode} sentence={i18n.m.settings.hdr_tone_map_mode_tip} more={i18n.m.settings.hdr_tone_map_more} controlId="hdr-tone-map-mode" changed={isChanged('hdrToneMapMode')}>
         <select id="hdr-tone-map-mode" class="input" bind:value={settings.hdrToneMapMode}>
           <option value="Software">{i18n.m.settings.hdr_tone_map_software}</option>
           <option value="Hardware">{i18n.m.settings.hdr_tone_map_hardware}</option>
@@ -1207,42 +1268,36 @@ let settings = $state<Settings>({
         {@render wasSrChanged('enabled', savedSettings?.superResolution.enabled ? i18n.m.settings.enabled : i18n.m.common.off)}
       </SettingRow>
 
-      <!-- Every engine setting stays hidden until the experimental switch is on. -->
-      {#if settings.superResolution.enabled}
-      <SettingRow label={i18n.m.settings.sr_engine} sentence={i18n.m.settings.sr_engine_hint} controlId="sr-engine">
-        <input id="sr-engine" class="input" value="Real-CUGAN (realcugan-ncnn-vulkan)" disabled />
-        <p class="text-xs text-ink-3 mt-2">{i18n.m.settings.sr_engine_note}</p>
-      </SettingRow>
-
-
+      <!-- Every engine setting stays hidden until the experimental switch is on, except a saved
+           choice that stops every save: it stays visible until another one is saved. -->
+      {#if settings.superResolution.enabled || !savedUpscaleIsPossible}
       <SettingRow label={i18n.m.settings.sr_preset} sentence={i18n.m.settings.sr_preset_hint} controlId="sr-preset" tip={i18n.m.settings.sr_preset_tip} changed={isSrChanged('preset')}>
-        <select id="sr-preset" class="input" bind:value={settings.superResolution.preset}>
-          <option value="mixed">{i18n.m.settings.sr_preset_mixed}</option>
-          <option value="pro">{i18n.m.settings.sr_preset_pro}</option>
-          <option value="nose">{i18n.m.settings.sr_preset_nose}</option>
+        <select id="sr-preset" class="input" value={settings.superResolution.preset} onchange={(event) => chooseUpscaling({ preset: event.currentTarget.value as SuperResolutionSettings['preset'] })}>
+          {#each Object.entries(upscaleModelNames) as [model, name] (model)}<option value={model}>{name}</option>{/each}
         </select>
-        {@render wasSrChanged('preset', String(savedSettings?.superResolution.preset ?? ''))}
+        {@render wasSrChanged('preset', upscaleModelNames[savedSettings?.superResolution.preset ?? ''] ?? '')}
       </SettingRow>
 
-      <SettingRow label={i18n.m.settings.sr_scale} sentence={i18n.m.settings.sr_scale_hint} controlId="sr-scale" tip={i18n.m.settings.sr_scale_tip} changed={isSrChanged('scale')}>
-        <select id="sr-scale" class="input" bind:value={settings.superResolution.scale}>
-          <option value={2}>{i18n.m.settings.sr_scale_2}</option>
-          <option value={3}>{i18n.m.settings.sr_scale_3}</option>
-          <option value={4}>{i18n.m.settings.sr_scale_4}</option>
+      <!-- Only the sizes and noise levels the chosen model has: the server refuses to save the rest. -->
+      <SettingRow label={i18n.m.settings.sr_scale} sentence={i18n.m.settings.sr_scale_hint} controlId="sr-scale" changed={isSrChanged('scale')}
+        disabledReason={onlyUpscaleChoice(upscaleScales) ? i18n.m.settings.sr_only_choice : null}>
+        <select id="sr-scale" class="input" aria-describedby={upscaleIsPossible ? undefined : 'sr-impossible'} value={settings.superResolution.scale} disabled={onlyUpscaleChoice(upscaleScales)} onchange={(event) => chooseUpscaling({ scale: Number(event.currentTarget.value) })}>
+          {#each withSaved(upscaleScales, settings.superResolution.scale) as scale (scale)}<option value={scale}>{upscaleOption(scaleName(scale), upscaleScales, scale)}</option>{/each}
         </select>
+        {#if !upscaleIsPossible}<p id="sr-impossible" class="mt-2 text-xs text-warn" data-upscale-impossible>{i18n.m.settings.sr_impossible}</p>{/if}
         {@render wasSrChanged('scale', `${savedSettings?.superResolution.scale ?? 2}×`)}
       </SettingRow>
 
-      <SettingRow label={i18n.m.settings.sr_noise} sentence={i18n.m.settings.sr_noise_hint} controlId="sr-noise" tip={i18n.m.settings.sr_noise_tip} changed={isSrChanged('noiseLevel')}>
-        <select id="sr-noise" class="input" bind:value={settings.superResolution.noiseLevel}>
-          <option value={-1}>{i18n.m.settings.sr_noise_conservative}</option>
-          <option value={0}>{i18n.m.settings.sr_noise_none}</option>
-          <option value={1}>{i18n.m.settings.sr_noise_1}</option>
-          <option value={2}>{i18n.m.settings.sr_noise_2}</option>
-          <option value={3}>{i18n.m.settings.sr_noise_3}</option>
+      <SettingRow label={i18n.m.settings.sr_noise} sentence={i18n.m.settings.sr_noise_hint} controlId="sr-noise" tip={i18n.m.settings.sr_noise_tip} changed={isSrChanged('noiseLevel')}
+        disabledReason={onlyUpscaleChoice(upscaleNoiseLevels) ? i18n.m.settings.sr_only_choice : null}>
+        <select id="sr-noise" class="input" value={settings.superResolution.noiseLevel} disabled={onlyUpscaleChoice(upscaleNoiseLevels)} onchange={(event) => chooseUpscaling({ noiseLevel: Number(event.currentTarget.value) })}>
+          {#each withSaved(upscaleNoiseLevels, settings.superResolution.noiseLevel) as level (level)}<option value={level}>{upscaleOption(noiseNames[level], upscaleNoiseLevels, level)}</option>{/each}
         </select>
-        {@render wasSrChanged('noiseLevel', String(savedSettings?.superResolution.noiseLevel ?? ''))}
+        {@render wasSrChanged('noiseLevel', noiseNames[savedSettings?.superResolution.noiseLevel ?? 0] ?? '')}
       </SettingRow>
+      {/if}
+
+      {#if settings.superResolution.enabled}
 
       <SettingRow label={i18n.m.settings.sr_device} sentence={i18n.m.settings.sr_device_hint} controlId="sr-device" tip={i18n.m.settings.sr_device_tip} changed={isSrChanged('device')}>
         <select id="sr-device" class="input" bind:value={settings.superResolution.device}>
@@ -1253,7 +1308,7 @@ let settings = $state<Settings>({
           {/each}
         </select>
         {#if settings.superResolution.device === 'cpu'}<p class="text-xs text-warn mt-2">{i18n.m.settings.sr_device_no_cpu}</p>{/if}
-        {@render wasSrChanged('device', String(savedSettings?.superResolution.device ?? ''))}
+        {@render wasSrChanged('device', deviceName(savedSettings?.superResolution.device ?? 'auto'))}
       </SettingRow>
 
       <SettingRow label={i18n.m.settings.sr_binary} sentence={i18n.m.settings.sr_binary_hint} controlId="sr-binary" changed={isSrChanged('binaryPath')}>
@@ -1394,19 +1449,15 @@ let settings = $state<Settings>({
         <Toggle bind:checked={settings.replacementAllowCrossFilesystem} label={i18n.m.settings.cross_fs} bare />
         {@render wasChanged('replacementAllowCrossFilesystem', savedSettings?.replacementAllowCrossFilesystem ? i18n.m.settings.enabled : i18n.m.common.off)}
       </SettingRow>
-      <SettingRow label={i18n.m.settings.free_disk} sentence={tr(i18n.m.settings.free_disk_tip, { size: formatSize(gibToBytes(minFreeDiskGiB)) })} controlId="free-disk" changed={isChanged('minFreeDiskBytes')}>
-        <div class="flex min-w-0 items-center gap-2">
-          <input id="free-disk" class="input min-w-0 flex-1" type="number" min="0" step="1" bind:value={minFreeDiskGiB} />
-          <span class="flex-none text-sm text-ink-3">{i18n.m.settings.gib}</span>
-        </div>
-        {@render wasChanged('minFreeDiskBytes', savedMinFreeDiskGiB)}
+      <SettingRow label={i18n.m.settings.free_disk} sentence={i18n.m.settings.free_disk_tip} controlId="free-disk" changed={isChanged('minFreeDiskBytes')}>
+        <OptionalNumber id="free-disk" bind:value={() => Number(minFreeDiskGiB), (gib) => (minFreeDiskGiB = String(gib))} offLabel={i18n.m.settings.free_disk_off} onLabel={i18n.m.settings.free_disk_on}
+          numberLabel={i18n.m.settings.free_disk} unit={i18n.m.settings.gib} startAt={Number(savedMinFreeDiskGiB) || 10} />
+        {@render wasChanged('minFreeDiskBytes', Number(savedMinFreeDiskGiB) > 0 ? `${savedMinFreeDiskGiB} ${i18n.m.settings.gib}` : i18n.m.settings.free_disk_off)}
       </SettingRow>
       <SettingRow label={i18n.m.settings.cleanup_retention} sentence={i18n.m.settings.cleanup_retention_tip} controlId="cleanup-retention" changed={isChanged('replacementQuarantineRetentionDays')}>
-        <div class="flex min-w-0 items-center gap-2">
-          <input id="cleanup-retention" class="input min-w-0 flex-1" type="number" min="0" step="1" bind:value={settings.replacementQuarantineRetentionDays} />
-          <span class="flex-none text-sm text-ink-3">{i18n.m.settings.days}</span>
-        </div>
-        {@render wasChanged('replacementQuarantineRetentionDays', String(savedSettings?.replacementQuarantineRetentionDays ?? ''))}
+        <OptionalNumber id="cleanup-retention" bind:value={settings.replacementQuarantineRetentionDays} offLabel={i18n.m.settings.keep_until_approved} onLabel={i18n.m.settings.keep_for_days}
+          numberLabel={i18n.m.settings.cleanup_retention} unit={i18n.m.settings.days} startAt={savedSettings?.replacementQuarantineRetentionDays || 30} />
+        {@render wasChanged('replacementQuarantineRetentionDays', savedSettings?.replacementQuarantineRetentionDays ? `${savedSettings.replacementQuarantineRetentionDays} ${i18n.m.settings.days}` : i18n.m.settings.keep_until_approved)}
       </SettingRow>
     </div>
 

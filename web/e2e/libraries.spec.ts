@@ -25,7 +25,7 @@ const library = {
   lastAutoEnqueueAt: null, fileCount: 1,
 }
 
-const SKIP_EFFICIENT = /^Skip already-efficient sources/
+const SKIP_EFFICIENT = /^Skip video that is already small/
 
 async function mockLibraries(page: Page, configuredLibrary = library, superResolutionOn = false, extraOptions: Record<string, unknown> = {}) {
   let currentLibrary = { ...configuredLibrary }
@@ -62,12 +62,12 @@ async function mockLibraries(page: Page, configuredLibrary = library, superResol
       mediaTypes: ['Film', 'TV', 'Music', 'Photo', 'Other'],
       ruleProfiles: ['CompatibilityH264', 'ConservativeHevc', 'ExperimentalAv1', 'ScottsSettings', 'RemuxCleanup', 'TrackCleanup'],
       ruleProfileSpecs: [
-        { profile: 'CompatibilityH264', codec: 'h264', container: 'mp4', crf: 20, hdrHandling: 'Exclude', videoAudioCodec: 'aac', videoAudioBitrateKbps: 160, downmixToStereo: false, minFileSizeBytes: 209_715_200 },
-        { profile: 'ConservativeHevc', codec: 'hevc', container: 'mp4', crf: 24, hdrHandling: 'Exclude', videoAudioCodec: 'aac', videoAudioBitrateKbps: 160, downmixToStereo: false, minFileSizeBytes: 209_715_200 },
-        { profile: 'ExperimentalAv1', codec: 'av1', container: 'mkv', crf: 30, hdrHandling: 'Preserve', videoAudioCodec: null, videoAudioBitrateKbps: 160, downmixToStereo: false, minFileSizeBytes: 209_715_200 },
-        { profile: 'ScottsSettings', codec: 'hevc', container: 'mp4', crf: 24, hdrHandling: 'TonemapToSdr', videoAudioCodec: 'aac', videoAudioBitrateKbps: 96, audioTargetCodec: 'aac', audioBitrateKbps: 96, downmixToStereo: true, minFileSizeBytes: 209_715_200 },
-        { profile: 'RemuxCleanup', codec: null, container: 'mkv', crf: null, hdrHandling: 'Preserve', videoAudioCodec: null, videoAudioBitrateKbps: 160, downmixToStereo: false, minFileSizeBytes: 0 },
-        { profile: 'TrackCleanup', codec: null, container: null, crf: null, hdrHandling: 'Preserve', videoAudioCodec: null, videoAudioBitrateKbps: 160, downmixToStereo: false, minFileSizeBytes: 0 },
+        { profile: 'CompatibilityH264', codec: 'h264', container: 'mp4', crf: 20, hdrHandling: 'Exclude', videoAudioCodec: 'aac', videoAudioBitrateKbps: 160, downmixToStereo: false, minFileSizeBytes: 209_715_200, skipsEfficientSources: true },
+        { profile: 'ConservativeHevc', codec: 'hevc', container: 'mp4', crf: 24, hdrHandling: 'Exclude', videoAudioCodec: 'aac', videoAudioBitrateKbps: 160, downmixToStereo: false, minFileSizeBytes: 209_715_200, skipsEfficientSources: true },
+        { profile: 'ExperimentalAv1', codec: 'av1', container: 'mkv', crf: 30, hdrHandling: 'Preserve', videoAudioCodec: null, videoAudioBitrateKbps: 160, downmixToStereo: false, minFileSizeBytes: 209_715_200, skipsEfficientSources: false },
+        { profile: 'ScottsSettings', codec: 'hevc', container: 'mp4', crf: 24, hdrHandling: 'TonemapToSdr', videoAudioCodec: 'aac', videoAudioBitrateKbps: 96, audioTargetCodec: 'aac', audioBitrateKbps: 96, downmixToStereo: true, minFileSizeBytes: 209_715_200, skipsEfficientSources: true },
+        { profile: 'RemuxCleanup', codec: null, container: 'mkv', crf: null, hdrHandling: 'Preserve', videoAudioCodec: null, videoAudioBitrateKbps: 160, downmixToStereo: false, minFileSizeBytes: 0, skipsEfficientSources: false },
+        { profile: 'TrackCleanup', codec: null, container: null, crf: null, hdrHandling: 'Preserve', videoAudioCodec: null, videoAudioBitrateKbps: 160, downmixToStereo: false, minFileSizeBytes: 0, skipsEfficientSources: false },
       ],
       hdrHandlings: ['Exclude', 'Preserve', 'TonemapToSdr'],
       videoCodecs: ['h264', 'hevc', 'av1'], containers: ['mp4', 'mkv'],
@@ -593,13 +593,23 @@ test('new video libraries pick the smallest file that meets the target, with one
   await page.goto('/#/libraries/new/video')
   await expect(page.getByLabel('How quality is chosen', { exact: true })).toHaveValue('target')
   await expect(page.getByLabel('How quality is chosen', { exact: true }).locator('option')).toHaveText([
-    'Smallest file that meets the target', 'Fixed setting, checked against the target', 'Fixed setting, no picture check'])
+    'Smallest that meets the target', 'One setting, then checked', 'One setting, not checked'])
   await expect(page.locator('#lib-vmaf-policy')).toHaveValue('lossless')
   await expect(page.locator('#lib-vmaf-policy').locator('option')).toHaveText([
     'Space-saver · 80', 'Balanced · 85', 'High · 90', 'Visually lossless · 93', 'Archival · 96', 'Custom'])
   await expect(page.locator('[data-vmaf-floors]')).toHaveText('Whole file 93 Weakest scenes 80 Worst frame 50')
   await expect(row(page, 'How quality is chosen').locator('[data-setting-tag]')).toHaveText('Experimental')
   await expect(page.getByRole('group', { name: 'Preset' }).getByRole('button', { pressed: true })).toHaveCount(1)
+})
+
+test('the AV1 preset tries files that are already small, and the switch says so', async ({ page }) => {
+  await mockLibraries(page, { ...library, ruleProfile: 'ExperimentalAv1', skipEfficientSources: true })
+  await page.goto('/#/libraries/1/configure/files')
+  const skip = page.getByRole('checkbox', { name: SKIP_EFFICIENT })
+  await expect(skip).toBeDisabled()
+  await expect(row(page, 'Skip video that is already small').locator('[data-setting-reason]')).toHaveText('The AV1 preset tries these files anyway.')
+  await pageTab(page, 'Overview').click()
+  await expect(page.getByText('already small for their picture')).toHaveCount(0)
 })
 
 test('how quality is chosen is one control: the target, a checked fixed setting, or no picture check', async ({ page }) => {
@@ -613,8 +623,11 @@ test('how quality is chosen is one control: the target, a checked fixed setting,
   await expect(target).toBeDisabled()
   await expect(sampling).toBeDisabled()
   await expect(row(page, 'Quality target').locator('[data-setting-reason]')).toHaveText('Not used. This library does not check the picture.')
+  const unchecked = page.locator('[data-quality-unchecked]')
+  await expect(unchecked).toHaveText('Nothing compares the picture with the original, so a file can pass and still look worse.')
 
   await how.selectOption('target')
+  await expect(unchecked).toHaveCount(0)
   await expect(target).toBeEnabled()
   await expect(target).toHaveValue('lossless')
   await expect(sampling).toHaveValue('samples')
@@ -731,7 +744,7 @@ test('a value changed from its preset says so, says what the preset uses, and ca
   await page.getByRole('group', { name: 'Preset' }).getByRole('button', { name: /Compatibility/ }).click()
   await expect(state).toHaveText('Compatibility preset')
   await expect(page.locator('[data-crf-value]')).toHaveText('20')
-  await expect(row(page, 'Quality (CRF)').locator('[data-setting-origin="preset"]')).toHaveText('From Compatibility')
+  await expect(row(page, 'Quality number (CRF)').locator('[data-setting-origin="preset"]')).toHaveText('From Compatibility')
 })
 
 test('the checks page lists the checks that are always on, then every optional one for this media type', async ({ page }) => {
@@ -743,21 +756,21 @@ test('the checks page lists the checks that are always on, then every optional o
     'It still has its picture, with the same colour information, and nothing is cut off at the end.',
   ])
   await expect(page.locator('#lib-duration-tolerance')).toBeVisible()
-  await expect(page.getByRole('checkbox', { name: 'Require all audio tracks to be retained' })).toBeChecked()
+  await expect(page.getByRole('checkbox', { name: 'All audio tracks must be kept' })).toBeChecked()
   await expect(row(page, 'Picture quality').locator('[data-check-value]')).toHaveText('Not checked')
   await row(page, 'Picture quality').getByRole('button', { name: 'Video', exact: true }).click()
   await expect(page).toHaveURL(/\/configure\/video$/)
   await pageTab(page, 'Which files').click()
   await page.getByLabel('Media type', { exact: true }).selectOption('Music')
   await pageTab(page, 'Checks').click()
-  await expect(page.getByRole('checkbox', { name: 'Require all subtitle tracks to be retained' })).toHaveCount(0)
-  await expect(page.getByRole('checkbox', { name: 'Audio loudness drift (EBU R128)' })).toBeVisible()
+  await expect(page.getByRole('checkbox', { name: 'All subtitle tracks must be kept' })).toHaveCount(0)
+  await expect(page.getByRole('checkbox', { name: 'Loudness must stay the same' })).toBeVisible()
   await expect(row(page, 'Picture quality')).toHaveCount(0)
   await pageTab(page, 'Which files').click()
   await page.getByLabel('Media type', { exact: true }).selectOption('Photo')
   await pageTab(page, 'Checks').click()
   await expect(page.locator('[data-core-checks] li')).toHaveText(['It opens without errors and is in the format you asked for.'])
-  await expect(page.getByRole('checkbox', { name: 'Require all audio tracks to be retained' })).toHaveCount(0)
+  await expect(page.getByRole('checkbox', { name: 'All audio tracks must be kept' })).toHaveCount(0)
   await expect(page.getByRole('checkbox', { name: 'Keep camera details and colour' })).toBeVisible()
   await expect(page.locator('#lib-image-ssim')).toBeVisible()
   await expect(page.locator('#lib-duration-tolerance')).toHaveCount(0)
@@ -816,7 +829,7 @@ test('every control has one home, on the page for its topic, for every media kin
 test('the Opus surround-layout conversion shows only for Opus, is on by default and can be turned off', async ({ page }) => {
   await mockLibraries(page, { ...library, mediaType: 'Music', audioTargetCodec: 'opus' })
   await page.goto('/#/libraries/1/configure/audio')
-  const toggle = page.getByRole('checkbox', { name: 'Normalise Opus surround layout', exact: true })
+  const toggle = page.getByRole('checkbox', { name: 'Keep surround speakers in the right place', exact: true })
   await expect(toggle).toBeChecked()
 
   await toggle.uncheck()
@@ -888,7 +901,7 @@ test('video soundtrack presets follow the codec and step aside when audio is lef
 test('optional check thresholds follow their switches on the same page', async ({ page }) => {
   await mockLibraries(page)
   await page.goto('/#/libraries/1/configure/checks')
-  const loudness = page.getByRole('checkbox', { name: 'Audio loudness drift (EBU R128)' })
+  const loudness = page.getByRole('checkbox', { name: 'Loudness must stay the same' })
   await expect(page.locator('#lib-loudness-drift')).toHaveCount(0)
   await loudness.check()
   await expect(page.locator('#lib-loudness-drift')).toBeVisible()
@@ -947,7 +960,7 @@ test('invalid settings stay discoverable after navigating away from their field'
 test('the same-codec size limit can be under 1 GB and a saved fraction stays as it was', async ({ page }) => {
   await mockLibraries(page, { ...library, mediaType: 'Film' })
   await page.goto('/#/libraries/1/configure/files')
-  await page.getByRole('checkbox', { name: /Re-encode large files already in the target codec/ }).check()
+  await page.getByRole('checkbox', { name: /Also shrink big files already in this format/ }).check()
   const size = page.getByRole('spinbutton', { name: 'Re-encode when larger than', exact: true })
   await size.fill('0.5')
   const saved = savedRequest(page)
@@ -982,9 +995,9 @@ test('the quality number says what a hardware encoder really uses, for a preset 
   await page.goto('/#/libraries/1/configure/video')
   await expect(page.locator('[data-crf-value]')).toHaveText('24')
   await expect(page.getByText(/Software encoders start at this number\. Hardware encoders .* start at 20, 4 lower.*Adaptive VMAF and quality retries can move it/)).toBeVisible()
-  await page.getByRole('slider', { name: 'Quality (CRF)', exact: true }).fill('28')
+  await page.getByRole('slider', { name: 'Quality number (CRF)', exact: true }).fill('28')
   await expect(page.getByText(/start at 24, 4 lower/)).toBeVisible()
-  await row(page, 'Quality (CRF)').getByRole('button', { name: 'Reset', exact: true }).click()
+  await row(page, 'Quality number (CRF)').getByRole('button', { name: 'Reset', exact: true }).click()
   await expect(page.getByText(/start at 20, 4 lower/)).toBeVisible()
 })
 
@@ -2150,14 +2163,14 @@ test('a setting the encoder ignores stays in view, disabled, with the reason and
   await mockLibraries(page, library, false, { settings: { encoderMode: 'IntelQsv' } })
   await page.goto('/#/libraries/1/configure/video')
   await expect(page.locator('#library-encoder')).toContainText('This server encodes with Intel Quick Sync. Settings it ignores are shown, with the reason.')
-  for (const [label, control] of [['Maximum bitrate (kbps)', '#lib-maxbitrate'], ['Content tune', '#lib-tune'], ['Minimum bitrate (kbps)', '#lib-minbitrate']]) {
+  for (const [label, control] of [['Maximum bitrate (kbps)', '#lib-maxbitrate'], ['Type of picture', '#lib-tune'], ['Minimum bitrate (kbps)', '#lib-minbitrate']]) {
     await expect(page.locator(control)).toBeDisabled()
     await expect(row(page, label).locator('[data-setting-reason]')).toContainText('Intel Quick Sync ignores this.')
   }
-  await expect(page.getByRole('checkbox', { name: 'Stronger adaptive quantisation', exact: true })).toBeDisabled()
+  await expect(page.getByRole('checkbox', { name: 'Extra care for dark and flat areas', exact: true })).toBeDisabled()
   await expect(page.locator('#lib-preset')).toBeEnabled()
   page.once('dialog', dialog => dialog.accept())
-  await row(page, 'Content tune').getByRole('button', { name: 'Settings → Encoding', exact: true }).click()
+  await row(page, 'Type of picture').getByRole('button', { name: 'Settings → Encoding', exact: true }).click()
   await expect(page).toHaveURL(/#\/settings\/encoding$/)
 })
 
@@ -2208,7 +2221,7 @@ test('AI upscaling stays in view while the feature is off, disabled with where t
   await expect(upscale.getByRole('checkbox', { name: 'Super-resolution', exact: true })).toBeDisabled()
   await expect(upscale.locator('[data-setting-reason]')).toContainText('AI upscaling is switched off on this server.')
   await expect(upscale.getByRole('button', { name: 'Settings → AI super-resolution', exact: true })).toBeVisible()
-  await expect(page.locator('#library-sr-model')).toHaveCount(0)
+  await expect(page.getByRole('radio', { name: /^Real-CUGAN/ })).toHaveCount(0)
   // Saving while it cannot be used keeps the library's earlier choice for when the feature returns.
   await pageTab(page, 'Which files').click()
   await page.getByLabel('Name', { exact: true }).fill('Anime')
@@ -2225,10 +2238,10 @@ test('with the feature on, a library has its own AI super-resolution section', a
   await expect(row(page, 'Super-resolution').locator('[data-setting-tag]')).toHaveText('Changes the picture')
   // Opting in offers how upscaled results are checked, recommending the broken-frame check, and
   // says plainly that every upscaled result waits for review.
-  const check = page.locator('#library-sr-quality')
-  await expect(check).toHaveValue('BrokenFramesOnly')
+  const check = page.getByRole('radiogroup', { name: 'How upscaled video is checked' })
+  await expect(check.getByRole('radio', { name: /^Catch broken pictures \(recommended\)/ })).toBeChecked()
   await expect(page.getByText(/Upscaled results always wait for you to review them/)).toBeVisible()
-  await check.selectOption('Off')
+  await check.getByRole('radio', { name: /^Don’t compare pictures/ }).check()
   const saved = savedRequest(page)
   await page.getByRole('button', { name: 'Save', exact: true }).click()
   expect((await saved).postDataJSON()).toMatchObject({ superResolutionEnabled: true, superResolutionQualityCheck: 'Off' })
@@ -2237,16 +2250,16 @@ test('with the feature on, a library has its own AI super-resolution section', a
 test('a library chooses the model that suits its content, and only a model that offers a scale asks for one', async ({ page }) => {
   await mockLibraries(page, { ...library, superResolutionEnabled: true }, true)
   await page.goto('/#/libraries/1/configure/video')
-  const model = page.locator('#library-sr-model')
+  const model = (name: string) => page.getByRole('radio', { name: new RegExp(`^${name} For `) })
   const scale = page.locator('#library-sr-scale')
-  await expect(model).toHaveValue('')
+  await expect(model('Real-CUGAN')).toBeChecked()
   await expect(scale).toHaveCount(0)
 
-  await model.selectOption('realesr-animevideov3')
+  await model('Real-ESRGAN animevideov3').check()
   await expect(scale).toHaveValue('2')
   await scale.selectOption('3')
 
-  await model.selectOption('realesrgan-x4plus')
+  await model('Real-ESRGAN x4plus').check()
   await expect(scale).toHaveCount(0)
   const saved = savedRequest(page)
   await page.getByRole('button', { name: 'Save', exact: true }).click()
@@ -2263,7 +2276,7 @@ test('going back to Real-CUGAN clears the Real-ESRGAN choice', async ({ page }) 
   await page.goto('/#/libraries/1/configure/video')
   await expect(page.locator('#library-sr-scale')).toHaveValue('3')
 
-  await page.locator('#library-sr-model').selectOption('')
+  await page.getByRole('radio', { name: /^Real-CUGAN/ }).check()
 
   const saved = savedRequest(page)
   await page.getByRole('button', { name: 'Save', exact: true }).click()
@@ -2733,7 +2746,7 @@ test('a remux clean-up offers the minimum for files already in its container', a
 test('a library that re-encodes does not offer the minimum saving', async ({ page }) => {
   await mockLibraries(page, { ...library, mediaType: 'Film' })
   await page.goto('/#/libraries/1/configure/files')
-  await expect(page.locator('[data-setting-row="Skip hardlinked files"]')).toBeVisible()
+  await expect(page.locator('[data-setting-row="Skip files that have more than one name (hardlinks)"]')).toBeVisible()
   await expect(page.locator('[data-setting-row="Minimum saving"]')).toHaveCount(0)
 })
 
