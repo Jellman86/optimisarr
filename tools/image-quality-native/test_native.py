@@ -88,6 +88,11 @@ def display_p3(curve, extra=(), blue=None, primaries=1.0, colorants=((0.51512, 0
                              (b'rTRC', curve), (b'gTRC', curve), (b'bTRC', blue or curve), *extra])
 
 
+def cicp(primaries, transfer, matrix=0, full_range=1):
+    """Names the colours by number: primaries 1 is sRGB and 12 Display P3, transfer 13 is sRGB and 16 PQ."""
+    return b'cicp', b'cicp\0\0\0\0' + bytes((primaries, transfer, matrix, full_range))
+
+
 def grey(curve, connection=b'XYZ '):
     return profile(b'GRAY', [(b'kTRC', curve)], connection)
 
@@ -335,7 +340,7 @@ class NativeImageQualityTests(unittest.TestCase):
             ('HLG table', display_p3(table(hlg))),
             ('PQ cut off at 100 nits', display_p3(table(lambda x: min(1, pq(x) * 100)))),
             ('PQ in one channel', display_p3(gamma, blue=table(pq))),
-            ('declared PQ', display_p3(ROUNDED_SRGB_CURVE, [(b'cicp', b'cicp\0\0\0\0\x09\x10\x09\0')])),
+            ('declared PQ', display_p3(ROUNDED_SRGB_CURVE, [cicp(9, 16, matrix=9, full_range=0)])),
             ('PQ lookup table', display_p3(gamma, [(b'A2B0', lookup_table(pq))]))])
         self.assert_unavailable([('grey PQ', grey(table(pq))), ('grey lightness', grey(gamma, b'Lab '))], grey=True)
 
@@ -357,6 +362,26 @@ class NativeImageQualityTests(unittest.TestCase):
             ('staircase', display_p3(table(lambda x: gamma(math.floor(x * 8) / 8)))),
             ('three equal primaries', display_p3(ROUNDED_SRGB_CURVE, colorants=(tuple(v / 3 for v in D50),) * 3))])
         self.assert_unavailable([('flat grey-scale curve', grey(table(lambda x: 1)))], grey=True)
+
+    def test_a_cicp_tag_cannot_vouch_for_what_the_profile_does(self):
+        named_p3, named_srgb = cicp(12, 13), cicp(1, 13)
+        black, flat = lookup_table(lambda x: 0), table(lambda x: 0.5)
+        self.assert_unavailable([
+            ('black lookup table', display_p3(SRGB_CURVE, [named_p3, (b'A2B0', black)])),
+            ('flat curves', display_p3(flat, [named_p3])),
+            ('tiny primaries', display_p3(SRGB_CURVE, [named_p3], primaries=0.001)),
+            ('PQ curves named sRGB', display_p3(table(pq), [named_srgb])),
+            ('PQ curves', display_p3(table(pq), [named_p3])),
+            ('HLG curves', display_p3(table(hlg), [named_p3])),
+            ('PQ named beside sRGB curves', display_p3(SRGB_CURVE, [cicp(9, 16, matrix=9, full_range=0)])),
+            ('cut short', display_p3(SRGB_CURVE, [(b'cicp', named_p3[1][:8])]))])
+        self.assert_unavailable([('flat grey-scale curve', profile(b'GRAY', [(b'kTRC', flat), named_srgb]))], grey=True)
+
+    def test_an_ordinary_profile_that_also_carries_a_cicp_tag_is_measured(self):
+        expected = self.damaged_score(display_p3(SRGB_CURVE))
+        for name, tag in (('named', cicp(12, 13)), ('named for video', cicp(12, 13, matrix=6, full_range=0)), ('not specified', cicp(2, 2))):
+            with self.subTest(tag=name):
+                self.assertAlmostEqual(self.damaged_score(display_p3(SRGB_CURVE, [tag])), expected, delta=0.05)
 
     def test_incomplete_jpeg_icc_and_conflicting_png_colour_are_unavailable(self):
         jpeg = (Path(__file__).with_name('fixtures') / 'colour.jpg').read_bytes()
