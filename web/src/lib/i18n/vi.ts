@@ -2367,7 +2367,6 @@ result_dismiss: 'Ẩn',
   },
   settingRow: {
     more: 'Thêm về mục này',
-    less: 'Thu gọn',
     reset: 'Đặt lại',
     changed_by_you: 'Bạn đã thay đổi',
     from_preset: 'Từ {preset}',

@@ -284,7 +284,7 @@ when a setting changes the picture, renames files, removes tracks or deletes ori
 number of days.
 
 Each setting has a sentence that is always visible, and **More about this** opens a longer
-explanation in the page. A tag on the row means the setting, as set now, changes the picture or
+explanation over the page. A tag on the row means the setting, as set now, changes the picture or
 removes tracks. A control that cannot apply stays in view, disabled, with the reason and where to
 change it: for example a bitrate cap under Intel Quick Sync, the schedule while **Optimise
 automatically** is off, or AI upscaling while it is off in Settings.

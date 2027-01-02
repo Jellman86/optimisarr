@@ -2262,7 +2262,6 @@ segment_only: 'segment uniquement',
   },
   settingRow: {
     more: "En savoir plus",
-    less: "Moins",
     reset: "Réinitialiser",
     changed_by_you: "Modifié par vous",
     from_preset: "De {preset}",

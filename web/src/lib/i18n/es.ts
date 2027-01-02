@@ -2264,7 +2264,6 @@ segment_only: 'solo segmento',
   },
   settingRow: {
     more: "Más sobre esto",
-    less: "Menos",
     reset: "Restablecer",
     changed_by_you: "Cambiado por ti",
     from_preset: "De {preset}",

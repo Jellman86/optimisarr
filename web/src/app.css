@@ -1484,6 +1484,38 @@ p {
     color: var(--tip-ink);
     box-shadow: var(--lift-3);
   }
+  /* The longer explanation of a setting: a raised pane of frosted glass over the page. Its fill is
+     strong enough for the text to pass contrast over pure black or white; the blur only lets the
+     colour behind it through. A sheet along the bottom of a phone; placed by script from 640px. */
+  .more-popover {
+    @apply fixed inset-x-4 top-auto bottom-safe-4 m-0 w-auto max-w-none rounded-2xl border-0 p-4 text-left overflow-y-auto overscroll-contain break-words;
+    max-height: calc(100dvh - 2rem - env(safe-area-inset-bottom, 0px));
+    color: var(--ink);
+    background: color-mix(in srgb, var(--raised) 82%, transparent);
+    backdrop-filter: blur(20px) saturate(1.6);
+    box-shadow: var(--lift-3), 0 12px 32px -8px rgb(0 0 0 / .28), inset 0 1px 0 var(--edge);
+    transition: opacity var(--motion-base);
+  }
+  @starting-style {
+    .more-popover:popover-open {
+      opacity: 0;
+    }
+  }
+  @media (width >= 40rem) {
+    .more-popover {
+      @apply inset-x-auto w-max max-w-96;
+    }
+    .more-popover-wide {
+      max-width: min(46rem, calc(100vw - 2rem));
+    }
+  }
+  @media (prefers-reduced-transparency: reduce), (prefers-contrast: more), (forced-colors: active) {
+    .more-popover {
+      background: var(--raised);
+      backdrop-filter: none;
+      outline: 1px solid var(--ink-4);
+    }
+  }
   /* A bar's figures in words while a mouse rests on it. It never takes the pointer from the bar. */
   .bar-hint {
     @apply pointer-events-none fixed top-0 left-0 z-50 hidden w-max max-w-80 px-2.5 py-1.5 text-xs tabular-nums;

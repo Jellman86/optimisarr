@@ -4,6 +4,7 @@
   // The real button supplies the accessible name, relationship, and touch target.
   import Icon from './Icon.svelte'
   import { i18n } from '../i18n/i18n.svelte'
+  import { placeBeside } from '../place-beside'
 
   let {
     text,
@@ -30,53 +31,16 @@
   // closes it again, where a mouse keeps hover to open and close it.
   let openAtPress = false
 
-  // Below this width the help is a sheet along the bottom of the screen (the classes below); at
-  // and above it, the help hangs beside its own button.
-  const besideButton = '(min-width: 640px)'
-  const viewportMargin = 16
-  const glyphGap = 8
   const glyphRadius = 7
 
-  // The tip is fixed-positioned so no scrolling panel or dialog can clip it, which means its
-  // place is measured from the button rather than inherited from the layout.
+  // Hung from the glyph, not from the larger press target around it.
   function place() {
-    const style = tip.style
-    style.removeProperty('top')
-    style.removeProperty('left')
-    style.removeProperty('right')
-    style.removeProperty('bottom')
-    style.removeProperty('max-height')
-    if (!window.matchMedia(besideButton).matches) return
-
-    const button = wrapper.querySelector('button')!.getBoundingClientRect()
-    const centreX = button.left + button.width / 2
-    const centreY = button.top + button.height / 2
-    const viewportWidth = document.documentElement.clientWidth
-    const viewportHeight = window.innerHeight
-    const width = tip.offsetWidth
-    const height = tip.scrollHeight
-    const below = centreY + glyphRadius + glyphGap
-    const above = centreY - glyphRadius - glyphGap
-    const roomBelow = viewportHeight - viewportMargin - below
-    const roomAbove = above - viewportMargin
-    const fitsBelow = height <= roomBelow || roomBelow >= roomAbove
-    const room = Math.max(0, fitsBelow ? roomBelow : roomAbove)
-    // Start at the glyph and read rightwards; near the right edge, end at the glyph instead.
-    const rightwards = centreX - glyphRadius * 2
-    const leftwards = centreX + glyphRadius * 2 - width
-    const fitsRightwards = rightwards + width <= viewportWidth - viewportMargin
-    const left = Math.max(viewportMargin, Math.min(fitsRightwards ? rightwards : leftwards, viewportWidth - viewportMargin - width))
-    const top = fitsBelow ? below : above - Math.min(height, room)
-
-    style.right = 'auto'
-    style.bottom = 'auto'
-    style.maxHeight = `${room}px`
-    style.left = `${left}px`
-    style.top = `${top}px`
-    // A transformed or filtered ancestor moves where "fixed" starts counting from; correct for it.
-    const drawn = tip.getBoundingClientRect()
-    style.left = `${left - (drawn.left - left)}px`
-    style.top = `${top - (drawn.top - top)}px`
+    placeBeside(tip, () => {
+      const button = wrapper.querySelector('button')!.getBoundingClientRect()
+      const centreX = button.left + button.width / 2
+      const centreY = button.top + button.height / 2
+      return { left: centreX - glyphRadius * 2, top: centreY - glyphRadius, bottom: centreY + glyphRadius }
+    })
   }
 
   function placeWhileOpen(event: Event) {

@@ -2217,7 +2217,6 @@ result_dismiss: "Dispensar",
   },
   settingRow: {
     more: "Mais sobre isto",
-    less: "Menos",
     reset: "Restaurar",
     changed_by_you: "Alterado por você",
     from_preset: "De {preset}",

@@ -2368,7 +2368,6 @@ result_dismiss: 'Dismiss',
   },
   settingRow: {
     more: "More about this",
-    less: "Less",
     reset: "Reset",
     changed_by_you: "Changed by you",
     from_preset: "From {preset}",

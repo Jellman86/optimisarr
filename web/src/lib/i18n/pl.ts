@@ -2322,7 +2322,6 @@ export const pl: Messages = {
   },
   settingRow: {
     more: 'Więcej o tym',
-    less: 'Mniej',
     reset: 'Przywróć',
     changed_by_you: 'Zmienione przez Ciebie',
     from_preset: 'Z profilu {preset}',

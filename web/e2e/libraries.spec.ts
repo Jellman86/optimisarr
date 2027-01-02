@@ -618,7 +618,7 @@ test('how quality is chosen is one control: the target, a checked fixed setting,
   await expect(target).toBeEnabled()
   await expect(target).toHaveValue('lossless')
   await expect(sampling).toHaveValue('samples')
-  await expect(row(page, 'How quality is chosen').locator('details')).toContainText('More about this')
+  await expect(row(page, 'How quality is chosen').getByRole('button', { name: 'More about this', exact: true })).toBeVisible()
   await target.selectOption('high')
   await sampling.selectOption('full-3')
   let saved = savedRequest(page)
@@ -680,11 +680,19 @@ test("choosing a preset fills in its whole bundle, and switching away from Scott
 })
 
 test('the presets can be seen into: each one lists what it sets, and says what it leaves alone', async ({ page }) => {
+  await page.setViewportSize({ width: 1100, height: 720 })
   await mockLibraries(page)
   await page.goto('/#/libraries/1/configure/video')
   const table = page.locator('[data-preset-table]')
   await expect(table.locator('table')).toBeHidden()
-  await table.locator('summary').click()
+  const open = table.getByRole('button', { name: 'What each preset sets', exact: true })
+  await open.click()
+  const popover = table.getByRole('dialog', { name: 'What each preset sets', exact: true })
+  await expect(popover).toBeInViewport({ ratio: 1 })
+  // Too wide to start at its button here, so it moves back only as far as the window's edge needs.
+  const box = (await popover.boundingBox())!
+  expect(box.x).toBeLessThan((await open.boundingBox())!.x)
+  expect(Math.round(box.x + box.width)).toBe(page.viewportSize()!.width - 16)
   await expect(table.getByRole('columnheader')).toHaveText(['Compatibility', 'Balanced', 'Efficiency', "Scott's"])
   await expect(table.getByRole('row', { name: /^Video codec/ }).getByRole('cell')).toHaveText(['H.264', 'HEVC (H.265)', 'AV1', 'HEVC (H.265)'])
   await expect(table.getByRole('row', { name: /^HDR files/ }).getByRole('cell')).toHaveText(['Exclude (skip HDR)', 'Exclude (skip HDR)', 'Preserve HDR', 'Tonemap to SDR'])
@@ -1018,7 +1026,7 @@ test('every page fits a phone without horizontal overflow', async ({ page }) => 
   }
 })
 
-test('a longer explanation opens in the page, stays open while the control is used, and fits a translated landscape phone', async ({ page }) => {
+test('a longer explanation opens from the keyboard and can be read whole on a translated landscape phone', async ({ page }) => {
   await page.setViewportSize({ width: 812, height: 375 })
   await page.emulateMedia({ reducedMotion: 'reduce', colorScheme: 'dark' })
   await page.addInitScript(() => localStorage.setItem('optimisarr:locale', 'de'))
@@ -1026,23 +1034,25 @@ test('a longer explanation opens in the page, stays open while the control is us
   await page.goto('/#/libraries/1/configure/video')
   await page.locator('html').evaluate(element => { element.style.fontSize = '125%' })
   // Pages load on first visit, so wait for the rows before counting anything on them.
-  const explanations = page.locator('[data-setting-row] details')
-  await expect(explanations.first()).toBeAttached()
+  const openers = page.locator('[data-setting-row]').getByRole('button', { name: 'Mehr dazu', exact: true })
+  await expect(openers.first()).toBeAttached()
   // No explanation on this page hides in a hover bubble.
   await expect(page.locator('main [data-library-workflow] [role="tooltip"]')).toHaveCount(0)
-  expect(await explanations.count()).toBeGreaterThan(10)
-  const crop = page.locator('[data-setting-row]').filter({ has: page.locator('#lib-noise') })
-  const more = crop.locator('details')
-  await more.locator('summary').focus()
-  await page.keyboard.press('Enter')
-  await expect(more).toHaveAttribute('open', '')
-  await page.locator('#lib-noise').selectOption('Strong')
-  await expect(more).toHaveAttribute('open', '')
-  await expect(more.locator('p')).toBeVisible()
-  expect(await page.locator('main').evaluate(main => main.scrollWidth <= main.clientWidth)).toBe(true)
-  for (const summary of await explanations.locator('summary').all()) {
-    expect((await summary.boundingBox())!.height).toBeGreaterThanOrEqual(44)
+  expect(await openers.count()).toBeGreaterThan(10)
+  for (const opener of await openers.all()) {
+    expect((await opener.boundingBox())!.height).toBeGreaterThanOrEqual(44)
+    await opener.focus()
+    await page.keyboard.press('Enter')
+    const popover = page.locator('.more-popover:popover-open')
+    await expect(popover).toHaveCount(1)
+    await expect(popover).toBeInViewport({ ratio: 1 })
+    // Neither side of the button has room for a long text, so it may cover the button to be read whole.
+    const shown = await popover.evaluate(panel => ({ cut: panel.scrollHeight - panel.clientHeight, height: panel.clientHeight }))
+    if (shown.cut > 0) expect(shown.height).toBeGreaterThanOrEqual(375 - 2 * 16 - 1)
+    await page.keyboard.press('Escape')
+    await expect(opener).toBeFocused()
   }
+  expect(await page.locator('main').evaluate(main => main.scrollWidth <= main.clientWidth)).toBe(true)
 })
 
 test('library actions stay out of the way in a short landscape viewport', async ({ page }) => {
@@ -1705,9 +1715,49 @@ test('library settings stay calm: labelled media type, codec names in capitals, 
   await expect(page.locator('[data-audio-encoding-preset] p.text-ink-3', { hasText: 'mono/stereo baseline' })).toBeVisible()
   const bitrate = row(page, 'Audio bitrate')
   await expect(bitrate.getByText(/Starting points for the chosen codec/)).toBeHidden()
-  await bitrate.locator('summary').click()
+  await bitrate.getByRole('button', { name: 'More about this', exact: true }).click()
   await expect(bitrate.getByText(/Starting points for the chosen codec/)).toBeVisible()
 })
+
+for (const [width, height] of [[1280, 720], [375, 667]] as const) {
+  test(`more about a setting opens in a raised popover that moves nothing at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height })
+    await mockLibraries(page, { ...library, videoAudioCodec: 'aac', videoAudioBitrateKbps: 128 })
+    await page.goto('/#/libraries/1/configure/audio')
+    const bitrate = row(page, 'Audio bitrate')
+    const open = bitrate.getByRole('button', { name: 'More about this', exact: true })
+    const popover = page.getByRole('dialog', { name: 'Audio bitrate: More about this', exact: true })
+    await open.scrollIntoViewIfNeeded()
+    const before = await bitrate.boundingBox()
+    await expect(popover).toBeHidden()
+
+    await open.click()
+    await expect(popover).toContainText('Starting points for the chosen codec')
+    await expect(popover).toBeInViewport({ ratio: 1 })
+    expect(await bitrate.boundingBox()).toEqual(before)
+    const look = await popover.evaluate((element) => {
+      const style = getComputedStyle(element)
+      return { shadow: style.boxShadow, blur: style.backdropFilter }
+    })
+    expect(look.shadow).not.toBe('none')
+    expect(look.blur).toContain('blur(')
+    const box = (await popover.boundingBox())!
+    const button = (await open.boundingBox())!
+    if (width < 640) expect(height - box.y - box.height).toBeLessThanOrEqual(24)
+    else expect(box.y >= button.y + button.height - 8 || box.y + box.height <= button.y + 8).toBe(true)
+
+    await page.keyboard.press('Escape')
+    await expect(popover).toBeHidden()
+    await expect(open).toBeFocused()
+    await open.press('Enter')
+    await expect(popover).toBeVisible()
+    await page.mouse.click(4, 4)
+    await expect(popover).toBeHidden()
+    await open.click()
+    await popover.getByRole('button', { name: 'Close', exact: true }).click()
+    await expect(popover).toBeHidden()
+  })
+}
 
 test('a setting the encoder ignores stays in view, disabled, with the reason and where to change it', async ({ page }) => {
   await mockLibraries(page, library, false, { settings: { encoderMode: 'IntelQsv' } })

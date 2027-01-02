@@ -2217,7 +2217,6 @@ result_dismiss: "閉じる",
   },
   settingRow: {
     more: "詳しい説明",
-    less: "閉じる",
     reset: "リセット",
     changed_by_you: "変更済み",
     from_preset: "{preset} の値",
