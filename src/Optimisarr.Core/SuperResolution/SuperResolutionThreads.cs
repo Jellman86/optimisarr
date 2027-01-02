@@ -25,10 +25,12 @@ public static class SuperResolutionThreads
 
     /// <summary>
     /// Fills in the threads for a GPU run nobody has set them for. In CPU mode upscaling itself needs
-    /// the processors, so the engine keeps its own choice.
+    /// the processors, so the engine keeps its own choice. A CPU limit above 0 counts as the number of
+    /// processors, but never as more than there are: inside a container the engine would see them all.
     /// </summary>
-    public static SuperResolutionOptions Apply(SuperResolutionOptions options, int processors, PictureSize upscaled) =>
+    public static SuperResolutionOptions Apply(
+        SuperResolutionOptions options, PictureSize upscaled, int processors, int cpuThreadLimit = 0) =>
         options.Device == "cpu" || !string.IsNullOrWhiteSpace(options.ThreadSpec)
             ? options
-            : options with { ThreadSpec = For(processors, upscaled) };
+            : options with { ThreadSpec = For(cpuThreadLimit > 0 ? Math.Min(cpuThreadLimit, processors) : processors, upscaled) };
 }

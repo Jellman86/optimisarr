@@ -63,12 +63,14 @@ means for one minute of 24 fps video:
 
 The 1080p figures for the RTX 4070 come from whole 17-second film clips, from reading to encoding, on
 a PC with 16 processor threads. The other Real-ESRGAN figures come from short runs on synthetic
-frames, with the engine started for each run, so they look slower than a real film. Treat them all as a guide. Time grows with the source's size. `x4plus` is impractical on an
-integrated GPU for anything but short files. Plan for long jobs, and try a short file first.
+frames, with the engine started for each run, so they look slower than a real film. Treat them all as
+a guide. Time grows with the source's size. `x4plus` is impractical on an integrated GPU for anything
+but short files. Plan for long jobs, and try a short file first.
 
 Compressing a 4K picture takes a processor core about half a second, so the engine saves its pictures on
 half of the processor threads (at least two, at most eight). Results larger than 4K use fewer, to limit
-memory. A queue CPU limit counts here too.
+memory; at 4K, eight pictures at once take about 300 MB more than two. On the server, the **CPU thread
+limit** setting counts here too. Workers use half of their own processor threads.
 
 ## Turn it on
 

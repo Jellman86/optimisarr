@@ -111,6 +111,14 @@ public sealed partial class QueueDispatcher
         };
     }
 
+    /// <summary>The engine's command for each batch of pictures, with threads to suit this server.</summary>
+    internal static Func<string, string, IReadOnlyList<string>> EngineCommand(
+        SuperResolutionOptions options, string modelsRoot, PictureSize upscaled, int processors, int cpuThreadLimit)
+    {
+        var run = SuperResolutionThreads.Apply(options, upscaled, processors, cpuThreadLimit);
+        return (input, output) => options.Engine.BuildArguments(input, output, modelsRoot, run);
+    }
+
     /// <summary>
     /// One super-resolution attempt as a bounded stream (see <see cref="SuperResolutionPipeline"/>).
     /// Returns the encoder's <see cref="FfmpegRun"/>, so every existing failure, verification and
@@ -173,13 +181,12 @@ public sealed partial class QueueDispatcher
 
         var expectedFrames = SuperResolutionBatchPlan.EstimateExpectedFrames(work.FrameCount, work.DurationSeconds, frameRate);
         using var outputDirectory = WorkPaths.PrepareOutputDirectory(work.Spec.OutputPath, ReserveWorkDirectory);
-        var engineRun = SuperResolutionThreads.Apply(options, work.CpuThreadLimit > 0 ? work.CpuThreadLimit : Environment.ProcessorCount, upscaled);
         var request = new SuperResolutionRunRequest(
             transcodeOptions.Ffmpeg,
             detection.BinaryPath,
             SuperResolutionCommandBuilder.BuildDecoder(work.Spec.InputPath, work.CpuThreadLimit, source.BitDepth, source.Colour!, work.Spec.Deinterlace, work.Spec.Denoise),
             encoderArguments,
-            (input, output) => options.Engine.BuildArguments(input, output, detection.ModelsRoot, engineRun),
+            EngineCommand(options, detection.ModelsRoot, upscaled, Environment.ProcessorCount, work.CpuThreadLimit),
             workspace,
             upscaled,
             expectedFrames,

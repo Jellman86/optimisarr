@@ -1,3 +1,4 @@
+using Optimisarr.Api.Queue;
 using Optimisarr.Core.Queue;
 using Optimisarr.Core.SuperResolution;
 
@@ -33,9 +34,35 @@ public sealed class SuperResolutionThreadsTests
     {
         var options = SuperResolutionOptions.Defaults;
 
-        Assert.Equal("1:2:4", SuperResolutionThreads.Apply(options with { Device = "gpu:0" }, 8, FourK).ThreadSpec);
-        Assert.Equal("1:2:4", SuperResolutionThreads.Apply(options with { Device = "auto" }, 8, FourK).ThreadSpec);
-        Assert.Equal("2:1:3", SuperResolutionThreads.Apply(options with { ThreadSpec = "2:1:3" }, 8, FourK).ThreadSpec);
-        Assert.Null(SuperResolutionThreads.Apply(options with { Device = "cpu" }, 8, FourK).ThreadSpec);
+        Assert.Equal("1:2:4", SuperResolutionThreads.Apply(options with { Device = "gpu:0" }, FourK, 8).ThreadSpec);
+        Assert.Equal("1:2:4", SuperResolutionThreads.Apply(options with { Device = "auto" }, FourK, 8).ThreadSpec);
+        Assert.Equal("2:1:3", SuperResolutionThreads.Apply(options with { ThreadSpec = "2:1:3" }, FourK, 8).ThreadSpec);
+        Assert.Null(SuperResolutionThreads.Apply(options with { Device = "cpu" }, FourK, 8).ThreadSpec);
     }
+
+    [Theory]
+    [InlineData(16, 0, "1:2:8")]
+    [InlineData(16, 2, "1:2:2")]
+    [InlineData(16, 6, "1:2:3")]
+    [InlineData(16, 64, "1:2:8")]
+    [InlineData(4, 16, "1:2:2")]
+    public void A_CPU_limit_counts_as_the_number_of_processors_but_never_as_more_than_there_are(
+        int processors, int cpuThreadLimit, string expected) =>
+        Assert.Equal(expected, SuperResolutionThreads.Apply(Gpu, FourK, processors, cpuThreadLimit).ThreadSpec);
+
+    [Theory]
+    [InlineData("realcugan", 0, "1:2:8")]
+    [InlineData("realesrgan", 0, "1:2:8")]
+    [InlineData("realesrgan", 6, "1:2:3")]
+    public void The_servers_engine_command_carries_the_threads(string engine, int cpuThreadLimit, string expected)
+    {
+        var options = Gpu with { EngineId = engine, Preset = SuperResolutionEngines.Find(engine)!.Presets[0], Scale = SuperResolutionEngines.Find(engine)!.Scales[^1] };
+        var arguments = QueueDispatcher.EngineCommand(options, "/models", FourK, 16, cpuThreadLimit)("/in", "/out").ToList();
+
+        Assert.Equal(expected, arguments[arguments.IndexOf("-j") + 1]);
+        Assert.Contains("/in", arguments);
+        Assert.Contains("/out", arguments);
+    }
+
+    private static readonly SuperResolutionOptions Gpu = SuperResolutionOptions.Defaults with { Device = "gpu:0" };
 }

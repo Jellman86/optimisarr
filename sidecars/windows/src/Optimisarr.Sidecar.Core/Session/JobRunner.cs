@@ -464,7 +464,7 @@ public sealed class JobRunner(
         StoredPairing pairing, Assignment assignment, RemoteSuperResolutionAssignment work, string scratch, string source,
         string candidatePrefix, JobPreviewSampler? previews, CancellationToken cancellationToken)
     {
-        var options = SuperResolutionThreads.Apply(superResolution!.OptionsFor(work)!, Environment.ProcessorCount, work.ExpectedUpscaled);
+        var options = SuperResolutionThreads.Apply(superResolution!.OptionsFor(work)!, work.ExpectedUpscaled, Environment.ProcessorCount);
         // A fresh folder inside the job's own, so whatever ends the job also removes the pictures.
         var workspace = Path.Combine(scratch, WorkerSuperResolution.JobFolder, Guid.NewGuid().ToString("N"));
         IReadOnlyList<string> Local(IReadOnlyList<string> arguments) =>
