@@ -1386,17 +1386,32 @@ test('choosing an image setting by measurement requires its score and is refused
     imagePerceptualReportingEnabled: true, imagePerceptualGateEnabled: true, minimumImagePerceptualScore: 90 })
 })
 
-test('audio quality reporting is opt-in and persists across pages', async ({ page }) => {
+// Sound checks are one question with four answers, for soundtracks and for music.
+const soundCheck = (page: Page, kind: 'audio' | 'soundtrack') => {
+  const section = page.locator(`#library-${kind}-quality`)
+  return {
+    section,
+    choice: (label: string) => section.getByRole('radio', { name: new RegExp(`^${label}`) }),
+    slider: section.getByRole('slider', { name: 'How close must it sound?', exact: true }),
+    stop: (label: string) => section.getByRole('button', { name: label, exact: true }),
+    custom: section.getByRole('spinbutton', { name: 'Custom', exact: true }),
+    hint: section.locator('[data-limit-hint]'),
+    badge: section.locator('[data-limit-value]'),
+  }
+}
+
+test('audio quality is off until chosen, can show its result only, and persists across pages', async ({ page }) => {
   await mockLibraries(page, { ...library, mediaType: 'Music' })
   await page.goto('/#/libraries/1/configure/audio')
-  const mode = page.locator('#lib-audio-quality-mode')
-  await expect(mode).toHaveValue('off')
-  await mode.selectOption('report')
-  await expect(page.locator('[data-quality-limit="audio"]')).toHaveCount(0)
+  const check = soundCheck(page, 'audio')
+  await expect(check.section.getByRole('radio')).toHaveCount(4)
+  await expect(check.choice('Nothing')).toBeChecked()
+  await check.choice('Show me the result').check()
+  await expect(check.slider).toHaveCount(0)
   await pageTab(page, 'Checks').click()
-  await expect(row(page, 'Audio quality').locator('[data-check-value]')).toHaveText('Report only')
+  await expect(row(page, 'Audio quality').locator('[data-check-value]')).toHaveText('Show me the result')
   await row(page, 'Audio quality').getByRole('button', { name: 'Audio', exact: true }).click()
-  await expect(mode).toHaveValue('report')
+  await expect(check.choice('Show me the result')).toBeChecked()
   const saved = savedRequest(page)
   await page.getByRole('button', { name: 'Save', exact: true }).click()
   expect((await saved).postDataJSON()).toMatchObject({ audioQualityReportingEnabled: true, audioQualityGateEnabled: false, adaptiveAudioQuality: false })
@@ -1405,45 +1420,127 @@ test('audio quality reporting is opt-in and persists across pages', async ({ pag
 test('video libraries do not offer standalone audio quality', async ({ page }) => {
   await mockLibraries(page)
   await page.goto('/#/libraries/1/configure/audio')
-  await expect(page.locator('#lib-audio-quality-mode')).toHaveCount(0)
-  await expect(page.locator('#lib-soundtrack-quality-mode')).toBeVisible()
+  await expect(page.locator('#library-soundtrack-quality')).toBeVisible()
+  await expect(page.locator('#library-audio-quality')).toHaveCount(0)
   await pageTab(page, 'Checks').click()
   await expect(row(page, 'Audio quality')).toHaveCount(0)
-  await expect(row(page, 'Soundtrack quality').locator('[data-check-value]')).toHaveText('Off')
+  await expect(row(page, 'Soundtrack quality').locator('[data-check-value]')).toHaveText('Nothing')
+})
+
+test('the sound limit says what each stop needs in the codec in use, and warns when files would be refused', async ({ page }) => {
+  await mockLibraries(page, { ...library, videoAudioCodec: 'aac', videoAudioBitrateKbps: 160 })
+  await page.goto('/#/libraries/1/configure/audio')
+  const check = soundCheck(page, 'soundtrack')
+  await expect(check.section).toContainText('It does for sound what VMAF does for the picture.')
+  await check.choice('Choose the bitrate for me').check()
+  // Turning it on starts at the suggested limit, so the library can be saved as it is.
+  await expect(check.slider).toHaveAttribute('aria-valuetext', 'Close · Limit 0.002')
+  await expect(check.stop('Close')).toHaveAttribute('aria-pressed', 'true')
+  await expect(check.section.getByText('Suggested', { exact: true })).toBeVisible()
+  await expect(check.hint).toHaveText('With AAC, this usually takes about 128 kbps.')
+  await expect(check.section).toContainText('Further left is stricter, and usually makes bigger files.')
+  for (const [stop, badge, hint] of [
+    ['Strictest', 'Limit 0.0005', "AAC rarely gets this close at any bitrate, so most files would be refused. Choose a stop further right, or another format."],
+    ['Very close', 'Limit 0.0015', 'With AAC, this usually takes about 192 kbps.'],
+    ['Relaxed', 'Limit 0.004', 'With AAC, this usually takes about 96 kbps.'],
+    ['Faults only', 'Limit 0.01', 'Even AAC at 64 kbps passes. Use this to catch a file that went wrong.'],
+  ]) {
+    await check.stop(stop).click()
+    await expect(check.badge).toHaveText(badge)
+    await expect(check.hint).toHaveText(hint)
+    await expect(check.section.getByText('Suggested', { exact: true })).toHaveCount(0)
+  }
+  await check.slider.focus()
+  await page.keyboard.press('Home')
+  await expect(check.hint).toHaveAttribute('data-limit-hint', 'warn')
+  await page.locator('#lib-video-audio-codec').selectOption('opus')
+  await expect(check.hint).toHaveText('With Opus, this usually takes about 128 kbps.')
+  await expect(check.hint).toHaveAttribute('data-limit-hint', '')
+
+  // When the library's own bitrate is used, the limit has to be one that bitrate can meet.
+  await check.choice('Refuse files that sound too different').check()
+  await expect(check.section).toContainText('Further left is stricter, so more files may be refused.')
+  await page.locator('#lib-video-audio-codec').selectOption('aac')
+  await check.stop('Very close').click()
+  await expect(check.hint).toHaveText('This library uses 160 kbps, and AAC usually needs about 192 kbps to get this close, so files may be refused.')
+  await expect(check.hint).toHaveAttribute('data-limit-hint', 'warn')
+  const accessibility = await new AxeBuilder({ page }).include('#library-soundtrack-quality').analyze()
+  expect(accessibility.violations).toEqual([])
 })
 
 for (const width of [375, 1440]) {
   for (const theme of ['dark', 'light']) {
-    test(`requiring audio quality needs an explicit limit, from the stops or a custom number, at ${width}px in ${theme}`, async ({ page }) => {
+    test(`a sound limit comes from the stops or a number of your own, at ${width}px in ${theme}`, async ({ page }) => {
       await page.setViewportSize({ width, height: 1100 })
       await page.addInitScript(selected => localStorage.setItem('optimisarr.theme', selected), theme)
       await mockLibraries(page, { ...library, mediaType: 'Music' })
       await page.goto('/#/libraries/1/configure/audio')
-      await page.locator('#lib-audio-quality-mode').selectOption('require')
-      const control = page.locator('[data-quality-limit="audio"]')
-      const stop = control.getByLabel('Maximum audio difference', { exact: true })
-      const custom = control.getByRole('spinbutton', { name: 'Custom', exact: true })
-      await expect(stop).toHaveValue('')
-      await expect(stop.locator('option')).toHaveText(['Choose a limit…', '0 · no measured difference', '0.0001', '0.001', '0.01', '0.1', 'Custom'])
-      await expect(page.getByRole('button', { name: 'Save', exact: true })).toBeDisabled()
-      await stop.selectOption('0.01')
-      await expect(custom).toHaveCount(0)
-      await stop.selectOption('custom')
-      await expect(custom).toHaveValue('0.01')
-      await custom.fill('0.005')
+      const check = soundCheck(page, 'audio')
+      await check.choice('Refuse files that sound too different').check()
+      await expect(check.stop('Close')).toHaveAttribute('aria-pressed', 'true')
+      await expect(check.custom).toHaveCount(0)
+      for (const stop of ['Strictest', 'Very close', 'Close', 'Relaxed', 'Faults only', 'Custom']) {
+        await check.stop(stop).click()
+        const dot = (await check.stop(stop).locator('span').first().boundingBox())!
+        expect(Math.abs(await handleCentre(page, check.slider) - (dot.x + dot.width / 2)), stop).toBeLessThanOrEqual(1)
+      }
+      await expect(check.custom).toHaveValue('0.01')
+      await check.custom.fill('0.005')
       await pageTab(page, 'Checks').click()
       await pageTab(page, 'Audio').click()
-      await expect(custom).toHaveValue('0.005')
-      await control.scrollIntoViewIfNeeded()
-      expect(await control.evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true)
+      await expect(check.custom).toHaveValue('0.005')
+      await check.section.scrollIntoViewIfNeeded()
+      expect(await check.section.evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true)
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
-      await test.info().attach('Audio difference control', { body: await control.screenshot(), contentType: 'image/png' })
-      await stop.selectOption('0')
+      await test.info().attach('Sound limit', { body: await check.section.screenshot(), contentType: 'image/png' })
+      await check.custom.fill('')
+      await expect(page.locator('#lib-verification-error')).toHaveText('Enter a limit between 0 and 1 for the audio quality check.')
+      await expect(page.getByRole('button', { name: 'Save', exact: true })).toBeDisabled()
+      await check.custom.fill('0.003')
       const saved = savedRequest(page)
       await page.getByRole('button', { name: 'Save', exact: true }).click()
-      expect((await saved).postDataJSON()).toMatchObject({ audioQualityGateEnabled: true, audioQualityReportingEnabled: true, maximumAudioQualityDistance: 0 })
+      expect((await saved).postDataJSON()).toMatchObject({ audioQualityGateEnabled: true, audioQualityReportingEnabled: true, maximumAudioQualityDistance: 0.003 })
     })
   }
+}
+
+test('the soundtrack check says that kept surround sound would be refused', async ({ page }) => {
+  await mockLibraries(page, { ...library, videoAudioCodec: 'aac', downmixToStereo: false })
+  await page.goto('/#/libraries/1/configure/audio')
+  const check = soundCheck(page, 'soundtrack')
+  const warning = check.section.getByText('films with surround sound would be refused')
+  await check.choice('Show me the result').check()
+  await expect(warning).toHaveCount(0)
+  await check.choice('Refuse files that sound too different').check()
+  await expect(warning).toBeVisible()
+  await page.locator('#lib-surround').selectOption('downmix')
+  await expect(warning).toHaveCount(0)
+  await page.locator('#lib-surround').selectOption('keep')
+  await expect(warning).toBeVisible()
+  await page.locator('#lib-video-audio-codec').selectOption('copy')
+  await expect(warning).toHaveCount(0)
+})
+
+// Limits the page offered before, and any number of the operator's own, are never rounded to a stop.
+for (const [limit, hint] of [
+  [0, 'AAC rarely gets this close at any bitrate, so most files would be refused. Choose a stop further right, or another format.'],
+  [0.001, 'AAC rarely gets this close at any bitrate, so most files would be refused. Choose a stop further right, or another format.'],
+  [0.1, 'People can hear a difference well before this, at about 0.012.'],
+] as const) {
+  test(`a saved sound limit of ${limit} is kept exactly and explained`, async ({ page }) => {
+    await mockLibraries(page, { ...library, videoAudioCodec: 'aac', videoAudioBitrateKbps: 160, soundtrackQualityGateEnabled: true,
+      soundtrackQualityReportingEnabled: true, adaptiveSoundtrackQuality: true, maximumSoundtrackQualityDistance: limit })
+    await page.goto('/#/libraries/1/configure/audio')
+    const check = soundCheck(page, 'soundtrack')
+    await expect(check.stop('Custom')).toHaveAttribute('aria-pressed', 'true')
+    await expect(check.custom).toHaveValue(String(limit))
+    await expect(check.hint).toHaveText(hint)
+    await expect(check.hint).toHaveAttribute('data-limit-hint', 'warn')
+    await page.locator('#lib-surround').selectOption('downmix')
+    const saved = savedRequest(page)
+    await page.getByRole('button', { name: 'Save', exact: true }).click()
+    expect((await saved).postDataJSON()).toMatchObject({ maximumSoundtrackQualityDistance: limit })
+  })
 }
 
 test('trimming silence is off by default, shows its two numbers when on, and saves them', async ({ page }) => {
@@ -1487,8 +1584,8 @@ test('trimming silence with the audio check on says why it cannot be saved', asy
 test('a library saved with the audio check required but not reported keeps exactly that until the choice is changed', async ({ page }) => {
   await mockLibraries(page, { ...library, mediaType: 'Music', audioQualityGateEnabled: true, audioQualityReportingEnabled: false, maximumAudioQualityDistance: 0.005 })
   await page.goto('/#/libraries/1/configure/audio')
-  await expect(page.locator('#lib-audio-quality-mode')).toHaveValue('require')
-  await expect(page.getByLabel('Maximum audio difference', { exact: true })).toHaveValue('custom')
+  await expect(soundCheck(page, 'audio').choice('Refuse files that sound too different')).toBeChecked()
+  await expect(soundCheck(page, 'audio').custom).toHaveValue('0.005')
   await page.getByRole('checkbox', { name: 'Re-encode lossy audio too', exact: true }).check()
   const saved = savedRequest(page)
   await page.getByRole('button', { name: 'Save', exact: true }).click()
@@ -1648,97 +1745,78 @@ for (const width of [375, 1440]) {
 }
 
 for (const width of [375, 1440]) {
-  for (const theme of ['dark', 'light']) {
-    test(`requiring soundtrack quality keeps its explicit limit and leaves standalone audio alone at ${width}px in ${theme}`, async ({ page }) => {
-      await page.setViewportSize({ width, height: 900 })
-      await page.addInitScript(theme => localStorage.setItem('optimisarr.theme', theme), theme)
-      await mockLibraries(page)
-      await page.goto('/#/libraries/1/configure/audio')
-      const mode = page.locator('#lib-soundtrack-quality-mode')
-      await expect(mode).toHaveValue('off')
-      await mode.selectOption('require')
-      await expect(page.getByRole('button', { name: 'Save', exact: true })).toBeDisabled()
-      const stop = page.getByLabel('Maximum soundtrack difference', { exact: true })
-      await stop.selectOption('custom')
-      await page.locator('#lib-soundtrack-quality-limit').fill('0.005')
-      await pageTab(page, 'Checks').click()
-      await expect(row(page, 'Soundtrack quality').locator('[data-check-value]')).toHaveText('Require a limit')
-      const saved = savedRequest(page)
-      await page.getByRole('button', { name: 'Save', exact: true }).click()
-      expect((await saved).postDataJSON()).toMatchObject({ soundtrackQualityGateEnabled: true,
-        maximumSoundtrackQualityDistance: 0.005, soundtrackQualityReportingEnabled: true, audioQualityGateEnabled: false })
-      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
-    })
-  }
+  test(`requiring soundtrack quality keeps its limit and leaves standalone audio alone at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 })
+    await mockLibraries(page)
+    await page.goto('/#/libraries/1/configure/audio')
+    const check = soundCheck(page, 'soundtrack')
+    await expect(check.choice('Nothing')).toBeChecked()
+    await check.choice('Refuse files that sound too different').check()
+    await check.stop('Custom').click()
+    await check.custom.fill('0.005')
+    await pageTab(page, 'Checks').click()
+    await expect(row(page, 'Soundtrack quality').locator('[data-check-value]')).toHaveText('Refuse files that sound too different')
+    const saved = savedRequest(page)
+    await page.getByRole('button', { name: 'Save', exact: true }).click()
+    expect((await saved).postDataJSON()).toMatchObject({ soundtrackQualityGateEnabled: true,
+      maximumSoundtrackQualityDistance: 0.005, soundtrackQualityReportingEnabled: true, audioQualityGateEnabled: false })
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+  })
 }
 
 test('switching soundtrack quality off discards an invalid unsaved custom limit', async ({ page }) => {
   await mockLibraries(page)
   await page.goto('/#/libraries/1/configure/audio')
-  const mode = page.locator('#lib-soundtrack-quality-mode')
-  await mode.selectOption('require')
-  await page.getByLabel('Maximum soundtrack difference', { exact: true }).selectOption('custom')
-  await page.locator('#lib-soundtrack-quality-limit').fill('2')
-  await expect(page.locator('#lib-verification-error')).toHaveText('Enter a maximum soundtrack difference between 0 and 1.')
+  const check = soundCheck(page, 'soundtrack')
+  await check.choice('Refuse files that sound too different').check()
+  await check.stop('Custom').click()
+  await check.custom.fill('2')
+  await expect(page.locator('#lib-verification-error')).toHaveText('Enter a limit between 0 and 1 for the soundtrack quality check.')
   await expect(page.getByRole('button', { name: 'Save', exact: true })).toBeDisabled()
-  await mode.selectOption('off')
+  await check.choice('Nothing').check()
   const saved = savedRequest(page)
   await page.getByRole('button', { name: 'Save', exact: true }).click()
   expect((await saved).postDataJSON()).toMatchObject({ soundtrackQualityGateEnabled: false, maximumSoundtrackQualityDistance: null })
 })
 
-test('choosing soundtrack bitrates by measurement keeps the limit required and saves for re-encoded audio', async ({ page }) => {
-  await mockLibraries(page, { ...library, videoAudioCodec: 'aac', videoAudioBitrateKbps: 160,
-    soundtrackQualityGateEnabled: true, maximumSoundtrackQualityDistance: 0.005 })
+test('choosing soundtrack bitrates for each file keeps the saved limit and names the codec a preset converts to', async ({ page }) => {
+  // The server needs the codec named, even when it comes from the preset.
+  await mockLibraries(page, { ...library, videoAudioCodec: null, soundtrackQualityGateEnabled: true, maximumSoundtrackQualityDistance: 0.005 })
   await page.goto('/#/libraries/1/configure/audio')
-  const mode = page.locator('#lib-soundtrack-quality-mode')
-  await expect(mode).toHaveValue('require')
-  await expect(mode.locator('option[value="target"]')).toBeEnabled()
-  await mode.selectOption('target')
+  const check = soundCheck(page, 'soundtrack')
+  await expect(check.choice('Refuse files that sound too different')).toBeChecked()
+  await check.choice('Choose the bitrate for me').check()
+  await expect(check.custom).toHaveValue('0.005')
   const saved = savedRequest(page)
   await page.getByRole('button', { name: 'Save', exact: true }).click()
   expect((await saved).postDataJSON()).toMatchObject({ adaptiveSoundtrackQuality: true, soundtrackQualityGateEnabled: true,
-    maximumSoundtrackQualityDistance: 0.005 })
+    maximumSoundtrackQualityDistance: 0.005, videoAudioCodec: 'aac' })
 })
 
-test('choosing soundtrack bitrates by measurement names the codec a preset converts to, because the server needs it named', async ({ page }) => {
-  await mockLibraries(page, { ...library, videoAudioCodec: null })
-  await page.goto('/#/libraries/1/configure/audio')
-  const mode = page.locator('#lib-soundtrack-quality-mode')
-  await expect(mode.locator('option[value="target"]')).toBeEnabled()
-  await mode.selectOption('target')
-  await page.getByLabel('Maximum soundtrack difference', { exact: true }).selectOption('0.001')
-  const saved = savedRequest(page)
-  await page.getByRole('button', { name: 'Save', exact: true }).click()
-  expect((await saved).postDataJSON()).toMatchObject({ adaptiveSoundtrackQuality: true, soundtrackQualityGateEnabled: true,
-    maximumSoundtrackQualityDistance: 0.001, videoAudioCodec: 'aac' })
-})
-
-test('choosing soundtrack bitrates by measurement is unavailable, with the reason, while audio is left untouched', async ({ page }) => {
+test('choosing soundtrack bitrates is unavailable, with the reason, while audio is left untouched', async ({ page }) => {
   await mockLibraries(page, { ...library, videoAudioCodec: 'copy', soundtrackQualityGateEnabled: true, maximumSoundtrackQualityDistance: 0.005 })
   await page.goto('/#/libraries/1/configure/audio')
-  const mode = page.locator('#lib-soundtrack-quality-mode')
-  await expect(mode.locator('option[value="target"]')).toBeDisabled()
-  await expect(mode.locator('option[value="require"]')).toBeEnabled()
-  await expect(row(page, 'Soundtrack quality').locator('[data-setting-reason]')).toHaveText(
-    'Choosing by measurement needs the audio to be converted to AAC, Opus or MP3. This library leaves audio untouched.')
+  const check = soundCheck(page, 'soundtrack')
+  await expect(check.choice('Choose the bitrate for me')).toBeDisabled()
+  await expect(check.choice('Refuse files that sound too different')).toBeEnabled()
+  await expect(check.section).toContainText('Needs the audio to be converted to AAC, Opus or MP3. This library leaves audio untouched.')
 })
 
-test('choosing an audio bitrate by measurement keeps its limit across pages, and stepping back keeps the check', async ({ page }) => {
+test('choosing a music bitrate for each file keeps its limit across pages, and stepping back keeps the check', async ({ page }) => {
   await mockLibraries(page, { ...library, mediaType: 'Music' })
   await page.goto('/#/libraries/1/configure/audio')
-  const mode = page.locator('#lib-audio-quality-mode')
-  await mode.selectOption('target')
-  await page.getByLabel('Maximum audio difference', { exact: true }).selectOption('0.01')
+  const check = soundCheck(page, 'audio')
+  await check.choice('Choose the bitrate for me').check()
+  await check.stop('Faults only').click()
   await pageTab(page, 'Checks').click()
-  await expect(row(page, 'Audio quality').locator('[data-check-value]')).toHaveText('Require a limit, and choose by measurement')
+  await expect(row(page, 'Audio quality').locator('[data-check-value]')).toHaveText('Choose the bitrate for me')
   await pageTab(page, 'Audio').click()
-  await expect(page.getByLabel('Maximum audio difference', { exact: true })).toHaveValue('0.01')
+  await expect(check.stop('Faults only')).toHaveAttribute('aria-pressed', 'true')
   let saved = savedRequest(page)
   await page.getByRole('button', { name: 'Save', exact: true }).click()
   expect((await saved).postDataJSON()).toMatchObject({ adaptiveAudioQuality: true, adaptiveImageQuality: false,
     audioQualityGateEnabled: true, maximumAudioQualityDistance: 0.01 })
-  await mode.selectOption('require')
+  await check.choice('Refuse files that sound too different').check()
   saved = savedRequest(page)
   await page.getByRole('button', { name: 'Save', exact: true }).click()
   expect((await saved).postDataJSON()).toMatchObject({ adaptiveAudioQuality: false,

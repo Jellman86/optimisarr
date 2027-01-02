@@ -1351,8 +1351,11 @@ The release check closes that gap:
 14. **Perceptual quality for audio and still images: experimental workflows released in 0.2.24 and 0.2.25; complete for the supported domain with recorded limits, 2026-11-05.**
     Optional quality evidence complements structural, timing, loudness/clipping,
     SSIM and metadata checks. Reporting can be used without enabling a gate.
-    An opt-in Zimtohrli gate uses an explicit operator-selected maximum distance, with
-    no preset cutoff. Every assessed channel/sample must pass; unavailable evidence blocks
+    An opt-in Zimtohrli gate uses an operator-selected maximum distance. Since 2 January 2027
+    turning it on starts from a suggested 0.002, because a blank limit left people to guess at numbers
+    that either refused nearly every file or passed everything. The suggestion comes from
+    [36 measured soundtracks](engineering/hardware-validation/2027-01-02-soundtrack-limits.md); it can
+    be changed before saving, the gate itself stays off by default, and saved limits are never changed. Every assessed channel/sample must pass; unavailable evidence blocks
     replacement. Coverage and supported inputs are documented in
     [configuration](setup/configuration.md#audio-quality-reports-and-gates-development).
     Broader coverage and a calibrated default remain future work.

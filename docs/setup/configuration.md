@@ -567,9 +567,16 @@ converted and has chapters is left alone (see the tags above).
 
 ### Collect reports or require a result
 
-In a music library, open **Configure → Audio** and set **Audio quality** to **Report only** to collect
-experimental Zimtohrli observations. It starts **Off**. The same control has **Require a limit**
-and **Require a limit, and choose by measurement**. Single-track mono/stereo files are supported;
+In a music library, open **Configure → Audio → Audio quality**. It checks how close each converted
+file sounds to the original, with Zimtohrli, and is experimental. **What should the check do?** has
+four answers and starts on **Nothing**:
+
+- **Show me the result** puts the measurement in the job details and never blocks a file.
+- **Refuse files that sound too different** keeps the original when the new file is over your limit.
+- **Choose the bitrate for me** tests short samples first and uses the smallest bitrate that meets
+  your limit. The finished file is checked too.
+
+Single-track mono/stereo files are supported;
 standalone files with multiple tracks and surround are not assessed. Video uses the separate
 soundtrack controls below. Up to 90 seconds are
 compared per channel. This adds CPU work, temporary PCM files and reads of both complete files
@@ -581,23 +588,35 @@ calibrated listening score or pass threshold. An **Unavailable** report explains
 unsupported files or incomplete evidence. Strict worker jobs stay on the worker with no server
 fallback. In server verification mode, the server measures.
 
-On **Report only**, reports do not change replacement decisions. Existing decode, duration, stream, metadata and
+On **Show me the result**, reports do not change replacement decisions. Existing decode, duration, stream, metadata and
 size checks still apply, and verified replacement quarantines the original before moving the
 candidate into place. See the [development evidence and limits](../development/perceptual-audio-image-quality-plan.md#integrated-report-controls-in-development).
 
 ![Audio quality report showing separate channel distances, assessed duration, worker location and the report-only safety note](../images/optimisarr-audio-report-dark.png)
 
-To make audio quality a replacement requirement, set **Audio quality** to **Require a limit**
-and choose **Maximum audio difference** in the row that appears below it. The limit starts
-blank and the library cannot be saved until one is chosen. **Checks** shows the current choice with a button back to it.
-The list offers numeric points from 0 upwards. The points
-are shortcuts, not calibrated quality levels. Choose **Custom** to enter any value from 0 to 1;
-lower values are stricter. There is no calibrated default or conversion
-from VMAF. Use your reports and listening examples to choose a limit for that library.
+The last two answers need a limit, set with the **How close must it sound?** slider. 0 means
+identical and lower is stricter. The bitrates are what most of 36 real soundtracks needed in our
+[measurements](../engineering/hardware-validation/2027-01-02-soundtrack-limits.md):
+
+| Stop | Limit | AAC | Opus | MP3 |
+| --- | --- | --- | --- | --- |
+| Strictest | 0.0005 | rarely met | 128 kbps | 192 kbps |
+| Very close | 0.0015 | 192 kbps | 96 kbps | 128 kbps |
+| Close (suggested) | 0.002 | 128 kbps | 64 kbps | 128 kbps |
+| Relaxed | 0.004 | 96 kbps | 64 kbps | 128 kbps |
+| Faults only | 0.01 | 64 kbps | 64 kbps | 128 kbps |
+
+The page says what the chosen limit takes in the codec in use. It warns when most files would be
+refused, and when the library's own bitrate is probably too low for it. Turning the check on starts
+at **Close**, which you can change before saving; a limit that is already saved is never changed.
+**Custom** takes any number from 0 to 1. **Checks** shows the current answer with a button back to it.
+
+In the listening tests published by Zimtohrli's authors, people began to hear a difference at about
+0.012. These limits are not a calibrated listening grade, and they cannot be converted from VMAF.
 
 The largest distance in every assessed channel and sample must be at or below your limit.
 A missing tool, unsupported input or incomplete worker measurement blocks replacement when the
-gate is enabled. Choosing **Require a limit** turns reporting on with it; a library saved earlier with the gate on and reporting off keeps that until the choice is changed.
+gate is enabled. Choosing **Refuse files that sound too different** turns reporting on with it; a library saved earlier with the gate on and reporting off keeps that until the choice is changed.
 Strict sidecar verification keeps those measurements on the worker; the server compares their
 validated results with the selected limit. The gate applies to standalone audio in music and
 mixed libraries, with one mono or stereo track. Video soundtracks use their own gate; surround
@@ -800,22 +819,21 @@ Soundtrack samples leave a 100 ms margin at the file end to avoid encoder paddin
 
 
 For a Film, TV or Other library, open **Configure → Audio & subtitles**. **Soundtrack quality**
-is one control that starts **Off**, with **Report only**, **Require a limit**, and **Require a
-limit, and choose by measurement**. The standalone **Audio quality** control does not change it. Choose a
+asks the same question as the music check above, with the same four answers and the same limits. It
+starts on **Nothing**. The standalone **Audio quality** control does not change it. Choose a
 **Re-encode to** choice under **Audio in the new file** to make soundtrack
 assessment applicable. Copied audio, remuxes and disposable previews skip this assessment and
 its gate; existing stream-retention and timing checks still apply.
 
-Choose **Report only** to see experimental per-track observations in Queue job
+Choose **Show me the result** to see experimental per-track observations in Queue job
 details and Quarantine. Each track shows its output position, language/title when present,
 largest distance per channel, coverage and whether measurement ran on the server or worker.
 An **Unavailable** result explains unsupported tracks, missing tools or incomplete evidence.
 Reporting alone does not block replacement.
 
-To require a result, choose **Require a limit**, then choose
-**Maximum soundtrack difference** in the row below. Its numeric points and **Custom** input work like the
-standalone audio limit: enter a finite value from 0 to 1, with lower values stricter and no
-calibrated default. Every channel
+To require a result, choose **Refuse files that sound too different** and set **How close must it
+sound?**. Surround sound can only be measured when it is mixed down to stereo, so a library that
+keeps it would refuse every film that has it; the page warns about that. Every channel
 and sample of every retained track must meet the inclusive limit; a missing or unsupported
 measurement blocks replacement. Encoding presets do not select or change this limit.
 
@@ -858,10 +876,10 @@ measures on the server. See [evidence and resource limits](../development/percep
 
 #### Choose soundtrack bitrates by measurement (experimental)
 
-**Require a limit, and choose by measurement** lets
+**Choose the bitrate for me** lets
 the server pick a bitrate per retained soundtrack before the full encode. It needs the soundtrack
 to be converted to AAC, Opus or MP3, whether chosen directly or by the preset; while audio is left
-untouched the option is unavailable and the row says why. The soundtrack gate is part of this choice. With
+untouched the option is unavailable and says why. The soundtrack gate is part of this choice. With
 **Downmix surround to stereo** also on, surround and mono tracks are searched as the stereo they
 become: each sample is cut from the source through the same downmix as the encode.
 
@@ -876,7 +894,7 @@ than assumed equivalent.
 Each retained mono/stereo track is sampled in the same windows the gate uses (up to three
 30-second windows) and measured at up to four bitrates from the codec's ladder, starting at the
 library bitrate. Each window is cut from the source sample-exact and every candidate bitrate
-encodes that same cut, so the measurement compares only the codec, even for lossy sources. The smallest measured bitrate that met **Maximum soundtrack difference** in
+encodes that same cut, so the measurement compares only the codec, even for lossy sources. The smallest measured bitrate that met the limit in
 every window becomes that track's bitrate. A track whose measurements never meet the limit
 keeps the library bitrate. If any retained track cannot be assessed (surround without a downmix,
 an unknown layout, unknown duration, more than eight tracks), the source cannot be probed or the tools are unavailable, no track is
