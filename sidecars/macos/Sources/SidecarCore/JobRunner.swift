@@ -438,6 +438,9 @@ public struct JobRunner: WorkExecutor {
     /// Read on each lease renewal, so the load shown beside a running job is current rather than
     /// up to a check-in interval old. Its own sampler: see `MachineLoadSampler`.
     private let load: MachineLoadSampler
+    /// When the server last extended each running job's lease. It outlasts a stage, so a new one does not
+    /// start the count again. Only a renewal extends a lease; no other answer does.
+    private let lastRenewed = OSAllocatedUnfairLock(initialState: [String: Date]())
 
     public init(
         client: SidecarClient = SidecarClient(),
@@ -536,6 +539,8 @@ public struct JobRunner: WorkExecutor {
         preview: @escaping @Sendable (Data) -> Void = { _ in },
         storage: @escaping @Sendable (WorkStorage) -> Void = { _ in }
     ) async -> JobOutcome {
+        lastRenewed.withLock { $0[assignment.leaseId] = Date() }
+        defer { lastRenewed.withLock { $0[assignment.leaseId] = nil } }
         let log = client.log.open(leaseId: assignment.leaseId, credential: pairing.credential)
         let client = self.client
         let sending = Task {
@@ -663,6 +668,9 @@ public struct JobRunner: WorkExecutor {
     /// How many times a chunk may fail before the delivery is given up.
     static let maxChunkFailures = 20
 
+    /// How often the server may send this Mac back to ask for its place without holding more than it ever did.
+    static let maxUploadStalls = 3
+
     /// Bounded retry count for HTTP 507 storage-full responses before handing the lease back via
     /// `/capacity-unavailable` so partial staging is released and concurrent uploads cannot deadlock.
     static let maxStorageFullFailures = 5
@@ -696,6 +704,11 @@ public struct JobRunner: WorkExecutor {
     /// How long the server holds a job for a worker that has gone quiet. Mirrors `WorkerLease.Duration`.
     public static let defaultLeaseLifetime: TimeInterval = 5 * 60
 
+    /// When the server takes the job back by itself, unless the lease is renewed before then.
+    private func lapses(_ assignment: Assignment) -> Date {
+        (lastRenewed.withLock { $0[assignment.leaseId] } ?? Date()).addingTimeInterval(leaseLifetime)
+    }
+
     /// Runs a potentially long stage beside the lease heartbeat. Whichever finishes first stops
     /// the other: a completed stage no longer needs its renewal loop, while a refused renewal
     /// cancels the transfer or process immediately so this Mac does no more work under a dead
@@ -711,11 +724,6 @@ public struct JobRunner: WorkExecutor {
             group.addTask { .completed(try await operation()) }
             group.addTask {
                 let interval = min(15, max(5, Double(assignment.renewWithinSeconds) / 2))
-                // The lease is only really gone when the server says so, or when it has lasted as
-                // long as it can without a renewal. `renewWithinSeconds` is only how often the
-                // server wants to hear from this Mac: giving up then threw away every encode that
-                // was running whenever the server took longer than that to restart.
-                var lastRenewed = Date()
                 var outOfTouch = false
                 while !Task.isCancelled {
                     try await sleep(interval)
@@ -723,7 +731,7 @@ public struct JobRunner: WorkExecutor {
                         try await client.renew(
                             serverAddress: pairing.serverAddress, credential: pairing.credential,
                             leaseId: assignment.leaseId, progress: progress(), load: load.sample())
-                        lastRenewed = Date()
+                        lastRenewed.withLock { $0[assignment.leaseId] = Date() }
                         if outOfTouch { JobLog.say("connection", "Back in touch with the server") }
                         outOfTouch = false
                         continue
@@ -744,7 +752,11 @@ public struct JobRunner: WorkExecutor {
                         outOfTouch = true
                     }
 
-                    guard Date().timeIntervalSince(lastRenewed) < leaseLifetime else {
+                    // The lease is only really gone when the server says so, or when it has lasted as
+                    // long as it can without a renewal. `renewWithinSeconds` is only how often the
+                    // server wants to hear from this Mac: giving up then threw away every encode that
+                    // was running whenever the server took longer than that to restart.
+                    guard Date() < lapses(assignment) else {
                         throw SidecarError.leaseLost(reason: """
                             The lease could not be renewed for \(Int(leaseLifetime)) seconds, \
                             which is as long as the server holds a job for.
@@ -781,26 +793,15 @@ public struct JobRunner: WorkExecutor {
     }
 
     /// Delivers the candidate in chunks the server confirms, resuming from whatever it holds
-    /// after a failure; a server that predates resumable delivery gets the whole file at once.
+    /// after a failure.
     private func deliver(
         _ assignment: Assignment, pairing: StoredPairing, candidate: URL,
         sourceSha256: String, candidateSha256: String,
         progress: @escaping @Sendable (Int64, Int64) -> Void
     ) async throws -> DeliveryReceipt {
-        guard var offset = try await persisting({
+        var offset = try await persisting {
             try await client.uploadOffset(
                 serverAddress: pairing.serverAddress, credential: pairing.credential, leaseId: assignment.leaseId)
-        }) else {
-            // An older server takes the whole file in one request, so there is nothing to count
-            // along the way; the bar fills when it lands.
-            let receipt = try await persisting {
-                try await client.deliver(
-                    serverAddress: pairing.serverAddress, credential: pairing.credential,
-                    leaseId: assignment.leaseId, file: candidate,
-                    sourceSha256: sourceSha256, candidateSha256: candidateSha256)
-            }
-            progress(receipt.bytes, receipt.bytes)
-            return receipt
         }
 
         let size = (try? FileManager.default.attributesOfItem(atPath: candidate.path)[.size] as? NSNumber)?.int64Value ?? 0
@@ -809,6 +810,8 @@ public struct JobRunner: WorkExecutor {
 
         var failures = 0
         var storageFailures = 0
+        var furthest = offset
+        var stalls = 0
         while offset < size {
             try Task.checkCancellation()
             try handle.seek(toOffset: UInt64(offset))
@@ -822,9 +825,18 @@ public struct JobRunner: WorkExecutor {
                     leaseId: assignment.leaseId, offset: offset, chunk: chunk)
                 storageFailures = 0
                 progress(offset, size)
-            } catch let SidecarError.uploadOffsetMismatch(serverHolds) {
+            } catch let SidecarError.uploadMoved(reason) {
                 // The server is the authority on what arrived; carry on from its number.
-                offset = serverHolds
+                offset = try await persisting {
+                    try await client.uploadOffset(
+                        serverAddress: pairing.serverAddress, credential: pairing.credential, leaseId: assignment.leaseId)
+                }
+                stalls = offset > furthest ? 0 : stalls + 1
+                furthest = max(furthest, offset)
+                guard stalls < Self.maxUploadStalls else {
+                    throw SidecarError.deliveryRefused(reason: "The server keeps refusing the next part of the finished file. \(reason)")
+                }
+                if stalls > 0 { try await sleep(Double(stalls) * 2) }
             } catch let SidecarError.storageFull(reason) {
                 storageFailures += 1
                 guard storageFailures < Self.maxStorageFullFailures else {
@@ -1563,15 +1575,23 @@ public struct JobRunner: WorkExecutor {
 
     /// Hands the job back, waiting for a server that is away for as long as it could still be holding
     /// the job for this Mac. After that the lease has lapsed and the server has reclaimed the job, so
-    /// it is over here too. Only a hand-back cut short, by quitting or unpairing, stays unconfirmed.
+    /// it is over here too. Only a hand-back cut short, by sleeping, quitting or unpairing, stays unconfirmed.
     private func release(
         _ assignment: Assignment, pairing: StoredPairing, reason: String, failure: String? = nil,
         capacityUnavailable: Bool = false
     ) async -> JobOutcome {
-        let lapses = Date().addingTimeInterval(leaseLifetime)
+        // Stopping says nothing about the file, and an encoder that was stopped looks just like one that
+        // failed. Told of a failure, the server would hold it against the file and keep it from this Mac.
+        let interrupted = Task.isCancelled
+        let reason = interrupted ? "The job was cancelled on this machine." : reason
         var failures = 0
         while true {
             do {
+                if interrupted {
+                    try await client.releaseForInterruption(
+                        serverAddress: pairing.serverAddress, credential: pairing.credential, leaseId: assignment.leaseId)
+                    return .released(jobId: assignment.jobId, reason: reason)
+                }
                 try await client.release(
                     serverAddress: pairing.serverAddress, credential: pairing.credential,
                     leaseId: assignment.leaseId, capacityUnavailable: capacityUnavailable, failure: failure)
@@ -1581,16 +1601,16 @@ public struct JobRunner: WorkExecutor {
             } catch let problem as SidecarError where problem.endsTheLease {
                 return .leaseLost(jobId: assignment.jobId, reason: reason)
             } catch {
-                guard Date() < lapses else {
+                guard Date() < lapses(assignment) else {
                     return .leaseLost(jobId: assignment.jobId,
                         reason: "\(reason) The server was away for longer than it holds a job, so the job could not be handed back.")
                 }
-                failures += 1
-                do {
-                    try await sleep(min(30, Double(failures) * 2))
-                } catch {
+                guard !Task.isCancelled else {
                     return .unconfirmed(jobId: assignment.jobId, reason: "\(reason) The hand-back was not acknowledged.")
                 }
+                failures += 1
+                // Stopping ends the wait, not the hand-back: it gets one more try.
+                try? await sleep(min(30, Double(failures) * 2))
             }
         }
     }
@@ -1632,7 +1652,8 @@ public struct JobRunner: WorkExecutor {
         case let .transferFailed(reason): return reason
         case let .deliveryRefused(reason): return reason
         case let .storageFull(reason): return reason
-        case let .uploadOffsetMismatch(serverHolds): return "The upload lost its place; the server holds \(serverHolds) bytes."
+        case let .uploadMoved(reason): return reason
+        case let .fileBusy(reason): return reason
         default: return "\(error)"
         }
     }

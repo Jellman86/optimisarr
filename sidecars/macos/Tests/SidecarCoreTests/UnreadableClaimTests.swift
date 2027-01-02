@@ -27,7 +27,6 @@ private final class UnreadableClaimTransport: HTTPTransport, @unchecked Sendable
     }
 
     func download(_ request: URLRequest, to destination: URL) async throws -> HTTPURLResponse { try await send(request).1 }
-    func upload(_ request: URLRequest, fromFile file: URL) async throws -> (Data, HTTPURLResponse) { try await send(request) }
 }
 
 @Suite("Unreadable claims")

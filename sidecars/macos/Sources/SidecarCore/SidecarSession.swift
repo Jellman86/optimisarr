@@ -728,13 +728,16 @@ public final class SidecarSession: ObservableObject {
             if connectionIsCurrent(), let nativeRuntime { accountingBlocked = !(await nativeRuntime.allowsClaims()) }
             else { accountingBlocked = false }
             let interrupted = !connectionIsCurrent()
-            if interrupted || isPaused || shutdown.armed || unconfirmedResult || capacityBackoff.isWaiting || accountingBlocked {
+            // The server gave up on this Mac while it was out of touch and has offered the job again
+            // before the first attempt found out. Kept, the new lease would hold up a job nobody runs.
+            let stillEnding = jobTasks[assignment.jobId] != nil
+            if interrupted || stillEnding || isPaused || shutdown.armed || unconfirmedResult || capacityBackoff.isWaiting || accountingBlocked {
                 let client = self.client
                 do {
                     // A late response can arrive after the heartbeat was cancelled and all jobs
                     // drained. Its lease still needs an acknowledgement independent of that task.
                     try await Task.detached {
-                        if interrupted {
+                        if interrupted || stillEnding {
                             try await client.releaseForInterruption(serverAddress: pairing.serverAddress,
                                 credential: pairing.credential, leaseId: assignment.leaseId)
                         } else {
@@ -742,6 +745,8 @@ public final class SidecarSession: ObservableObject {
                                 credential: pairing.credential, leaseId: assignment.leaseId, capacityUnavailable: accountingBlocked)
                         }
                     }.value
+                } catch let error as SidecarError where error.endsTheLease {
+                    // The server holds nothing for this Mac any more, which is as good as an acknowledgement.
                 } catch {
                     guard connectionGeneration == generation, self.pairing == pairing else { return }
                     // The claim may return after draining or an unconfirmed result. A failed hand-back
@@ -754,13 +759,6 @@ public final class SidecarSession: ObservableObject {
                 return
             }
 
-            guard jobTasks[assignment.jobId] == nil else {
-                // The server gave up on this Mac while it was out of touch and has offered the job again
-                // before the first attempt found out. Kept, the new lease would hold up a job nobody runs.
-                try? await client.releaseForInterruption(serverAddress: pairing.serverAddress,
-                    credential: pairing.credential, leaseId: assignment.leaseId)
-                return
-            }
             let jobId = assignment.jobId
             activeJobs[jobId] = assignment.nativeQuality == nil ? .fetchingSource(received: 0, total: assignment.sourceBytes) : .stageOnly(.measuring)
             jobTitles[jobId] = assignment.title
@@ -796,7 +794,7 @@ public final class SidecarSession: ObservableObject {
                         self.jobStorage[jobId] = storage
                     }
                 }
-                self.finish(outcome, jobId: jobId, workerId: workerId)
+                self.finish(outcome, jobId: jobId, pairing: pairing, workerId: workerId)
             }
             // Native execution is single-flight. Refresh its grants on the next heartbeat
             // before another offer can acquire an unnecessary capacity cooldown.
@@ -946,9 +944,10 @@ public final class SidecarSession: ObservableObject {
         status = .working(jobId: first, progress: progress)
     }
 
-    private func finish(_ outcome: JobOutcome, jobId: Int, workerId: Int) {
+    private func finish(_ outcome: JobOutcome, jobId: Int, pairing: StoredPairing, workerId: Int) {
         lastOutcome = outcome
-        if case .unconfirmed = outcome { unconfirmedUntil = Date().addingTimeInterval(leaseLifetime) }
+        // A server this Mac has since been unpaired from says nothing about the jobs of the one it works for now.
+        if case .unconfirmed = outcome, self.pairing == pairing { unconfirmedUntil = Date().addingTimeInterval(leaseLifetime) }
         if case .capacityBlocked = outcome { capacityBackoff.block() }
         jobTasks[jobId] = nil
         activeJobs[jobId] = nil
@@ -970,7 +969,7 @@ public final class SidecarSession: ObservableObject {
             refreshWorkingStatus()
             return
         }
-        if pairing != nil {
+        if self.pairing != nil {
             status = .connected(workerId: workerId, lastCheckIn: Date())
         }
     }
@@ -993,12 +992,11 @@ public final class SidecarSession: ObservableObject {
             return .pairingFailed(reason: "The server replied unexpectedly (HTTP \(status)).")
         case let .unreachable(description):
             return .pairingFailed(reason: description)
-        case let .leaseLost(reason), let .transferFailed(reason), let .deliveryRefused(reason), let .storageFull(reason):
+        case let .leaseLost(reason), let .transferFailed(reason), let .deliveryRefused(reason), let .storageFull(reason),
+             let .uploadMoved(reason), let .fileBusy(reason):
             // Job-time errors never reach pairing or check-in, but the mapping stays total so a
             // new case cannot be forgotten silently.
             return .unreachable(reason: reason)
-        case let .uploadOffsetMismatch(serverHolds):
-            return .unreachable(reason: "The upload lost its place; the server holds \(serverHolds) bytes.")
         }
     }
 }

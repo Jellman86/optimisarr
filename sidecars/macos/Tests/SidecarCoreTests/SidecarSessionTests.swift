@@ -103,10 +103,6 @@ final class ScriptedTransport: HTTPTransport, @unchecked Sendable {
         try data.write(to: destination)
         return response
     }
-
-    func upload(_ request: URLRequest, fromFile file: URL) async throws -> (Data, HTTPURLResponse) {
-        try await send(request)
-    }
 }
 
 /// A job that runs until it is cancelled, then reports what the real runner would after handing

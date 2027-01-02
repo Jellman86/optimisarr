@@ -37,8 +37,11 @@ public enum SidecarError: Error, Equatable, Sendable {
     /// A source or candidate transfer did not complete.
     case transferFailed(reason: String)
 
-    /// The server holds a different number of bytes than this side believed; resume from there.
-    case uploadOffsetMismatch(serverHolds: Int64)
+    /// The server holds more or less of the upload than this side believed; ask it where to carry on.
+    case uploadMoved(reason: String)
+
+    /// Another operation on the server has the file for a moment.
+    case fileBusy(reason: String)
 
     /// The server declined the delivered candidate; the reason is its own sentence.
     case deliveryRefused(reason: String)
@@ -60,11 +63,11 @@ public extension SidecarError {
         }
     }
 
-    /// Whether the same request may be answered a little later: the server was away, or a proxy in
-    /// front of it answered in its place.
+    /// Whether the same request may be answered a little later: the server was away, a proxy in
+    /// front of it answered in its place, or another operation there has the file for a moment.
     var mayPass: Bool {
         switch self {
-        case .unreachable, .transferFailed: return true
+        case .unreachable, .transferFailed, .fileBusy: return true
         case let .unexpectedResponse(status): return status >= 500 || [404, 408, 429].contains(status)
         default: return false
         }
@@ -164,13 +167,12 @@ public struct SidecarUpdate: Sendable, Equatable {
     }
 }
 
-/// Performs HTTP so the client can be tested without a network. Bodies that may be gigabytes —
-/// a source coming down, a candidate going up — stream to and from files rather than through
-/// memory, hence the two file-shaped calls beside the ordinary one.
+/// Performs HTTP so the client can be tested without a network. A source coming down may be
+/// gigabytes, so it streams to a file rather than through memory, hence the file-shaped call beside
+/// the ordinary one. A candidate goes up in chunks small enough for that one.
 public protocol HTTPTransport: Sendable {
     func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse)
     func download(_ request: URLRequest, to destination: URL) async throws -> HTTPURLResponse
-    func upload(_ request: URLRequest, fromFile file: URL) async throws -> (Data, HTTPURLResponse)
 }
 
 public struct URLSessionTransport: HTTPTransport {
@@ -224,14 +226,6 @@ public struct URLSessionTransport: HTTPTransport {
             throw error
         }
         return http
-    }
-
-    public func upload(_ request: URLRequest, fromFile file: URL) async throws -> (Data, HTTPURLResponse) {
-        let (data, response) = try await session.upload(for: request, fromFile: file)
-        guard let http = response as? HTTPURLResponse else {
-            throw SidecarError.unexpectedResponse(status: 0)
-        }
-        return (data, http)
     }
 }
 
@@ -611,8 +605,25 @@ public struct SidecarClient: Sendable {
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
             request.httpBody = try JSONSerialization.data(withJSONObject: ["failure": Self.boundedFailure(failure)])
         }
-        let (data, response) = try await perform(request)
+        let (data, response) = try await outlastingAStop(request)
         try Self.checkLease(response.statusCode, data)
+    }
+
+    /// How long a hand-back may still take once this Mac is stopping, which sleeping and quitting wait for.
+    private static let stoppingLimit: TimeInterval = 5
+
+    /// Sends a hand-back so that stopping does not cut it short. `URLSession` ends the requests of a cancelled
+    /// task before they leave, and the server would then hold the job until its lease lapses.
+    private func outlastingAStop(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+        let sending = Task.detached { try await perform(request) }
+        return try await withTaskCancellationHandler {
+            try await sending.value
+        } onCancel: {
+            Task.detached {
+                try? await Task.sleep(for: .seconds(Self.stoppingLimit))
+                sending.cancel()
+            }
+        }
     }
 
     public func reportSizeBudgetExceeded(
@@ -739,31 +750,6 @@ public struct SidecarClient: Sendable {
         try handle.truncate(atOffset: UInt64(size))
     }
 
-    /// Delivers the candidate, declaring both hashes so the server can bind the file to the
-    /// exact source it was encoded from and refuse anything it cannot.
-    public func deliver(
-        serverAddress: String, credential: String, leaseId: String,
-        file: URL, sourceSha256: String, candidateSha256: String
-    ) async throws -> DeliveryReceipt {
-        var request = try authorised(
-            serverAddress, "/api/workers/leases/\(leaseId)/result", credential: credential, method: "POST")
-        request.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
-        request.setValue(sourceSha256, forHTTPHeaderField: "X-Optimisarr-Source-Sha256")
-        request.setValue(candidateSha256, forHTTPHeaderField: "X-Optimisarr-Candidate-Sha256")
-
-        let data: Data
-        let response: HTTPURLResponse
-        do {
-            (data, response) = try await transport.upload(request, fromFile: file)
-        } catch let error as SidecarError {
-            throw error
-        } catch {
-            throw SidecarError.transferFailed(reason: "The candidate upload failed: \(error.localizedDescription)")
-        }
-
-        return try Self.receipt(data, response)
-    }
-
     /// Artwork is decoration for the active job card; anything larger is not worth holding in memory.
     public static let maximumArtworkBytes = 1024 * 1024
 
@@ -786,9 +772,8 @@ public struct SidecarClient: Sendable {
         return data
     }
 
-    /// How much of a resumable upload the server already holds for this lease. Nil when the
-    /// server predates resumable delivery, which is the signal to upload in one piece instead.
-    public func uploadOffset(serverAddress: String, credential: String, leaseId: String) async throws -> Int64? {
+    /// How much of the upload the server already holds for this lease.
+    public func uploadOffset(serverAddress: String, credential: String, leaseId: String) async throws -> Int64 {
         let request = try authorised(
             serverAddress, "/api/workers/leases/\(leaseId)/result/offset", credential: credential, method: "GET")
         let (data, response) = try await perform(request)
@@ -799,23 +784,19 @@ public struct SidecarClient: Sendable {
                 let bytes = (body["bytes"] as? NSNumber)?.int64Value
             else { throw SidecarError.unexpectedResponse(status: 200) }
             return bytes
-        case 404, 405:
-            return nil
-        case 401:
-            throw SidecarError.credentialRejected
-        case 403, 409:
-            throw SidecarError.leaseLost(reason: Self.message(data) ?? "That lease is no longer this worker's.")
+        case 409:
+            throw Self.uploadConflict(data)
         case 413:
             throw SidecarError.deliveryRefused(reason: Self.message(data) ?? "The candidate exceeds the server's upload byte budget.")
         case 507:
             throw SidecarError.storageFull(reason: Self.message(data) ?? "The server's staging storage lacks free space for this candidate.")
         case let status:
-            throw SidecarError.unexpectedResponse(status: status)
+            throw Self.refusal(status, data)
         }
     }
 
     /// Appends one chunk at the offset the server holds. Returns the server's new offset, or
-    /// throws `uploadOffsetMismatch` naming the real offset when the two sides disagree.
+    /// throws `uploadMoved` when the two sides disagree about it.
     public func uploadChunk(
         serverAddress: String, credential: String, leaseId: String, offset: Int64, chunk: Data
     ) async throws -> Int64 {
@@ -833,12 +814,7 @@ public struct SidecarClient: Sendable {
             else { throw SidecarError.unexpectedResponse(status: 200) }
             return bytes
         case 409:
-            if let body = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-               let details = body["details"] as? [String: Any],
-               let bytes = (details["bytes"] as? NSNumber)?.int64Value {
-                throw SidecarError.uploadOffsetMismatch(serverHolds: bytes)
-            }
-            throw SidecarError.leaseLost(reason: Self.message(data) ?? "That lease is no longer this worker's.")
+            throw Self.uploadConflict(data)
         case 413:
             throw SidecarError.deliveryRefused(reason: Self.message(data) ?? "The candidate exceeds the server's upload byte budget.")
         case 507:
@@ -874,12 +850,25 @@ public struct SidecarClient: Sendable {
                 throw SidecarError.unexpectedResponse(status: 202)
             }
             return DeliveryReceipt(jobId: jobId, bytes: bytes, candidateSha256: hash)
+        case 409 where code(data) == "dedupe.reserved":
+            throw uploadConflict(data)
         case 400, 409, 413:
             throw SidecarError.deliveryRefused(reason: message(data) ?? "The server declined the candidate.")
         case 507:
             throw SidecarError.storageFull(reason: message(data) ?? "The server's staging storage lacks free space for this candidate.")
         case let status:
             throw refusal(status, data)
+        }
+    }
+
+    /// What a 409 about an upload means. The server may still hold the job for this Mac after any of them, so
+    /// none is read as a lost lease, which would leave the job waiting for a worker that has given it up.
+    private static func uploadConflict(_ data: Data) -> SidecarError {
+        let reason = message(data) ?? "The server declined the candidate."
+        switch code(data) {
+        case "dedupe.reserved": return .fileBusy(reason: reason)
+        case "worker.result.offsetMismatch", "worker.result.uploadChanged": return .uploadMoved(reason: reason)
+        default: return .deliveryRefused(reason: reason)
         }
     }
 
@@ -923,9 +912,10 @@ public struct SidecarClient: Sendable {
                 case 200..<300, 400, 413:
                     // Lines the server cannot read will be no better next time, and must not hold up the rest.
                     log.sent(batch)
-                case 404, 410:
+                case 410:
                     log.discard(leaseId: batch.leaseId)
-                case 403 where (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["code"] as? String == "worker.lease.notHolder":
+                // A proxy answers the same while the container behind it restarts. Only the server's own code says so.
+                case 404 where Self.code(data) == "worker.lease.notFound", 403 where Self.code(data) == "worker.lease.notHolder":
                     log.discard(leaseId: batch.leaseId)
                 default:
                     return
@@ -949,11 +939,12 @@ public struct SidecarClient: Sendable {
                 request.timeoutInterval = max(1, deadline.timeIntervalSinceNow)
                 request.setValue("application/json", forHTTPHeaderField: "Content-Type")
                 request.httpBody = Data("{\"sentAt\":\"\(JobLogSpool.timestamp(Date()))\",\"sessionId\":\"\(batch.sessionId)\",\"lines\":[\(batch.lines.joined(separator: ","))]}".utf8)
-                let (_, response) = try await perform(request)
+                let (data, response) = try await perform(request)
                 switch response.statusCode {
                 case 200..<300, 400, 413:
                     deviceLog.sent(batch)
-                case 404, 405:
+                // How a server that predates this endpoint answers. A proxy in front of it sends a page of its own.
+                case 405 where data.isEmpty:
                     deviceLog.markUnsupported()
                     return
                 default:

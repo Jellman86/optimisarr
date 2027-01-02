@@ -288,8 +288,6 @@ final class FakeWorkerServer: HTTPTransport, @unchecked Sendable {
     private(set) var probeReports: [[String: Any]] = []
     private(set) var renewalsWhenProbed: [Int] = []
     private(set) var qualityReportedBeforeDelivery = false
-    /// Whether the server offers resumable delivery; off means an older server, whole-file only.
-    var resumable = false
     /// Drop the chunk that starts at this offset once, as a failed connection would.
     var dropChunkAt: Int64? = nil
     /// Answer this many delivery calls with 502 before behaving, as a restarting container does.
@@ -308,7 +306,6 @@ final class FakeWorkerServer: HTTPTransport, @unchecked Sendable {
     var beforeSourceCompletion: (@Sendable () async throws -> Void)?
     private(set) var sourceDownloadCompleted = false
     var deliveryDelay: TimeInterval = 0
-    private(set) var deliveryCompleted = false
 
     /// A restarting container, one refusal at a time. Called with the lock already held.
     private func blink() -> Bool {
@@ -336,6 +333,9 @@ final class FakeWorkerServer: HTTPTransport, @unchecked Sendable {
 
     func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
         let path = request.url!.path
+        if deliveryDelay > 0, request.httpMethod == "PATCH" {
+            try await Task.sleep(nanoseconds: UInt64(deliveryDelay * 1_000_000_000))
+        }
         return try lock.withLock {
             if isAway(path) { return (Data("page not found".utf8), response(request, awayStatus)) }
             if path.hasSuffix("/claim") {
@@ -367,11 +367,9 @@ final class FakeWorkerServer: HTTPTransport, @unchecked Sendable {
                 return (Data(), response(request, 204))
             }
             if path.hasSuffix("/result/offset") {
-                guard resumable else { return (Data(), response(request, 404)) }
                 return (Data("{\"bytes\":\(staged.count)}".utf8), response(request, 200))
             }
             if path.hasSuffix("/result"), request.httpMethod == "PATCH" {
-                guard resumable else { return (Data(), response(request, 404)) }
                 patchCalls += 1
                 if patchStatus != 200 {
                     let body = Data(#"{"error":"The upload was declined."}"#.utf8)
@@ -385,7 +383,7 @@ final class FakeWorkerServer: HTTPTransport, @unchecked Sendable {
                     throw SidecarError.transferFailed(reason: "connection reset")
                 }
                 guard offset == Int64(staged.count) else {
-                    let body = Data("{\"error\":\"offset\",\"details\":{\"bytes\":\(staged.count)}}".utf8)
+                    let body = Data(#"{"code":"worker.result.offsetMismatch","error":"offset","args":{"bytes":\#(staged.count)}}"#.utf8)
                     return (body, response(request, 409))
                 }
                 staged.append(request.httpBody ?? Data())
@@ -393,7 +391,6 @@ final class FakeWorkerServer: HTTPTransport, @unchecked Sendable {
             }
             if path.hasSuffix("/result/complete") {
                 if blink() { return (Data(), response(request, 502)) }
-                guard resumable else { return (Data(), response(request, 404)) }
                 deliveredFile = staged
                 deliveredHeaders = request.allHTTPHeaderFields ?? [:]
                 completedViaChunks = true
@@ -471,23 +468,6 @@ final class FakeWorkerServer: HTTPTransport, @unchecked Sendable {
         return response(request, 200, headers: ["X-Optimisarr-Source-Sha256": sourceSha256])
     }
 
-    func upload(_ request: URLRequest, fromFile file: URL) async throws -> (Data, HTTPURLResponse) {
-        if deliveryDelay > 0 {
-            try await Task.sleep(nanoseconds: UInt64(deliveryDelay * 1_000_000_000))
-        }
-        let delivered = try Data(contentsOf: file)
-        return lock.withLock {
-            if isAway(request.url!.path) { return (Data("page not found".utf8), response(request, awayStatus)) }
-            deliveryCompleted = true
-            deliveredFile = delivered
-            deliveredHeaders = request.allHTTPHeaderFields ?? [:]
-            let body = deliverStatus == 202
-                ? Data(#"{"jobId":12,"bytes":\#(delivered.count),"candidateSha256":"x"}"#.utf8)
-                : Data(#"{"error":"The uploaded candidate does not match the hash the worker declared."}"#.utf8)
-            return (body, response(request, deliverStatus))
-        }
-    }
-
     private func response(_ request: URLRequest, _ status: Int, headers: [String: String] = [:]) -> HTTPURLResponse {
         HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: headers)!
     }
@@ -559,7 +539,6 @@ struct ResumableSourceDownloadTests {
     @Test("each delivered chunk moves the upload bar")
     func reportsUploadProgress() async throws {
         let server = FakeWorkerServer(sourceBytes: Data((0..<200).map(UInt8.init)))
-        server.resumable = true
         let reports = ProgressRecorder()
         let runner = JobRunner(
             client: SidecarClient(transport: server),
@@ -1248,7 +1227,6 @@ struct JobRunnerTests {
         // was being retried, so a 502 arrived as `unexpectedResponse` and went uncaught.
         let bytes = Data((0..<200).map(UInt8.init))
         let server = FakeWorkerServer(sourceBytes: bytes)
-        server.resumable = true
         server.deliveryBlinks = 3
         let runner = JobRunner(
             client: SidecarClient(transport: server, downloadChunkBytes: 64),
@@ -1271,7 +1249,6 @@ struct JobRunnerTests {
           arguments: ["/source", "/quality", "/result/offset", "/result", "/result/complete", "/verification", "/size-budget-exceeded"], [502, 404])
     func stageEndingDuringAnOutageKeepsTheJob(call: String, status: Int) async throws {
         let server = FakeWorkerServer(sourceBytes: Data(repeating: 1, count: 64))
-        server.resumable = call != "/result"
         server.away = [call: 3]
         server.awayStatus = status
         let runner = JobRunner(
@@ -1285,8 +1262,7 @@ struct JobRunnerTests {
 
         let outcome = await runner.execute(job, pairing: pairing) { _ in }
 
-        // A 404 for the upload's offset is how an older server says it takes the whole file, so that one is not asked again.
-        #expect(server.away == [call: call == "/result/offset" && status == 404 ? 2 : 0])
+        #expect(server.away == [call: 0])
         #expect(!server.released)
         if call == "/size-budget-exceeded" {
             #expect(server.sizeBudgetFailed)
@@ -1426,7 +1402,7 @@ struct JobRunnerTests {
     @Test("quitting does not wait for a server that is away")
     func quittingDuringAHandBack() async throws {
         let server = FakeWorkerServer(sourceBytes: Data(repeating: 1, count: 64))
-        server.away = ["/release": .max]
+        server.away = ["/interrupted": .max]
         let runner = JobRunner(
             client: SidecarClient(transport: server),
             ffmpeg: URL(fileURLWithPath: "/usr/bin/true"),
@@ -1439,6 +1415,30 @@ struct JobRunnerTests {
 
         guard case .unconfirmed = await job.value else { Issue.record("expected the hand-back to stay unconfirmed"); return }
         #expect(Date().timeIntervalSince(started) < 20)
+    }
+
+    @Test("quitting while a failed job waits to be handed back asks once more, and still says what went wrong")
+    func quittingWhileHandingBack() async throws {
+        let server = FakeWorkerServer(sourceBytes: Data(repeating: 1, count: 64))
+        server.away = ["/release": 1]
+        let waiting = AsyncStream<Void>.makeStream()
+        let runner = JobRunner(
+            client: SidecarClient(transport: server),
+            ffmpeg: URL(fileURLWithPath: "/usr/bin/true"),
+            runner: FakeTranscodeRunner(exitCode: 1),
+            scratchRoot: scratch(),
+            // The only pause this short is the one after the first failed hand-back.
+            sleep: { seconds in
+                if seconds == 2 { waiting.continuation.finish() }
+                try await Task.sleep(nanoseconds: 30_000_000_000)
+            })
+        let job = Task { await runner.execute(assignment(), pairing: pairing) { _ in } }
+        for await _ in waiting.stream {}
+        job.cancel()
+
+        guard case let .released(_, reason) = await job.value else { Issue.record("expected the hand-back to arrive"); return }
+        #expect(server.released)
+        #expect(reason.contains("ffmpeg exited with code 1"))
     }
 
     @Test("losing the lease mid-encode stops the work rather than finishing it for nobody")
@@ -1509,7 +1509,7 @@ struct JobRunnerTests {
             Issue.record("expected the lease to be lost, got \(outcome)")
             return
         }
-        #expect(!server.deliveryCompleted)
+        #expect(server.patchCalls == 0)
         #expect(server.deliveredFile == nil)
     }
 }
@@ -1527,10 +1527,6 @@ final class LyingHashServer: HTTPTransport, @unchecked Sendable {
         return HTTPURLResponse(
             url: request.url!, statusCode: 200, httpVersion: nil,
             headerFields: ["X-Optimisarr-Source-Sha256": String(repeating: "0", count: 64)])!
-    }
-
-    func upload(_ request: URLRequest, fromFile file: URL) async throws -> (Data, HTTPURLResponse) {
-        try await inner.upload(request, fromFile: file)
     }
 }
 
@@ -1591,10 +1587,6 @@ final class RoutedTransport: HTTPTransport, @unchecked Sendable {
 
     func download(_ request: URLRequest, to destination: URL) async throws -> HTTPURLResponse {
         HTTPURLResponse(url: request.url!, statusCode: 404, httpVersion: nil, headerFields: nil)!
-    }
-
-    func upload(_ request: URLRequest, fromFile file: URL) async throws -> (Data, HTTPURLResponse) {
-        try await send(request)
     }
 }
 
@@ -1949,7 +1941,6 @@ struct MeasurementFlowTests {
     @Test("413 Payload Too Large on a chunk is never retried")
     func chunkPayloadTooLargeIsNeverRetried() async throws {
         let server = FakeWorkerServer(sourceBytes: Data(repeating: 3, count: 64))
-        server.resumable = true
         server.patchStatus = 413
         let root = scratch()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -1973,7 +1964,6 @@ struct MeasurementFlowTests {
     @Test("persistent 507 Insufficient Storage hands back via capacity-unavailable after bounded retries")
     func chunkStorageFullHandsBackForCapacity() async throws {
         let server = FakeWorkerServer(sourceBytes: Data(repeating: 3, count: 64))
-        server.resumable = true
         server.patchStatus = 507
         let root = scratch()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -2022,10 +2012,9 @@ struct ResumableDeliveryTests {
             sleep: { _ in try await Task.sleep(nanoseconds: 1_000_000) })
     }
 
-    @Test("a server that offers resumable delivery receives the candidate in chunks and completes with both hashes")
+    @Test("the candidate is delivered in chunks and completed with both hashes")
     func deliversInChunks() async throws {
         let server = FakeWorkerServer(sourceBytes: Data(repeating: 7, count: 4_096))
-        server.resumable = true
 
         let outcome = await runner(server).execute(assignment(), pairing: pairing) { _ in }
 
@@ -2038,7 +2027,6 @@ struct ResumableDeliveryTests {
     @Test("a dropped chunk is retried from the offset the server reports, and nothing is sent twice")
     func resumesAfterADroppedChunk() async throws {
         let server = FakeWorkerServer(sourceBytes: Data(repeating: 7, count: 4_096))
-        server.resumable = true
         server.dropChunkAt = 0
 
         let outcome = await runner(server).execute(assignment(), pairing: pairing) { _ in }
@@ -2046,17 +2034,6 @@ struct ResumableDeliveryTests {
         #expect(outcome == .delivered(jobId: 12, bytes: 200))
         // First attempt at 0 was dropped, the offset query said 0, the retry at 0 landed.
         #expect(server.chunkOffsets == [0, 0])
-        #expect(server.deliveredFile == Data(repeating: 9, count: 200))
-    }
-
-    @Test("a server without resumable delivery still receives the whole file at once")
-    func fallsBackToWholeFile() async throws {
-        let server = FakeWorkerServer(sourceBytes: Data(repeating: 7, count: 4_096))
-
-        let outcome = await runner(server).execute(assignment(), pairing: pairing) { _ in }
-
-        #expect(outcome == .delivered(jobId: 12, bytes: 200))
-        #expect(!server.completedViaChunks)
         #expect(server.deliveredFile == Data(repeating: 9, count: 200))
     }
 }
