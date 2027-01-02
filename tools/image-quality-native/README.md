@@ -26,14 +26,19 @@ Supported inputs are same-size, straight-alpha 8-bit SDR RGB (sRGB and valid SDR
 ICC profiles such as Display P3) PNG/JPEG/WebP stills, at least 8 by 8, at most
 26 megapixels and 128 MiB per file. Valid EXIF orientations 1 through 8 are normalised
 upright before comparison. Declared ICC, cICP, gamma, chromaticities and EXIF must be
-valid and unambiguous. Untagged RGB uses sRGB. libjxl names a profile's tone curve only when it
-is very close to one of its own, so a curve without a name is read with Little CMS. It counts as SDR
-when all of this holds: half the signal gives at least an eighth of the light on every channel (gamma
-3 or less; HLG gives a twelfth, PQ a hundredth); the curve rises at each of 32 equal steps from black
-to white; the primaries are three different colours that add up to white; and the profile has no lookup
-table. libjxl believes a `cicp` tag inside a profile without comparing it with the rest, so a profile that
-carries one is always read this way, and is refused when the tag names PQ or HLG. Grey profiles must connect
-through XYZ. A JPEG may start with any segment; FFmpeg starts with a comment when the source has no
+valid and unambiguous. Untagged RGB uses sRGB. Every embedded ICC profile is checked directly with Little CMS,
+regardless of what libjxl names its curve (libjxl only samples five levels per channel).
+If the profile carries a `cicp` tag, it is refused when the tag names PQ or HLG or cannot
+be read; otherwise the tag is hidden from libjxl in the working copy so libjxl always uses
+the actual curves and primaries and does not skip Little CMS or misclassify a grey profile
+as RGB. A profile counts as SDR when all of this holds: it connects through XYZ with no
+lookup table or non-matrix class; every channel's curve is checked across all 256 8-bit
+levels, ending at 0 and 1 within 0.02, giving between an eighth and 0.52 of the light at
+half signal (gamma 3 gives an eighth and linear gives a half, against a twelfth for HLG and
+a hundredth for PQ), staying within 0.08 of the gamma 1 to 3 envelope, never stepping down,
+and rising by at least a quarter of what the flattest gamma 1 to 3 curve rises on every
+single step (with a two-step 16-bit rounding tolerance) and strictly on every span of 8
+levels; and RGB primaries are three different colours that add up to D50 white. A JPEG may start with any segment; FFmpeg starts with a comment when the source has no
 colour profile. PNG profile/text/EXIF metadata shares
 a combined 4 MiB budget, counting container bytes and expanded compressed payloads.
 JPEG/WebP profiles are limited to 4 MiB each; legacy PNG raw profiles are unavailable.
