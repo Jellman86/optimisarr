@@ -19,8 +19,8 @@ public static class ImageTarget
     public const string DefaultFormat = "jpeg";
 
     /// <summary>
-    /// The default encoder quality (0–100; higher is better). 80 is visually transparent for
-    /// photographs while still saving substantially over a source JPEG/PNG.
+    /// The default encoder quality (0–100; higher is better). 80 makes files about 6% of
+    /// the size of a PNG, with flaws that are barely noticeable side by side. It is not invisible: see docs/engineering/hardware-validation/2027-01-02-image-limits.md.
     /// </summary>
     public const int DefaultQuality = 80;
 

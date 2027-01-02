@@ -183,7 +183,7 @@ try {
  specialJob=f.audioJob;await page.route('**/api/jobs?*',route=>json(route,[f.audioJob]));await page.route('**/api/jobs',route=>json(route,[f.audioJob]));
  await page.setViewportSize({width:1440,height:1000});await go(`/queue/${f.audioJob.id}`);
  await expect(page.getByRole('region',{name:'Audio quality report',exact:true})).toBeVisible();await shot('audio-report','[aria-label="Audio quality report"]')
- await go('/libraries/4/configure/images');await expect(page.locator('#lib-image-perceptual-score')).toHaveValue('80');await shot('image-quality-settings','#library-image-quality')
+ await go('/libraries/4/configure/images');await expect(page.locator('#library-image-quality').getByRole('button',{name:'Very good',exact:true})).toHaveAttribute('aria-pressed','true');await shot('image-quality-settings','#library-image-quality')
  specialJob=f.imageQualityJob;await page.route('**/api/jobs?*',route=>json(route,[f.imageQualityJob]));await page.route('**/api/jobs',route=>json(route,[f.imageQualityJob]));
  await go(`/queue/${f.imageQualityJob.id}`);await expect(page.getByRole('region',{name:'Image quality report',exact:true})).toBeVisible();await shot('image-quality-report','[aria-label="Image quality report"]')
  await go('/libraries/3/configure/audio');await expect(page.locator('[data-audio-encoding-preset]')).toBeVisible();await shot('audio-encoding-presets','[data-setting-row]:has([data-audio-encoding-preset])')

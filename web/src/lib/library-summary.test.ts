@@ -182,9 +182,22 @@ test('music and photo libraries get their own lines and no video line', () => {
   assert.equal(music[1].text, 'Converts lossless audio to Opus at 96 kb/s. Lossy audio is left alone. A converted file gets a new extension, so its name changes.')
   assert.deepEqual(music[1].tags, [{ tone: 'warn', text: 'Renames files' }])
   assert.deepEqual(photo.map((entry) => entry.topic), ['files', 'images', 'checks', 'schedule'])
-  assert.equal(photo[1].text, 'Converts lossless images to WebP at quality 80. Images that are already compressed are left alone. Shrinks images to fit 3840 px on the long edge. A converted file gets a new extension, so its name changes.')
+  assert.equal(photo[1].text, 'Converts PNG, BMP and GIF images to WebP without any loss. Images that are already compressed are left alone. Shrinks images to fit 3840 px on the long edge. A converted file gets a new extension, so its name changes.')
   assert.deepEqual(photo[1].tags, [{ tone: 'warn', text: 'Changes the picture' }, { tone: 'warn', text: 'Renames files' }])
   assert.match(photo[2].text, /^A new file must open without errors, be smaller, match the original picture closely and keep its EXIF data and colour profile\.$/)
+})
+
+test('the photo line says what really happens to each kind of image', () => {
+  const images = (overrides: Partial<SaveLibrary>) => summariseLibrary(library({ mediaType: 'Photo', ...overrides }), context)[1]
+  const nothing = images({})
+  assert.equal(nothing.text, 'Converts nothing, because JPEG always loses a little and this library does not allow that.')
+  assert.deepEqual(nothing.tags, [])
+  const start = (overrides: Partial<SaveLibrary>) => images(overrides).text.split(' Images are not resized.')[0]
+  assert.equal(start({ reencodeLossyImages: true, imageQuality: 90 }), 'Converts images to JPEG at quality 90.')
+  assert.equal(start({ reencodeLossyImages: true, targetImageFormat: 'webp' }), 'Converts images to WebP at quality 80. PNG, BMP and GIF images are saved without any loss.')
+  const chosen = { targetImageFormat: 'webp', adaptiveImageQuality: true, imagePerceptualGateEnabled: true, minimumImagePerceptualScore: 80 }
+  assert.equal(start({ ...chosen, reencodeLossyImages: true }), 'Converts images to WebP, at the smallest size that still scores 80.')
+  assert.equal(start(chosen), 'Converts PNG images to WebP, at the smallest size that still scores 80. Images that are already compressed are left alone.')
 })
 
 test('the schedule line follows the choice of three, the window, retention and dry-run', () => {

@@ -30,7 +30,7 @@ test('Polish translation preserves Optimisarr terms and uses Polish diacritics',
   assert.equal(pl.nav.settings, 'Ustawienia')
   assert.equal(pl.language.label, 'Język')
   assert.match(JSON.stringify(pl), /[ąćęłńóśźżĄĆĘŁŃÓŚŹŻ]/)
-  assert.match(pl.quality_first.image_scale, /SSIMULACRA2/)
+  assert.match(pl.imageCheck.how, /SSIMULACRA2/)
   assert.match(pl.settings.vmaf_hint, /libvmaf/)
   assert.match(pl.libraries.vmaf_thresholds, /VMAF/)
 })

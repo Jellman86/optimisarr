@@ -1524,8 +1524,9 @@ p {
     }
   }
   @supports not selector(:popover-open) {
-    .more-popover [popovertarget] {
-      display: none;
+    /* The text is already there, so neither its button nor its close button does anything. */
+    [popovertarget] {
+      display: none !important;
     }
   }
   /* A bar's figures in words while a mouse rests on it. It never takes the pointer from the bar. */

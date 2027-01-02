@@ -758,7 +758,7 @@ test('the checks page lists the checks that are always on, then every optional o
   await pageTab(page, 'Checks').click()
   await expect(page.locator('[data-core-checks] li')).toHaveText(['It opens without errors and is in the format you asked for.'])
   await expect(page.getByRole('checkbox', { name: 'Require all audio tracks to be retained' })).toHaveCount(0)
-  await expect(page.getByRole('checkbox', { name: 'Preserve image EXIF/ICC metadata' })).toBeVisible()
+  await expect(page.getByRole('checkbox', { name: 'Keep camera details and colour' })).toBeVisible()
   await expect(page.locator('#lib-image-ssim')).toBeVisible()
   await expect(page.locator('#lib-duration-tolerance')).toHaveCount(0)
 })
@@ -785,7 +785,7 @@ test('every control has one home, on the page for its topic, for every media kin
   await pageTab(page, 'Which files').click()
   await page.getByLabel('Media type', { exact: true }).selectOption('Photo')
   await pageTab(page, 'Images').click()
-  await expect(page.getByLabel('Target format', { exact: true }).locator('option')).toHaveText(['JPEG', 'WebP'])
+  await expect(page.getByLabel('New format', { exact: true }).locator('option')).toHaveText(['JPEG', 'WebP'])
   await expect(page.locator('#lib-image-downscale')).toBeVisible()
   await expect(page.locator('#lib-image-quality')).toBeVisible()
 })
@@ -1345,46 +1345,208 @@ test('a sticky dirty save bar explains why Save is disabled and jumps to the inv
   await expect(page.getByRole('heading', { level: 1 })).toHaveText('Audio & subtitles')
 })
 
-test('image quality is one choice of four, needs a score before it can be required, and keeps SSIM', async ({ page }) => {
-  await mockLibraries(page, { ...library, mediaType: 'Photo', minimumImageSsim: 0.97 })
+// Photos ask the same questions as sound: what is converted, and how close it must stay.
+const photo = { ...library, mediaType: 'Photo', reencodeLossyImages: true, imageQualityGateEnabled: false }
+const photoPage = (page: Page) => {
+  const check = page.locator('#library-image-quality')
+  return {
+    check,
+    format: page.locator('#lib-image-format'),
+    quality: page.locator('#lib-image-quality'),
+    size: page.locator('#lib-image-downscale'),
+    source: (label: string) => page.locator('#library-images').getByRole('radio', { name: new RegExp(`^${label}`) }),
+    nothing: page.locator('[data-no-images-converted]'),
+    choice: (label: string) => check.getByRole('radio', { name: new RegExp(`^${label}`) }),
+    slider: check.getByRole('slider', { name: 'How close must it look?', exact: true }),
+    stop: (label: string) => check.getByRole('button', { name: label, exact: true }),
+    hints: check.locator('[data-limit-hint]'),
+    older: page.locator('[data-older-image-check]'),
+  }
+}
+
+test('a photo library says when its settings convert nothing', async ({ page }) => {
+  await mockLibraries(page, { ...photo, reencodeLossyImages: false })
   await page.goto('/#/libraries/1/configure/images')
-  const mode = page.locator('#lib-image-quality-mode')
-  await expect(mode).toHaveValue('off')
-  await expect(mode.locator('option')).toHaveText(['Off', 'Report only', 'Require a limit', 'Require a limit, and choose by measurement'])
-  await expect(page.locator('[data-quality-limit="image"]')).toHaveCount(0)
-  await mode.selectOption('require')
-  await expect(page.getByText('Choose a target to finish setting this up.', { exact: true })).toBeVisible()
-  await expect(page.getByRole('button', { name: 'Save', exact: true })).toBeDisabled()
-  const score = page.getByLabel('Minimum SSIMULACRA2 score', { exact: true })
-  await expect(score.locator('option')).toHaveText(['Choose a limit…', 'Very high · 90', 'High · 70', 'Medium · 50', 'Low · 30', 'Custom'])
-  await score.selectOption('custom')
-  await page.getByRole('spinbutton', { name: 'Custom', exact: true }).fill('80')
+  const images = photoPage(page)
+  await expect(images.source('Only if nothing is lost')).toBeChecked()
+  await expect(images.nothing).toHaveText('Nothing will be converted with these settings. Choose WebP, or allow a little quality to be lost.')
+  await expect(images.older).toHaveCount(0)
+  await pageTab(page, 'Overview').click()
+  await expect(page.getByText('Converts nothing, because JPEG always loses a little and this library does not allow that.')).toBeVisible()
+  await pageTab(page, 'Images').click()
+  await images.format.selectOption('webp')
+  await expect(images.nothing).toHaveCount(0)
+  await expect(images.check.or(page.locator('#library-images')).getByText('PNG, BMP and GIF images become WebP without any loss. Photos that are already compressed')).toBeVisible()
+  await expect(images.quality).toBeDisabled()
+  await images.source('Also when a little quality is lost').check()
+  await expect(images.quality).toBeEnabled()
+  await images.format.selectOption('jpeg')
+  await expect(images.nothing).toHaveCount(0)
+  const saved = savedRequest(page)
+  await page.getByRole('button', { name: 'Save', exact: true }).click()
+  expect((await saved).postDataJSON()).toMatchObject({ targetImageFormat: null, reencodeLossyImages: true })
+})
+
+test('the photo check says what each stop means and what it takes in the format in use', async ({ page }) => {
+  await mockLibraries(page, { ...photo, minimumImageSsim: 0.97 })
+  await page.goto('/#/libraries/1/configure/images')
+  const images = photoPage(page)
+  await expect(images.check).toContainText('It does for photos what VMAF does for video.')
+  await expect(images.choice('Nothing')).toBeChecked()
+  await expect(images.slider).toHaveCount(0)
+  await images.choice('Refuse images that look too different').check()
+  // Turning it on starts at the suggested score, so the library can be saved as it is.
+  await expect(images.slider).toHaveAttribute('aria-valuetext', 'Very good · Score 80')
+  await expect(images.hints).toHaveText(['Most people see no difference with the two side by side.',
+    'This library uses quality 80, and JPEG usually needs about 99 to get this close, so many images may be refused.'])
+  await images.stop('Excellent').click()
+  await expect(images.hints.last()).toHaveText("JPEG often can't get this close, so many images would be refused. Choose a stop further right, or another format.")
+  await images.stop('Good').click()
+  await images.quality.fill('90')
+  await expect(images.hints).toHaveText(['Flaws are barely noticeable with the two side by side.', 'With JPEG, about quality 90 is usually enough.'])
+  await images.choice('Choose the quality for me').check()
+  await images.stop('Very good').click()
+  await expect(images.hints.last()).toHaveText('With JPEG, about quality 99 is usually enough.')
+  await images.format.selectOption('webp')
+  await expect(images.hints.last()).toHaveText('With WebP, about quality 95 is usually enough.')
+  await images.stop('Custom').click()
+  await images.check.getByRole('spinbutton', { name: 'Custom', exact: true }).fill('74')
+  const accessibility = await new AxeBuilder({ page }).include('#library-image-quality').include('#library-images').analyze()
+  expect(accessibility.violations).toEqual([])
   await pageTab(page, 'Checks').click()
-  await expect(row(page, 'Image quality').locator('[data-check-value]')).toHaveText('Require a limit')
+  await expect(row(page, 'Image quality').locator('[data-check-value]')).toHaveText('Choose the quality for me')
   const saved = savedRequest(page)
   await page.getByRole('button', { name: 'Save', exact: true }).click()
   expect((await saved).postDataJSON()).toMatchObject({ imagePerceptualReportingEnabled: true, imagePerceptualGateEnabled: true,
-    adaptiveImageQuality: false, minimumImagePerceptualScore: 80, minimumImageSsim: 0.97 })
+    adaptiveImageQuality: true, minimumImagePerceptualScore: 74, minimumImageSsim: 0.97, targetImageFormat: 'webp' })
 })
 
-test('choosing an image setting by measurement requires its score and is refused while images are resized', async ({ page }) => {
-  await mockLibraries(page, { ...library, mediaType: 'Photo' })
+test('a saved photo score between two stops is kept exactly', async ({ page }) => {
+  await mockLibraries(page, { ...photo, imagePerceptualGateEnabled: true, imagePerceptualReportingEnabled: true, minimumImagePerceptualScore: 90 })
   await page.goto('/#/libraries/1/configure/images')
-  await page.locator('#lib-image-quality-mode').selectOption('target')
+  const images = photoPage(page)
+  await expect(images.stop('Custom')).toHaveAttribute('aria-pressed', 'true')
+  await images.size.selectOption('4k')
+  const saved = savedRequest(page)
+  await page.getByRole('button', { name: 'Save', exact: true }).click()
+  expect((await saved).postDataJSON()).toMatchObject({ minimumImagePerceptualScore: 90 })
+})
+
+test('turning the photo check on keeps the limit that was saved with it', async ({ page }) => {
+  await mockLibraries(page, { ...photo, imagePerceptualGateEnabled: false, minimumImagePerceptualScore: 62 })
+  await page.goto('/#/libraries/1/configure/images')
+  const images = photoPage(page)
+  for (const choice of ['Refuse images that look too different', 'Nothing', 'Choose the quality for me']) await images.choice(choice).check()
+  await expect(images.stop('Custom')).toHaveAttribute('aria-pressed', 'true')
+  const saved = savedRequest(page)
+  await page.getByRole('button', { name: 'Save', exact: true }).click()
+  expect((await saved).postDataJSON()).toMatchObject({ adaptiveImageQuality: true, minimumImagePerceptualScore: 62 })
+})
+
+test('images saved without loss score 100, unless they are resized or cannot be measured', async ({ page }) => {
+  await mockLibraries(page, { ...photo, reencodeLossyImages: false, targetImageFormat: 'webp', imageQualityGateEnabled: true, minimumImageSsim: 0.95 })
+  await page.goto('/#/libraries/1/configure/images')
+  const images = photoPage(page)
+  await images.choice('Refuse images that look too different').check()
+  await expect(images.hints.last()).toHaveText('These images are saved without any loss, so they score 100.')
+  await expect(images.check.locator('[data-unmeasured-refused]')).toHaveText('BMP and GIF images, and any image over 26 megapixels, cannot be measured. They are refused too, and the originals stay.')
+  await expect(images.older).toHaveCount(0)
+  await images.size.selectOption('4k')
+  await expect(images.check).not.toContainText('score 100')
+  await expect(page.locator('[data-resized-refused]')).toBeVisible()
+  await expect(images.older).toBeVisible()
+})
+
+test('a quality number the server would refuse is stopped on the page, even after it stops mattering', async ({ page }) => {
+  await mockLibraries(page, { ...photo, targetImageFormat: 'webp' })
+  await page.goto('/#/libraries/1/configure/images')
+  const images = photoPage(page)
+  const problem = 'Enter a quality number from 1 to 100, or leave it blank.'
+  await images.quality.fill('150')
+  await expect(page.locator('#lib-verification-error')).toHaveText(problem)
+  await images.source('Only if nothing is lost').check()
+  // The box would be off with this choice, but a wrong number must stay within reach.
+  await expect(images.quality).toBeEnabled()
   await expect(page.getByRole('button', { name: 'Save', exact: true })).toBeDisabled()
-  await page.getByLabel('Minimum SSIMULACRA2 score', { exact: true }).selectOption('90')
-  await expect(page.getByText(/Your SSIM floor of 0.95 also applies/)).toBeVisible()
-  await page.locator('#lib-image-downscale').selectOption('1080p')
-  await expect(page.locator('#lib-verification-error')).toHaveText('Image quality first requires no resizing.')
+  await images.quality.fill('')
+  await expect(images.quality).toBeDisabled()
+  await expect(page.locator('#lib-verification-error')).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Save', exact: true })).toBeEnabled()
+})
+
+test('resized photos cannot be compared, and the page says what that means', async ({ page }) => {
+  await mockLibraries(page, photo)
+  await page.goto('/#/libraries/1/configure/images')
+  const images = photoPage(page)
+  await images.choice('Choose the quality for me').check()
+  await images.size.selectOption('1080p')
+  const problem = 'Optimisarr cannot choose the quality of images it also resizes. Keep the original size, or choose another picture check.'
+  await expect(page.locator('#lib-verification-error')).toHaveText(problem)
   await pageTab(page, 'Checks').click()
-  await page.getByRole('alert').getByRole('button', { name: 'Image quality first requires no resizing.' }).click()
+  await page.getByRole('alert').getByRole('button', { name: problem }).click()
   await expect(page).toHaveURL(/\/configure\/images$/)
-  await page.locator('#lib-image-downscale').selectOption('none')
+  await images.choice('Refuse images that look too different').check()
+  await expect(page.locator('[data-resized-refused]')).toHaveText('A resized image cannot be compared with its original, so every image that gets resized would be refused.')
+  await expect(images.choice('Choose the quality for me')).toBeDisabled()
+  await images.size.selectOption('none')
+  await expect(page.locator('[data-resized-refused]')).toHaveCount(0)
+  await images.choice('Choose the quality for me').check()
   const saved = savedRequest(page)
   await page.getByRole('button', { name: 'Save', exact: true }).click()
   expect((await saved).postDataJSON()).toMatchObject({ adaptiveImageQuality: true, adaptiveAudioQuality: false,
-    imagePerceptualReportingEnabled: true, imagePerceptualGateEnabled: true, minimumImagePerceptualScore: 90 })
+    imagePerceptualReportingEnabled: true, imagePerceptualGateEnabled: true, minimumImagePerceptualScore: 80 })
 })
+
+test('the photo page warns when the older picture check would refuse ordinary photos, and leads to it', async ({ page }) => {
+  await mockLibraries(page, { ...photo, imageQualityGateEnabled: true, minimumImageSsim: 0.95 })
+  await page.goto('/#/libraries/1/configure/images')
+  const images = photoPage(page)
+  await expect(images.older).toContainText('It can refuse many photos saved as JPEG at quality 80. Raise the quality to about 95, or turn that check off.')
+  await images.quality.fill('95')
+  await expect(images.older).toHaveCount(0)
+  // Choosing the quality has to meet both limits, so the stricter of the two numbers counts.
+  await images.choice('Choose the quality for me').check()
+  await expect(images.older).toContainText('images must pass both. With JPEG that usually takes quality 99.')
+  await images.stop('Good').click()
+  await expect(images.older).toContainText('With JPEG that usually takes quality 95.')
+  await images.stop('Excellent').click()
+  await expect(images.older).toHaveCount(0)
+  await expect(images.hints.last()).toContainText("JPEG often can't get this close")
+  await images.choice('Nothing').check()
+  await images.size.selectOption('4k')
+  await expect(images.older).toContainText('it can refuse images just because they were resized')
+  await images.older.getByRole('button', { name: 'Show that check', exact: true }).click()
+  await expect(page).toHaveURL(/\/configure\/checks/)
+  const check = page.getByRole('checkbox', { name: 'Older picture check (SSIM)', exact: true })
+  await expect(check).toBeInViewport()
+  // The keyboard goes along, so the next Tab is inside that check.
+  await expect(page.locator('#library-image-older-check')).toBeFocused()
+  await page.keyboard.press('Tab')
+  await expect(page.locator('#library-image-older-check :focus')).toHaveCount(1)
+  await check.uncheck()
+  await pageTab(page, 'Images').click()
+  await expect(images.older).toHaveCount(0)
+})
+
+for (const width of [375, 1440]) {
+  for (const theme of ['dark', 'light']) {
+    test(`the photo page fits at ${width}px in ${theme}`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 1100 })
+      await page.addInitScript((selected) => localStorage.setItem('optimisarr.theme', selected), theme)
+      await mockLibraries(page, { ...photo, imageQualityGateEnabled: true, minimumImageSsim: 0.95 })
+      await page.goto('/#/libraries/1/configure/images')
+      const images = photoPage(page)
+      await images.choice('Refuse images that look too different').check()
+      for (const stop of ['Excellent', 'Very good', 'Good', 'Fair', 'Custom']) {
+        await images.stop(stop).click()
+        const dot = (await images.stop(stop).locator('span').first().boundingBox())!
+        expect(Math.abs(await handleCentre(page, images.slider) - (dot.x + dot.width / 2)), stop).toBeLessThanOrEqual(1)
+      }
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
+      await test.info().attach('Photo page', { body: await page.screenshot({ fullPage: true }), contentType: 'image/png' })
+    })
+  }
+}
 
 // Sound checks are one question with four answers, for soundtracks and for music.
 const soundCheck = (page: Page, kind: 'audio' | 'soundtrack') => {
@@ -1562,13 +1724,31 @@ test('a bitrate the search cannot start from is named with one that works', asyn
   await expect(check.hint).toHaveAttribute('data-limit-hint', '')
 })
 
-test('a long name under a slider is hyphenated in the language of the page', async ({ page }) => {
+for (const width of [375, 390]) {
+  test(`no name under the audio sliders is cut inside a word at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 800 })
+    await mockLibraries(page, { ...library, videoAudioCodec: 'aac', videoAudioBitrateKbps: 160, soundtrackQualityGateEnabled: true, maximumSoundtrackQualityDistance: 0.002 })
+    await page.goto('/#/libraries/1/configure/audio')
+    const names = page.locator('#library-audio, #library-soundtrack-quality').locator('button[aria-pressed] > span:last-child')
+    await expect(names).toHaveCount(12)
+    expect(await names.evaluateAll((spans) => spans.flatMap((span) => {
+      const text = span.firstChild!
+      return [...(text.textContent ?? '').matchAll(/\S+/g)].filter((word) => {
+        const range = document.createRange()
+        range.setStart(text, word.index)
+        range.setEnd(text, word.index + word[0].length)
+        return range.getClientRects().length > 1
+      }).map((word) => word[0])
+    }))).toEqual([])
+  })
+}
+
+test('a long name under a slider may be hyphenated in the language of the page', async ({ page }) => {
   await page.setViewportSize({ width: 375, height: 800 })
   await page.addInitScript(() => localStorage.setItem('optimisarr:locale', 'de'))
   await mockLibraries(page, { ...library, videoAudioCodec: 'aac', videoAudioBitrateKbps: 160 })
   await page.goto('/#/libraries/1/configure/audio')
-  const name = page.getByRole('button', { name: 'Ausgewogen', exact: true }).locator('span:last-child')
-  await expect(name).toHaveCSS('hyphens', 'auto')
+  await expect(page.getByRole('button', { name: 'Ausgewogen', exact: true }).locator('span:last-child')).toHaveCSS('hyphens', 'auto')
   await expect(page.locator('html')).toHaveAttribute('lang', 'de')
 })
 

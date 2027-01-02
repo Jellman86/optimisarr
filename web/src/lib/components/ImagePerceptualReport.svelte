@@ -24,7 +24,7 @@
         <p class="mt-2 text-caption text-ink-3">{t(i18n.m.image_quality.alpha, { difference: number(measurement.maximumAlphaError) })}</p>
       {/if}
     {:else}
-      <p class="mt-3 break-words text-body text-ink-3">{report.error ?? i18n.m.image_quality.limits}</p>
+      <p class="mt-3 break-words text-body text-ink-3">{report.error ?? i18n.m.imageCheck.how_limits}</p>
     {/if}
   </MeasureReport>
 {/if}

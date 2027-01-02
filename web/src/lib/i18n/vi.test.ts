@@ -30,7 +30,7 @@ test('Vietnamese translation preserves Optimisarr terms and uses Vietnamese diac
   assert.equal(vi.nav.settings, 'Cài đặt')
   assert.equal(vi.language.label, 'Ngôn ngữ')
   assert.match(JSON.stringify(vi), /[ăâđêôơưĂÂĐÊÔƠƯạảấầẩẫậắằẳẵặẹẻẽếềểễệọỏốồổỗộớờởỡợụủứừửữựỳỵỷỹ]/)
-  assert.match(vi.quality_first.image_scale, /SSIMULACRA2/)
+  assert.match(vi.imageCheck.how, /SSIMULACRA2/)
   assert.match(vi.settings.vmaf_hint, /libvmaf/)
   assert.match(vi.libraries.vmaf_thresholds, /VMAF/)
 })
