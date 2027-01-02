@@ -53,6 +53,14 @@ public static class CandidateEvaluator
             return CandidateDecision.Skipped($"{sourceCodec} sources are excluded by this library's rules");
         }
 
+        // So is a folder or name the operator has excluded: the page promises it for any file.
+        var excludedSegment = rules.ExcludePathSegments.FirstOrDefault(segment =>
+            media.RelativePath.Contains(segment, StringComparison.OrdinalIgnoreCase));
+        if (excludedSegment is not null)
+        {
+            return CandidateDecision.Skipped($"Path excluded by rule: \"{excludedSegment}\"");
+        }
+
         // Track cleanup is defined only for video containers. An "Other" library can contain
         // audio and images too, but selecting this profile must never route those files through
         // their independent lossy encode pipelines.
@@ -253,13 +261,6 @@ public static class CandidateEvaluator
         if (string.IsNullOrEmpty(media.VideoCodec))
         {
             return CandidateDecision.Skipped("No video stream detected (not probed, or audio-only)");
-        }
-
-        var excludedSegment = rules.ExcludePathSegments.FirstOrDefault(segment =>
-            media.RelativePath.Contains(segment, StringComparison.OrdinalIgnoreCase));
-        if (excludedSegment is not null)
-        {
-            return CandidateDecision.Skipped($"Path excluded by rule: \"{excludedSegment}\"");
         }
 
         if (rules.Hdr == HdrHandling.Exclude && media.IsHdr)

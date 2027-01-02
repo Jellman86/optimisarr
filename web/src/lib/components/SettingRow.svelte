@@ -8,12 +8,12 @@
 
 <script lang="ts">
   // One setting, three depths: a sentence that is always there, tags when the current value
-  // changes or removes something, and a longer explanation that opens in the page and stays open
-  // while the control is used. A control that cannot apply keeps its place and says why.
+  // changes or removes something, and a longer explanation in a popover over the page. A control
+  // that cannot apply keeps its place and says why.
   import type { Snippet } from 'svelte'
   import { i18n } from '../i18n/i18n.svelte'
-  import Icon from './Icon.svelte'
   import InfoTip from './InfoTip.svelte'
+  import MorePopover from './MorePopover.svelte'
 
   let {
     label,
@@ -37,7 +37,7 @@
     /** A short aside beside the label, for detail that would crowd the sentence. */
     tip?: string
     tags?: SettingTag[]
-    /** The longer explanation, shown only when asked for. */
+    /** The longer explanation, in a popover. A blank line starts a new paragraph. */
     more?: string
     origin?: SettingOrigin | null
     /** Why the control cannot be used right now. Set it together with the control's own disabled state. */
@@ -83,14 +83,7 @@
       </p>
     {/if}
     {#if more}
-      <details class="setting-more mt-1">
-        <summary class="focus-ring hit-target cursor-pointer items-center gap-1.5 rounded text-xs font-medium text-accent">
-          <Icon name="info" class="h-3.5 w-3.5" />
-          <span class="when-closed">{i18n.m.settingRow.more}</span>
-          <span class="when-open">{i18n.m.settingRow.less}</span>
-        </summary>
-        <p class="max-w-prose text-xs leading-relaxed text-ink-2">{more}</p>
-      </details>
+      <div class="mt-1"><MorePopover title={label} text={more} /></div>
     {/if}
   </div>
   <div class="setting-control">
@@ -167,18 +160,5 @@
     font-size: 0.875rem;
     font-weight: 600;
     color: var(--ink);
-  }
-  .setting-more .when-open,
-  .setting-more[open] .when-closed {
-    display: none;
-  }
-  .setting-more[open] .when-open {
-    display: inline;
-  }
-  .setting-more > summary {
-    list-style: none;
-  }
-  .setting-more > summary::-webkit-details-marker {
-    display: none;
   }
 </style>

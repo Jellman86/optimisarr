@@ -18,7 +18,7 @@ public static class SettingKeys
     /// <summary>Minimum free bytes on the work filesystem before new jobs may start.</summary>
     public const string MinFreeDiskBytes = "queue.minFreeDiskBytes";
 
-    /// <summary>Maximum CPU threads ffmpeg may use per job; 0 lets ffmpeg decide.</summary>
+    /// <summary>Maximum CPU threads ffmpeg may use per job, which also limits how many pictures AI upscaling saves at once; 0 sets no limit.</summary>
     public const string CpuThreadLimit = "queue.cpuThreadLimit";
 
     /// <summary>How often (hours) every enabled library is rescanned for new/changed files.</summary>

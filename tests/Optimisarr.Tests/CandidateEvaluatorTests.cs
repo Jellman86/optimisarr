@@ -781,6 +781,39 @@ public sealed class CandidateEvaluatorTests
         Assert.Contains("Extras", decision.Reason);
     }
 
+    [Theory]
+    [InlineData("Music/Live/Demos/Track.flac", "demos")]
+    [InlineData("Music/Demos/Track.mp3", "Demos")]
+    public void Music_under_an_excluded_path_is_neither_converted_nor_trimmed(string path, string excluded)
+    {
+        var track = AudioFile(Path.GetExtension(path)[1..], audioBitrateKbps: 320, relativePath: path);
+        var rules = TrimsOnly with { ReencodeLossyAudio = true };
+        Assert.True(CandidateEvaluator.Evaluate(track, rules).IsEligible);
+        Assert.True(CandidateEvaluator.Evaluate(track, rules with { ReencodeLossyAudio = false }).IsEligible);
+
+        foreach (var converts in new[] { true, false })
+        {
+            var decision = CandidateEvaluator.Evaluate(track,
+                rules with { ReencodeLossyAudio = converts, ExcludePathSegments = ["Interviews", excluded] });
+
+            Assert.False(decision.IsEligible);
+            Assert.Equal($"Path excluded by rule: \"{excluded}\"", decision.Reason);
+        }
+    }
+
+    [Fact]
+    public void An_image_under_an_excluded_path_is_skipped()
+    {
+        var rules = Hevc with { TargetImageFormat = "webp" };
+        var picture = ImageFile("png", frameCount: 1, pixelFormat: "rgb24", bitsPerRawSample: 8);
+        Assert.True(CandidateEvaluator.Evaluate(picture, rules).IsEligible);
+
+        var decision = CandidateEvaluator.Evaluate(picture, rules with { ExcludePathSegments = ["photos/2024"] });
+
+        Assert.False(decision.IsEligible);
+        Assert.Equal("Path excluded by rule: \"photos/2024\"", decision.Reason);
+    }
+
     [Fact]
     public void Path_exclusion_is_checked_before_codec()
     {

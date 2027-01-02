@@ -10,6 +10,8 @@
   import Icon from '../components/Icon.svelte'
   import OkMark from '../components/OkMark.svelte'
   import InfoTip from '../components/InfoTip.svelte'
+  import MorePopover from '../components/MorePopover.svelte'
+  import SoundLimit from '../components/SoundLimit.svelte'
   import SettingRow, { type SettingOrigin, type SettingTag } from '../components/SettingRow.svelte'
   import LibrarySummary from '../components/LibrarySummary.svelte'
   import Banner from '../components/Banner.svelte'
@@ -21,6 +23,7 @@
   import Segmented from '../components/Segmented.svelte'
   import BatchResult from '../components/BatchResult.svelte'
   import ConfirmDialog from '../components/ConfirmDialog.svelte'
+  import ChoiceCards, { type ChoiceCard } from '../components/ChoiceCards.svelte'
   import ConfigSection from '../components/ConfigSection.svelte'
   import ActionMenu from '../components/ActionMenu.svelte'
   import AudioEncodingPreset from '../components/AudioEncodingPreset.svelte'
@@ -32,6 +35,7 @@
   import { filesChoice } from '../files-choice'
   import { withMediaType } from '../library-defaults'
   import { codecName, presetChanges, presetName, summariseLibrary, trackSavingApplies, vmafLevelName, vmafLevels, type SummaryTopic } from '../library-summary'
+  import { AUDIBLE_SOUND_DIFFERENCE, SUGGESTED_SOUND_LIMIT } from '../sound-limits'
   import { encoderFamily, encoderIgnores, encoderName, type EncoderSetting } from '../encoder-support'
 
   let libraries = $state<Library[]>([])
@@ -162,15 +166,10 @@
   // a named preset. Loaded libraries still derive Custom from any non-preset values.
   let vmafCustomSelected = $state(false)
 
-  // These are numeric shortcuts, not calibrated quality tiers. Equal spacing follows orders of
-  // magnitude so useful small distances do not bunch together at the end of a linear 0–1 range.
-  const audioDifferenceStops = [0, 0.0001, 0.001, 0.01, 0.1] as const
-  let audioDifferenceCustomSelected = $state(false)
   // SSIMULACRA2's authors publish these anchors (very high, high, medium, low quality); they
   // name the metric's scale, not an Optimisarr default.
   const imageScoreStops = [90, 70, 50, 30] as const
   let imageScoreCustomSelected = $state(false)
-  let soundtrackDifferenceCustomSelected = $state(false)
 
   // Reporting, the gate and "choose by measurement" were three switches per kind of media, and
   // the server refuses the combinations that make no sense. They read as one choice of four.
@@ -204,19 +203,25 @@
     { value: 'target', label: i18n.m.libraryEditor.mode_target },
   ])
 
-  // A limit is one of the named stops, or a number of the operator's own. '' means none chosen yet.
-  function differenceChoice(value: number | null | undefined, custom: boolean): string {
-    if (custom) return 'custom'
-    if (value == null) return ''
-    return audioDifferenceStops.some((stop) => stop === Number(value)) ? String(Number(value)) : 'custom'
-  }
-  function setAudioDifference(choice: string) {
-    audioDifferenceCustomSelected = choice === 'custom'
-    if (choice !== 'custom' && choice !== '') form.maximumAudioQualityDistance = Number(choice)
-  }
-  function setSoundtrackDifference(choice: string) {
-    soundtrackDifferenceCustomSelected = choice === 'custom'
-    if (choice !== 'custom' && choice !== '') form.maximumSoundtrackQualityDistance = Number(choice)
+  // The same four answers for sound, each saying what it does. Measuring needs a limit, so turning
+  // it on starts from the suggested one; a limit that is already there is never changed.
+  const soundChoices = $derived((kind: 'audio' | 'soundtrack'): ChoiceCard<MeasureMode>[] => {
+    const words = i18n.m.soundCheck
+    const searchable = kind === 'audio' || soundtrackSearchAvailable
+    return [
+      { value: 'off', label: words.off, description: kind === 'audio' ? words.off_music : words.off_soundtrack },
+      { value: 'report', label: words.report, description: words.report_desc },
+      { value: 'require', label: words.require, description: words.require_desc },
+      { value: 'target', label: words.target, description: searchable ? words.target_desc : words.target_needs_conversion,
+        disabled: !searchable && measureMode(kind) !== 'target' },
+    ]
+  })
+  const soundChoiceName = (kind: 'audio' | 'soundtrack') => soundChoices(kind).find((choice) => choice.value === measureMode(kind))?.label ?? ''
+  function setSoundCheck(kind: 'audio' | 'soundtrack', mode: MeasureMode) {
+    setMeasureMode(kind, mode)
+    if (mode !== 'require' && mode !== 'target') return
+    if (kind === 'audio') form.maximumAudioQualityDistance ??= SUGGESTED_SOUND_LIMIT
+    else form.maximumSoundtrackQualityDistance ??= SUGGESTED_SOUND_LIMIT
   }
   const imageScoreChoice = $derived.by(() => {
     if (imageScoreCustomSelected) return 'custom'
@@ -621,7 +626,7 @@
   })
   const placements: WorkPlacement[] = ['Anywhere', 'LocalOnly', 'PreferWorker', 'WorkerOnly']
   // Edited in MB for friendliness; converted to bytes on save.
-  let minSizeMb = $state<number | ''>('')
+  let minSizeMb = $state<number | '' | null>('')
   // The same-codec re-encode threshold is edited in GB (these are "massive" files) and stored as bytes.
   let sameCodecGb = $state<number | ''>('')
   const DEFAULT_SAME_CODEC_GB = 20
@@ -1206,8 +1211,6 @@
     if (options.ruleProfiles.length) form.ruleProfile = options.ruleProfiles[0]
     vmafCustomSelected = false
     imageScoreCustomSelected = false
-    audioDifferenceCustomSelected = false
-    soundtrackDifferenceCustomSelected = false
     audioEncodingSelection = null
     videoAudioEncodingSelection = null
     minSizeMb = ''
@@ -1356,8 +1359,6 @@
     trackSavingGb = library.minimumTrackRemovalSavingBytes != null ? Number((library.minimumTrackRemovalSavingBytes / BYTES_PER_GB).toFixed(6)) : ''
     vmafCustomSelected = false
     imageScoreCustomSelected = false
-    audioDifferenceCustomSelected = false
-    soundtrackDifferenceCustomSelected = false
     audioEncodingSelection = null
     videoAudioEncodingSelection = null
     activeTab = 'rules'
@@ -1391,9 +1392,9 @@
   function payload(): SaveLibrary {
     return {
       ...form,
-      minFileSizeBytes: minSizeMb === '' ? null : Math.round(Number(minSizeMb) * BYTES_PER_MB),
-      reencodeSameCodecAboveBytes: sameCodecGb === '' ? null : Math.round(Number(sameCodecGb) * BYTES_PER_GB),
       // A number input that is cleared reads as null, and one never typed in as ''; both are none.
+      minFileSizeBytes: minSizeMb === '' || minSizeMb == null ? null : Math.round(Number(minSizeMb) * BYTES_PER_MB),
+      reencodeSameCodecAboveBytes: sameCodecGb === '' ? null : Math.round(Number(sameCodecGb) * BYTES_PER_GB),
       minimumTrackRemovalSavingPercent: form.minimumTrackRemovalSavingPercent == null || String(form.minimumTrackRemovalSavingPercent) === ''
         ? null : Number(form.minimumTrackRemovalSavingPercent),
       minimumTrackRemovalSavingBytes: trackSavingGb === '' || trackSavingGb == null ? null : Math.round(Number(trackSavingGb) * BYTES_PER_GB),
@@ -1703,38 +1704,6 @@
   />
 {/if}
 
-<!-- A limit on measured difference: the named stops, or a number of the operator's own. -->
-{#snippet differenceLimit(kind: 'audio' | 'soundtrack')}
-  {@const label = kind === 'audio' ? i18n.m.audio_quality.maximum : i18n.m.soundtrack_quality.maximum}
-  {@const choice = kind === 'audio'
-    ? differenceChoice(form.maximumAudioQualityDistance, audioDifferenceCustomSelected)
-    : differenceChoice(form.maximumSoundtrackQualityDistance, soundtrackDifferenceCustomSelected)}
-  <SettingRow {label} sentence={i18n.m.libraryEditor.difference_sentence} more={`${i18n.m.audio_quality.limit_hint} ${i18n.m.audio_quality.gate_note}`} controlId="lib-{kind}-quality-stop">
-    <div data-quality-limit={kind}>
-      <select id="lib-{kind}-quality-stop" class="input" value={choice}
-        aria-describedby={choice === '' ? `lib-${kind}-quality-missing` : undefined}
-        onchange={(event) => (kind === 'audio' ? setAudioDifference : setSoundtrackDifference)(event.currentTarget.value)}>
-        {#if choice === ''}<option value="" disabled>{i18n.m.libraryEditor.limit_choose}</option>{/if}
-        {#each audioDifferenceStops as stop}<option value={String(stop)}>{stop === 0 ? i18n.m.libraryEditor.limit_zero : stop}</option>{/each}
-        <option value="custom">{i18n.m.libraries.stop_custom}</option>
-      </select>
-      {#if choice === 'custom'}
-        <label class="label mt-3" for="lib-{kind}-quality-limit">{i18n.m.libraries.stop_custom}</label>
-        {#if kind === 'audio'}
-          <input id="lib-audio-quality-limit" class="input" type="number" min="0" max="1" step="any"
-            aria-invalid={verificationError === i18n.m.audio_quality.validation} aria-describedby="lib-verification-error"
-            bind:value={form.maximumAudioQualityDistance} />
-        {:else}
-          <input id="lib-soundtrack-quality-limit" class="input" type="number" min="0" max="1" step="any"
-            aria-invalid={verificationError === i18n.m.soundtrack_quality.validation} aria-describedby="lib-verification-error"
-            bind:value={form.maximumSoundtrackQualityDistance} />
-        {/if}
-      {/if}
-      {#if choice === ''}<p id="lib-{kind}-quality-missing" class="mt-2 text-xs font-medium text-warn">{i18n.m.quality_first.choose_target}</p>{/if}
-    </div>
-  </SettingRow>
-{/snippet}
-
 <!-- The personal quality check compares real results from this library by eye; it belongs beside the quality settings it informs. -->
 {#snippet qualityCheckRow()}
   {#if editingId && editingId > 0}
@@ -1773,9 +1742,10 @@
   </ConfigSection>
 
   <ConfigSection id="library-selection" title={i18n.m.libraryEditor.picks_title} description={i18n.m.libraryEditor.picks_intro}>
-    {#if !isTrackCleanupProfile}
+    <!-- Music and photos have a fixed size of their own, so the setting would do nothing for them. -->
+    {#if showVideoOptions && !isTrackCleanupProfile}
       <SettingRow label={i18n.m.libraries.min_file_size} sentence={i18n.m.libraries.min_file_size_tip} controlId="lib-minsize">
-        <input id="lib-minsize" class="input" type="number" min="0" placeholder={i18n.m.libraryEditor.preset_minimum} bind:value={minSizeMb} />
+        <input id="lib-minsize" class="input" type="number" min="0" placeholder={presetRaw ? String(presetRaw.minFileSizeBytes / BYTES_PER_MB) : ''} bind:value={minSizeMb} />
       </SettingRow>
     {/if}
     {#if showVideoOptions && trackSavingApplies(form)}
@@ -1903,11 +1873,9 @@
               <span>{presetSummaries[form.ruleProfile] ?? ''}</span>
             </p>
             <!-- A preset is only mysterious until its values are on the page. These are the server's own. -->
-            <details class="preset-table mt-1" data-preset-table>
-              <summary class="focus-ring hit-target cursor-pointer items-center gap-1.5 rounded text-xs font-medium text-accent">
-                <Icon name="info" class="h-3.5 w-3.5" />{i18n.m.libraryEditor.preset_table}
-              </summary>
-              <div class="overflow-x-auto">
+            <div class="mt-2" data-preset-table>
+            <MorePopover title={i18n.m.libraryEditor.preset_table} label={i18n.m.libraryEditor.preset_table} wide>
+              <div class="mt-2 overflow-x-auto">
                 <table class="w-full min-w-[34rem] text-left text-xs">
                   <thead>
                     <tr class="text-ink-3">
@@ -1926,7 +1894,8 @@
                 </table>
               </div>
               <p class="mt-2 max-w-prose text-xs leading-relaxed text-ink-3">{i18n.m.libraryEditor.preset_leaves}</p>
-            </details>
+            </MorePopover>
+            </div>
           </SettingRow>
         </div>
       {/if}
@@ -2249,18 +2218,35 @@
   </SettingRow>
 {/snippet}
 
-{#snippet measureRow(kind: MeasureKind, label: string, sentence: string, more: string)}
+{#snippet soundCheckSection(kind: 'audio' | 'soundtrack', codec: string, bitrate: number)}
+  {@const words = i18n.m.soundCheck}
   {@const mode = measureMode(kind)}
-  {@const targetUnavailable = kind === 'soundtrack' && !soundtrackSearchAvailable}
-  <SettingRow {label} {sentence} {more} controlId="lib-{kind}-quality-mode"
-    tags={mode === 'off' ? [] : [{ text: i18n.m.libraries.experimental, tone: 'accent' }]}
-    disabledReason={targetUnavailable ? i18n.m.libraryEditor.target_needs_conversion : null}>
-    <select id="lib-{kind}-quality-mode" class="input" value={mode} onchange={(event) => setMeasureMode(kind, event.currentTarget.value as MeasureMode)}>
-      {#each measureModes as option}
-        <option value={option.value} disabled={option.value === 'target' && targetUnavailable && mode !== 'target'}>{option.label}</option>
-      {/each}
-    </select>
-  </SettingRow>
+  {@const music = kind === 'audio'}
+  <ConfigSection id="library-{kind}-quality" title={music ? i18n.m.libraryEditor.audio_quality_label : i18n.m.libraryEditor.soundtrack_quality_label}
+    description={music ? words.intro_music : words.intro_soundtrack}>
+    <SettingRow label={words.mode_label} sentence={words.mode_sentence} more={`${t(words.how, { audible: new Intl.NumberFormat(i18n.locale).format(AUDIBLE_SOUND_DIFFERENCE) })} ${music ? words.how_music : words.how_soundtrack}\n\n${words.how_refused}\n\n${words.how_search}`} stacked
+      tags={mode === 'off' ? [] : [{ text: i18n.m.libraries.experimental, tone: 'accent' }]}>
+      <ChoiceCards name="lib-{kind}-quality-mode" label={words.mode_label} choices={soundChoices(kind)} value={mode} onselect={(chosen) => setSoundCheck(kind, chosen)} />
+      {#if !music && mode !== 'off' && codec === 'copy'}<p class="callout tone-warn mt-3 text-sm" data-sound-copied>{words.copied}</p>{/if}
+    </SettingRow>
+    {#if mode === 'require' || mode === 'target'}
+      <SettingRow label={words.limit_label} sentence={mode === 'target' ? words.limit_search : words.limit_refuse} stacked>
+        {#if music}
+          <SoundLimit id="lib-audio-quality" bind:value={form.maximumAudioQualityDistance} {codec} codecLabel={codecName(codec)} {bitrate} searching={mode === 'target'}
+            invalid={verificationError === i18n.m.audio_quality.validation} errorId="lib-verification-error" />
+        {:else}
+          <SoundLimit id="lib-soundtrack-quality" bind:value={form.maximumSoundtrackQualityDistance} {codec} codecLabel={codecName(codec)} {bitrate} searching={mode === 'target'}
+            invalid={verificationError === i18n.m.soundtrack_quality.validation} errorId="lib-verification-error" />
+        {/if}
+        <!-- Surround that is kept cannot be measured, and what cannot be measured is refused. -->
+        {#if music}
+          <p class="callout tone-info mt-3 text-sm" data-music-refused>{form.downmixToStereo ? words.music_refused_downmix : words.music_refused}</p>
+        {:else if codec !== 'copy' && !form.downmixToStereo}
+          <p class="callout tone-warn mt-3 text-sm" data-surround-refused>{words.surround_refused}</p>
+        {/if}
+      </SettingRow>
+    {/if}
+  </ConfigSection>
 {/snippet}
 
 {#snippet audioPage()}
@@ -2325,11 +2311,7 @@
     </ConfigSection>
 
     {#if !isNoEncodeProfile}
-      <ConfigSection id="library-soundtrack-quality" title={i18n.m.libraryEditor.soundtrack_quality_label} description={i18n.m.soundtrack_quality.coverage_note}>
-        {@render measureRow('soundtrack', i18n.m.libraryEditor.soundtrack_quality_label, i18n.m.libraryEditor.soundtrack_quality_sentence,
-          `${i18n.m.soundtrack_quality.hint} ${i18n.m.soundtrack_quality.gate_hint} ${i18n.m.soundtrack_quality.adaptive_hint}`)}
-        {#if form.soundtrackQualityGateEnabled}{@render differenceLimit('soundtrack')}{/if}
-      </ConfigSection>
+      {@render soundCheckSection('soundtrack', soundtrackCodec, form.videoAudioBitrateKbps ?? specFor(form.ruleProfile).videoAudioBitrateKbps)}
     {/if}
   {/if}
 
@@ -2364,11 +2346,9 @@
         {@render surroundRow(false)}
         {#if musicCodec === 'opus'}{@render opusLayoutRow()}{/if}
       {/if}
-      {@render measureRow('audio', i18n.m.libraryEditor.audio_quality_label, i18n.m.libraryEditor.audio_quality_sentence,
-        `${i18n.m.audio_quality.hint} ${i18n.m.audio_quality.gate_hint} ${i18n.m.audio_quality.adaptive_hint}`)}
-      {#if form.audioQualityGateEnabled}{@render differenceLimit('audio')}{/if}
       {#if !showVideoOptions || isNoEncodeProfile}{@render qualityCheckRow()}{/if}
     </ConfigSection>
+    {@render soundCheckSection('audio', musicCodec, form.audioBitrateKbps ?? specFor(form.ruleProfile).audioBitrateKbps)}
   {/if}
   {@render verificationAlert('audio')}
 {/snippet}
@@ -2413,8 +2393,13 @@
   </ConfigSection>
 
   <ConfigSection id="library-image-quality" title={i18n.m.libraryEditor.image_quality_label} description={i18n.m.image_quality.limits}>
-    {@render measureRow('image', i18n.m.libraryEditor.image_quality_label, i18n.m.libraryEditor.image_quality_measure_sentence,
-      `${i18n.m.image_quality.report_hint} ${i18n.m.image_quality.gate_hint} ${i18n.m.image_quality.adaptive_hint}`)}
+    <SettingRow label={i18n.m.libraryEditor.image_quality_label} sentence={i18n.m.libraryEditor.image_quality_measure_sentence} controlId="lib-image-quality-mode"
+      more={`${i18n.m.image_quality.report_hint} ${i18n.m.image_quality.gate_hint} ${i18n.m.image_quality.adaptive_hint}`}
+      tags={measureMode('image') === 'off' ? [] : [{ text: i18n.m.libraries.experimental, tone: 'accent' }]}>
+      <select id="lib-image-quality-mode" class="input" value={measureMode('image')} onchange={(event) => setMeasureMode('image', event.currentTarget.value as MeasureMode)}>
+        {#each measureModes as option}<option value={option.value}>{option.label}</option>{/each}
+      </select>
+    </SettingRow>
     {#if form.imagePerceptualGateEnabled}
       <SettingRow label={i18n.m.image_quality.minimum} sentence={i18n.m.quality_first.image_scale} controlId="lib-image-quality-stop">
         <div data-quality-limit="image">
@@ -2502,10 +2487,10 @@
     </SettingRow>
     {#if showVideoOptions && !isNoEncodeProfile}
       {@render elsewhereCheck(i18n.m.libraryEditor.picture_check_label, vmafMode === 'off' ? i18n.m.libraryEditor.not_checked : t(i18n.m.libraryEditor.must_score, { target: vmafTargetLabel }), 'video', 'library-quality')}
-      {@render elsewhereCheck(i18n.m.libraryEditor.soundtrack_quality_label, measureModes.find((option) => option.value === measureMode('soundtrack'))?.label ?? '', 'audio', 'library-soundtrack-quality')}
+      {@render elsewhereCheck(i18n.m.libraryEditor.soundtrack_quality_label, soundChoiceName('soundtrack'), 'audio', 'library-soundtrack-quality')}
     {/if}
     {#if showAudioOptions}
-      {@render elsewhereCheck(i18n.m.libraryEditor.audio_quality_label, measureModes.find((option) => option.value === measureMode('audio'))?.label ?? '', 'audio', 'library-music')}
+      {@render elsewhereCheck(i18n.m.libraryEditor.audio_quality_label, soundChoiceName('audio'), 'audio', 'library-audio-quality')}
     {/if}
     {#if showVideoOptions || showAudioOptions}
       <SettingRow label={i18n.m.settings.loudness_label} sentence={i18n.m.libraryEditor.loudness_sentence} more={i18n.m.settings.loudness_hint}>
@@ -2930,12 +2915,3 @@
     <p>{i18n.m.libraries.batch_unexclude_body}</p>
   {/snippet}
 </ConfirmDialog>
-
-<style>
-  .preset-table > summary {
-    list-style: none;
-  }
-  .preset-table > summary::-webkit-details-marker {
-    display: none;
-  }
-</style>

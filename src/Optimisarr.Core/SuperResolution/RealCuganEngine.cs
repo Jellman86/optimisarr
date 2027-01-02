@@ -63,8 +63,8 @@ public sealed class RealCuganEngine : ISuperResolutionEngine
     /// <summary>
     /// Only flags the realcugan-ncnn-vulkan CLI documents are passed: input and output
     /// directories, the model directory selected by the preset, the scale, the noise level, the
-    /// device, and the PNG output format. Tuning knobs the operator has not configured (tile size,
-    /// sync gap, thread ratios, TTA) stay at the engine defaults.
+    /// device, and the PNG output format. Tuning knobs nobody has configured (tile size, sync gap,
+    /// TTA) stay at the engine defaults; <see cref="SuperResolutionThreads"/> fills in the threads.
     /// </summary>
     public IReadOnlyList<string> BuildArguments(string inputDirectory, string outputDirectory, string modelsRoot,
         SuperResolutionOptions options)

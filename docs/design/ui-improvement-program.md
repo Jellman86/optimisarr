@@ -53,7 +53,7 @@ The colour token system, safety copy, and automated test discipline are already 
 5. **Tone discipline:** blue text means clickable; passed is ink text beside a filled ok glyph (or a `tone-ok` chip); live is accent with motion or progress; amber means look; pink means failed or destructive; graphite means fact. Never colour without a glyph or word.
 6. **One accent fill per view:** reserved for the single action that advances the work. Active tabs, selected rows, and "on" states use lit fills.
 7. **Controls:** three heights (28 inline in a row, 36 default, 44 in forms/dialogs and automatically on `pointer: coarse`); four radii (pill for buttons/chips, 8 for fields, 14 for panels, 18 for dialogs).
-8. **Disclosure ladder:** always-visible sentence -> warning tag -> inline "More about this" -> child page. Dialogs inspect one item; confirmations only for destructive or bulk actions; no bottom sheets.
+8. **Disclosure ladder:** always-visible sentence -> warning tag -> "More about this" in a raised, frosted popover -> child page. Dialogs inspect one item; confirmations only for destructive or bulk actions; no bottom sheets, except that a popover of help sits along the bottom of a phone.
 9. **Motion:** three tokens, `--motion-fast` 120ms (hover/press), `--motion-base` 180ms (layout/disclosure) and `--motion-slow` 300ms (entering surfaces), with standard, enter and exit curves. Colour never fades on availability changes; nothing loops except live indicators; reduced motion keeps state without movement.
 10. **Data:** relative dates under 24 hours, absolute without seconds after; sizes always show before, after, and percent together; missing values use an accessible "not available" dash.
 
