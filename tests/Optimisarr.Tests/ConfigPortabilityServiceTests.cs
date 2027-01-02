@@ -1450,7 +1450,7 @@ public sealed class ConfigPortabilityServiceTests : IDisposable
     }
 
     [Fact]
-    public async Task Correcting_a_provider_at_the_same_address_keeps_its_key()
+    public async Task Changing_a_provider_at_the_same_address_drops_its_secret_and_names_the_entry()
     {
         await using (var db = CreateDb())
         {
@@ -1471,12 +1471,44 @@ public sealed class ConfigPortabilityServiceTests : IDisposable
             ArrConnections = [new ArrConnectionSnapshot("Manager", "Radarr", "http://manager:7878", true)]
         });
 
+        Assert.True(result.Applied);
+        Assert.Equal(["Media (Jellyfin)", "Manager (Radarr)"], result.SecretsCleared);
+        await using var restored = CreateDb();
+        var watcher = await restored.ActivityWatchers.SingleAsync();
+        Assert.Equal((ActivityWatcherType.Jellyfin, (string?)null), (watcher.Type, watcher.ApiToken));
+        var manager = await restored.ArrConnections.SingleAsync();
+        Assert.Equal((ArrConnectionType.Radarr, (string?)null), (manager.Type, manager.ApiKey));
+    }
+
+    [Fact]
+    public async Task Changing_a_provider_at_the_same_address_with_a_new_secret_restores_the_new_secret()
+    {
+        await using (var db = CreateDb())
+        {
+            db.ActivityWatchers.Add(new ActivityWatcher
+            {
+                Name = "Media", Type = ActivityWatcherType.Plex, BaseUrl = "http://media:8096", ApiToken = "old-token"
+            });
+            db.ArrConnections.Add(new ArrConnection
+            {
+                Name = "Manager", Type = ArrConnectionType.Sonarr, BaseUrl = "http://manager:7878/", ApiKey = "old-key"
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var result = await ImportAsync(EmptySnapshot() with
+        {
+            ActivityWatchers = [new ActivityWatcherSnapshot("Media", "Jellyfin", "http://media:8096", true, true, "new-token")],
+            ArrConnections = [new ArrConnectionSnapshot("Manager", "Radarr", "http://manager:7878", true, "new-key")]
+        });
+
+        Assert.True(result.Applied);
         Assert.Empty(result.SecretsCleared);
         await using var restored = CreateDb();
         var watcher = await restored.ActivityWatchers.SingleAsync();
-        Assert.Equal((ActivityWatcherType.Jellyfin, "media-token"), (watcher.Type, watcher.ApiToken));
+        Assert.Equal((ActivityWatcherType.Jellyfin, "new-token"), (watcher.Type, watcher.ApiToken));
         var manager = await restored.ArrConnections.SingleAsync();
-        Assert.Equal((ArrConnectionType.Radarr, "manager-key"), (manager.Type, manager.ApiKey));
+        Assert.Equal((ArrConnectionType.Radarr, "new-key"), (manager.Type, manager.ApiKey));
     }
 
     /// <summary>

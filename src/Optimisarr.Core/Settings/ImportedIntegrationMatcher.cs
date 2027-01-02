@@ -67,12 +67,13 @@ public static class ImportedIntegrationMatcher
     }
 
     /// <summary>
-    /// The secret to store. An entry without one keeps the stored secret only at the address it was
-    /// saved for, so a file from someone else cannot have it sent to a server of their choosing.
+    /// The secret to store. An entry without one keeps the stored secret only for the same provider
+    /// at the address it was saved for, so a file cannot send one service's credential to a
+    /// different provider or server.
     /// </summary>
     public static string? ResolveSecret(
         string? storedSecret, string? importedSecret, IntegrationIdentity saved, IntegrationIdentity imported) =>
-        importedSecret ?? (IsSameAddress(saved, imported) ? storedSecret : null);
+        importedSecret ?? (saved.Provider == imported.Provider && IsSameAddress(saved, imported) ? storedSecret : null);
 
     private static bool IsSameAddress(IntegrationIdentity saved, IntegrationIdentity imported) =>
         saved.Address.TrimEnd('/') == imported.Address.TrimEnd('/');
