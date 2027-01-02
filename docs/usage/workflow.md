@@ -60,7 +60,7 @@ The page list stays above every settings page; the page being read is filled wit
 
 For video audio that is converted, **Audio & subtitles** also offers **Soundtrack quality**,
 off by default and separate from standalone audio.
-When requiring a limit, choose **Maximum soundtrack difference** in the row below it.
+It can show you the result, refuse files that sound too different, or choose the bitrate for you.
 Reports alone do not block replacement; a configured gate needs every retained supported track
 and sample to pass. Copied audio and previews skip this assessment. Review the
 [supported tracks, sample coverage and cost](../setup/configuration.md#assess-re-encoded-video-soundtracks)

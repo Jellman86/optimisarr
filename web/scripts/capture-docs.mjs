@@ -187,7 +187,7 @@ try {
  specialJob=f.imageQualityJob;await page.route('**/api/jobs?*',route=>json(route,[f.imageQualityJob]));await page.route('**/api/jobs',route=>json(route,[f.imageQualityJob]));
  await go(`/queue/${f.imageQualityJob.id}`);await expect(page.getByRole('region',{name:'Image quality report',exact:true})).toBeVisible();await shot('image-quality-report','[aria-label="Image quality report"]')
  await go('/libraries/3/configure/audio');await expect(page.locator('[data-audio-encoding-preset]')).toBeVisible();await shot('audio-encoding-presets','[data-setting-row]:has([data-audio-encoding-preset])')
- await expect(page.locator('#lib-audio-quality-limit')).toHaveValue('0.005');await shot('audio-quality-settings','[data-setting-row]:has(#lib-audio-quality-stop)')
+ await expect(page.locator('#lib-audio-quality-limit')).toHaveValue('0.005');await shot('audio-quality-settings','#library-audio-quality')
  specialJob=f.audioGatedJob;await page.route('**/api/jobs?*',route=>json(route,[f.audioGatedJob]));await page.route('**/api/jobs',route=>json(route,[f.audioGatedJob]));
  await go(`/queue/${f.audioGatedJob.id}`);await expect(page.getByRole('region',{name:'Audio quality report',exact:true})).toContainText('Blocked');await shot('audio-gate','[aria-label="Audio quality report"]')
 
