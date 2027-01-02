@@ -91,6 +91,7 @@ public sealed class StoppingHandBackTests(ITestOutputHelper output) : IDisposabl
 
         output.WriteLine($"nativeSearch={nativeSearch}, silent={silent}: stopped in {stopwatch.Elapsed.TotalMilliseconds:F0} ms, interruptedRequests={server.InterruptedRequests}, finalState={session.Status.State}, detail={captured?.Detail ?? session.Status.Detail}");
 
+        Assert.Equal(0, server.UnreadableRequests);
         Assert.Equal(1, server.InterruptedRequests);
         Assert.DoesNotContain(statuses, status => status.State == SidecarState.Faulted);
         Assert.NotEqual(SidecarState.Faulted, session.Status.State);
@@ -149,6 +150,7 @@ public sealed class StoppingHandBackTests(ITestOutputHelper output) : IDisposabl
 
         output.WriteLine($"2 concurrent jobs (video + native audio), silent server: stopped in {stopwatch.Elapsed.TotalMilliseconds:F0} ms, interruptedRequests={server.InterruptedRequests}");
 
+        Assert.Equal(0, server.UnreadableRequests);
         Assert.Equal(2, server.InterruptedRequests);
         Assert.DoesNotContain(statuses, status => status.State == SidecarState.Faulted);
         Assert.True(stopwatch.Elapsed < TimeSpan.FromSeconds(7.5), $"2 concurrent jobs took {stopwatch.Elapsed.TotalSeconds:F2} s to stop.");
@@ -204,6 +206,7 @@ public sealed class StoppingHandBackTests(ITestOutputHelper output) : IDisposabl
         private readonly bool _silent;
         private readonly Task _accept;
         private int _interruptedRequests;
+        private int _unreadableRequests;
 
         public LocalInterruptionServer(bool silent)
         {
@@ -215,6 +218,7 @@ public sealed class StoppingHandBackTests(ITestOutputHelper output) : IDisposabl
 
         public string Address { get; }
         public int InterruptedRequests => Volatile.Read(ref _interruptedRequests);
+        public int UnreadableRequests => Volatile.Read(ref _unreadableRequests);
         public void Offer(Assignment assignment) => _assignments.Enqueue(assignment);
 
         private async Task AcceptLoopAsync()
@@ -245,9 +249,14 @@ public sealed class StoppingHandBackTests(ITestOutputHelper output) : IDisposabl
                         var line = await ReadLineAsync(stream, _shutdown.Token);
                         if (line is null) return;
                         var parts = line.Split(' ');
-                        if (parts.Length < 2) return;
+                        if (parts.Length < 2)
+                        {
+                            Interlocked.Increment(ref _unreadableRequests);
+                            return;
+                        }
                         var path = parts[1];
                         var contentLength = 0;
+                        var chunked = false;
                         while (true)
                         {
                             var header = await ReadLineAsync(stream, _shutdown.Token);
@@ -255,11 +264,19 @@ public sealed class StoppingHandBackTests(ITestOutputHelper output) : IDisposabl
                             if (header.StartsWith("Content-Length:", StringComparison.OrdinalIgnoreCase)
                                 && int.TryParse(header["Content-Length:".Length..].Trim(), out var parsed))
                                 contentLength = parsed;
+                            chunked |= header.StartsWith("Transfer-Encoding: chunked", StringComparison.OrdinalIgnoreCase);
                         }
                         if (contentLength > 0)
                         {
                             var discard = new byte[contentLength];
                             await stream.ReadExactlyAsync(discard, _shutdown.Token);
+                        }
+                        // HttpClient sends JSON in chunks. Left unread, they end the connection, and on Windows the next request with it.
+                        while (chunked)
+                        {
+                            var size = Convert.ToInt32(await ReadLineAsync(stream, _shutdown.Token), 16);
+                            await stream.ReadExactlyAsync(new byte[size + 2], _shutdown.Token);
+                            chunked = size > 0;
                         }
 
                         if (path.EndsWith("/interrupted", StringComparison.Ordinal))
