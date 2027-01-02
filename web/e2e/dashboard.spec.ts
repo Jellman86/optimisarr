@@ -310,7 +310,9 @@ test('an empty queue reads as idle, not as a problem', async ({ page }) => {
 
   await page.goto('/#/')
 
-  await expect(page.getByText('Idle', { exact: true })).toBeVisible()
+  // An idle worker says so too, as soon as the worker list has loaded.
+  await expect(page.locator('[data-fleet-doing]').first()).toHaveText('Idle')
+  await expect(page.getByRole('region', { name: 'State' }).getByText('Idle', { exact: true })).toBeVisible()
   await expect(page.getByText('Nothing is waiting on a decision from you.')).toBeVisible()
 })
 
