@@ -1602,7 +1602,7 @@ async function handleCentre(page: Page, slider: Locator): Promise<number> {
   await slider.scrollIntoViewIfNeeded()
   const box = (await slider.boundingBox())!
   const clip = { x: Math.floor(box.x), y: Math.floor(box.y), width: Math.ceil(box.width) + 1, height: Math.ceil(box.height) }
-  const picture = (await page.screenshot({ clip, animations: 'disabled' })).toString('base64')
+  const picture = (await page.screenshot({ clip, animations: 'disabled', scale: 'css' })).toString('base64')
   return clip.x + await slider.evaluate(async (input, base64) => {
     const bitmap = await createImageBitmap(new Blob([Uint8Array.from(atob(base64), c => c.charCodeAt(0))], { type: 'image/png' }))
     const canvas = new OffscreenCanvas(bitmap.width, bitmap.height).getContext('2d')!
@@ -1610,7 +1610,8 @@ async function handleCentre(page: Page, slider: Locator): Promise<number> {
     const accent = fill(getComputedStyle(input).getPropertyValue('--accent-fill'))
     canvas.drawImage(bitmap, 0, 0)
     const { data, width, height } = canvas.getImageData(0, 0, bitmap.width, bitmap.height)
-    const row = Math.floor(height / 2)
+    // Just above the track: Firefox colours the track up to the handle in the same accent.
+    const row = Math.floor(height / 2) - 5
     const coloured = Array.from({ length: width }, (_, x) => x)
       .filter(x => [0, 1, 2].every(c => Math.abs(data[(row * width + x) * 4 + c] - accent[c]) < 12))
     return (coloured[0] + coloured.at(-1)! + 1) / 2

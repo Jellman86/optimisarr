@@ -993,6 +993,7 @@ p {
     background: var(--accent-fill);
   }
   .range::-moz-range-thumb {
+    box-sizing: border-box;
     height: var(--range-thumb);
     width: var(--range-thumb);
     border-radius: 9999px;
