@@ -46,6 +46,8 @@ internal sealed class FakeWorkerServer(byte[] source, string sourceHash) : HttpM
     public readonly Dictionary<string, int> Away = [];
     /// <summary>What a proxy says in the server's place, with no code of the server's own.</summary>
     public HttpStatusCode AwayStatus = HttpStatusCode.BadGateway;
+    /// <summary>Set when the refusal is the server's own, which carries a code.</summary>
+    public string? AwayCode;
     /// <summary>Whether a hand-back was answered.</summary>
     public bool Released;
     /// <summary>What an answered hand-back is told. 409 is a lease the server has already ended.</summary>
@@ -83,7 +85,11 @@ internal sealed class FakeWorkerServer(byte[] source, string sourceHash) : HttpM
         Calls.Add($"{request.Method} {path}");
         if (IsAway(path))
         {
-            return Task.FromResult(new HttpResponseMessage(AwayStatus) { Content = new StringContent("404 page not found") });
+            return Task.FromResult(new HttpResponseMessage(AwayStatus)
+            {
+                Content = AwayCode is null ? new StringContent("404 page not found")
+                    : new StringContent($$"""{"code":"{{AwayCode}}","error":"Refused."}""", Encoding.UTF8, "application/json"),
+            });
         }
         if (path.EndsWith("/release", StringComparison.Ordinal) && request.Content is not null)
         {
@@ -208,6 +214,9 @@ internal sealed class FakeMeasuringTranscoder(
     /// <summary>How long an encode takes, so a test can outlast a lease renewal interval.</summary>
     public TimeSpan EncodeTakes { get; init; }
 
+    /// <summary>Runs as each FFmpeg starts.</summary>
+    public Action? Starting { get; init; }
+
     public long? SizeBudgetExceededAtBytes { get; init; }
     public OutputSizeBudget? LastSizeBudget { get; private set; }
 
@@ -222,6 +231,7 @@ internal sealed class FakeMeasuringTranscoder(
         Arguments = arguments;
         AllRuns.Add(arguments);
         Executables.Add(ffmpeg);
+        Starting?.Invoke();
         encodedSeconds?.Report(12.5);
 
         if (EncodeTakes > TimeSpan.Zero)

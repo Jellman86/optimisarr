@@ -625,8 +625,8 @@ public sealed class SidecarClient(HttpClient http, JobLogSpool? log = null, Devi
                 if (response.IsSuccessStatusCode || response.StatusCode is HttpStatusCode.BadRequest or HttpStatusCode.RequestEntityTooLarge)
                     // Lines the server cannot read will be no better next time, and must not hold up the rest.
                     Log.Sent(batch);
-                else if (response.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.Gone
-                    || response.StatusCode == HttpStatusCode.Forbidden && await CodeAsync(response, bounded.Token) == "worker.lease.notHolder")
+                // Only in the server's own words: a proxy has an answer of its own while the server behind it restarts.
+                else if (await CodeAsync(response, bounded.Token) is "worker.lease.notFound" or "worker.lease.notHolder" or "worker.log.closed")
                     Log.Discard(batch.LeaseId);
                 else return;
             }
@@ -657,7 +657,9 @@ public sealed class SidecarClient(HttpClient http, JobLogSpool? log = null, Devi
                 using var response = await http.SendAsync(request, bounded.Token);
                 if (response.IsSuccessStatusCode || response.StatusCode is HttpStatusCode.BadRequest or HttpStatusCode.RequestEntityTooLarge)
                     DeviceLog.Sent(batch);
-                else if (response.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.MethodNotAllowed)
+                // An older server without this address answers 405 with an empty body. A 404 or any body can come from a proxy.
+                else if (response.StatusCode == HttpStatusCode.MethodNotAllowed
+                    && (await response.Content.ReadAsByteArrayAsync(bounded.Token)).Length == 0)
                 {
                     DeviceLog.MarkUnsupported();
                     return;
@@ -677,12 +679,19 @@ public sealed class SidecarClient(HttpClient http, JobLogSpool? log = null, Devi
         response.StatusCode == HttpStatusCode.NotFound && await CodeAsync(response, cancellationToken) == "worker.lease.notFound";
 
     /// <summary>
-    /// Whether the same request may be answered a little later: the server was away, or a proxy in front of
-    /// it answered in its place. The server's own 404 carries a code and is final.
+    /// Whether the same request may be answered a little later: the server was away, a proxy in front of it
+    /// answered in its place, or another operation there has the file for a moment. The server's own 404
+    /// carries a code and is final.
     /// </summary>
     internal static async Task<bool> MayPassAsync(HttpResponseMessage response, CancellationToken cancellationToken) =>
-        ServerRetry.MayPass(response.StatusCode)
-        && (response.StatusCode != HttpStatusCode.NotFound || await CodeAsync(response, cancellationToken) is null);
+        response.StatusCode == HttpStatusCode.Conflict
+            ? await CodeAsync(response, cancellationToken) == "dedupe.reserved"
+            : ServerRetry.MayPass(response.StatusCode)
+                && (response.StatusCode != HttpStatusCode.NotFound || await CodeAsync(response, cancellationToken) is null);
+
+    /// <summary>Whether a refused part of a candidate means that the server holds more or less of it than this worker thought.</summary>
+    internal static async Task<bool> UploadMovedAsync(HttpResponseMessage response, CancellationToken cancellationToken) =>
+        await CodeAsync(response, cancellationToken) is "worker.result.offsetMismatch" or "worker.result.uploadChanged";
 
     private static async Task<string?> CodeAsync(HttpResponseMessage response, CancellationToken cancellationToken)
     {

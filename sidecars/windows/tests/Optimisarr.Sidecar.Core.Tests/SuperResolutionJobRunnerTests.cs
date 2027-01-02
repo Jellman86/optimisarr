@@ -192,7 +192,9 @@ public sealed class SuperResolutionJobRunnerTests : IDisposable
     {
         using var stop = new CancellationTokenSource();
         var started = Path.Combine(_root, "engine", "models", "behaviour-started");
-        var running = RunAsync(engine: "hang", token: stop.Token);
+        var bytes = Encoding.UTF8.GetBytes("20 64 48");
+        var server = new FakeWorkerServer(bytes, Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes)).ToLowerInvariant());
+        var running = RunAsync(engine: "hang", server: server, token: stop.Token);
         while (!File.Exists(started))
         {
             Assert.False(running.IsCompleted, "The job ended before its engine started.");
@@ -204,6 +206,29 @@ public sealed class SuperResolutionJobRunnerTests : IDisposable
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => running);
         Assert.Throws<ArgumentException>(() => System.Diagnostics.Process.GetProcessById(engine));
+        Assert.Single(server.Calls, call => call.EndsWith("/interrupted", StringComparison.Ordinal));
+        Assert.DoesNotContain(server.Calls, call => call.EndsWith("/release", StringComparison.Ordinal));
+        AssertNothingLeft();
+    }
+
+    [Fact]
+    public async Task An_upscale_that_fails_as_the_worker_stops_is_not_a_failure_of_the_file()
+    {
+        // Ctrl+C and a Windows shutdown reach the engine as well, so a failure can come back first.
+        using var stop = new CancellationTokenSource();
+        var bytes = Encoding.UTF8.GetBytes("20 64 48");
+        var server = new FakeWorkerServer(bytes, Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes)).ToLowerInvariant());
+        var asked = 0;
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => RunAsync(change: EightPicturesAtATime, server: server, token: stop.Token, free: () =>
+        {
+            if (++asked == 1) return long.MaxValue;
+            stop.Cancel();
+            return 0;
+        }));
+
+        Assert.Single(server.Calls, call => call.EndsWith("/interrupted", StringComparison.Ordinal));
+        Assert.DoesNotContain(server.Calls, call => call.EndsWith("/release", StringComparison.Ordinal));
         AssertNothingLeft();
     }
 

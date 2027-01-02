@@ -532,8 +532,16 @@ public sealed class AssignmentShapeTests
         }
     }
 
-    [Fact]
-    public async Task Device_log_shipping_backs_off_silently_against_an_older_server()
+    [Theory]
+    // An older server without this address answers 405 with an empty body.
+    [InlineData(HttpStatusCode.MethodNotAllowed, "", false)]
+    // What proxies say while the server behind them restarts, including an empty 404.
+    [InlineData(HttpStatusCode.NotFound, "", true)]
+    [InlineData(HttpStatusCode.NotFound, "<html><body><h1>404 Not Found</h1></body></html>", true)]
+    [InlineData(HttpStatusCode.NotFound, "404 page not found\n", true)]
+    [InlineData(HttpStatusCode.MethodNotAllowed, "<html><body><h1>405 Not Allowed</h1></body></html>", true)]
+    [InlineData(HttpStatusCode.BadGateway, "", true)]
+    public async Task Device_log_shipping_stops_only_for_a_server_that_has_no_such_address(HttpStatusCode status, string body, bool stillWanted)
     {
         var dir = Path.Combine(Path.GetTempPath(), "optimisarr-devlog-404-" + Guid.NewGuid().ToString("N"));
         try
@@ -546,7 +554,7 @@ public sealed class AssignmentShapeTests
             var handler = new MultiStepHandler((_, _) =>
             {
                 calls++;
-                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound));
+                return Task.FromResult(new HttpResponseMessage(status) { Content = new StringContent(body) });
             });
 
             var client = new SidecarClient(new HttpClient(handler), deviceLog: deviceLog);
@@ -554,8 +562,9 @@ public sealed class AssignmentShapeTests
             await client.SendDeviceLogAsync(pairing, TimeSpan.FromSeconds(5), CancellationToken.None);
             await client.SendDeviceLogAsync(pairing, TimeSpan.FromSeconds(5), CancellationToken.None);
 
-            Assert.Equal(1, calls);
-            Assert.False(deviceLog.Wanted);
+            Assert.Equal(stillWanted ? 2 : 1, calls);
+            Assert.Equal(stillWanted, deviceLog.Wanted);
+            Assert.Equal(stillWanted, deviceLog.Next() is not null);
         }
         finally
         {

@@ -32,6 +32,9 @@ public sealed class JobTransfer(
     /// <summary>How much is sent per request. Small enough that a dropped connection costs little.</summary>
     private const int ChunkBytes = 8 * 1024 * 1024;
 
+    /// <summary>How often the server may send this worker back without holding more than it ever did.</summary>
+    private const int MaximumStalls = 3;
+
     private readonly TimeSpan _retryPause = retryPause ?? ServerRetry.DefaultPause;
     private readonly TimeSpan _retryLimit = retryLimit ?? Optimisarr.Core.Workers.WorkerLease.Duration;
     /// <summary>
@@ -229,6 +232,8 @@ public sealed class JobTransfer(
             if (offset > 0) JobLogWriter.Say("transfer", $"Carrying on from the {LogText.Size(offset)} the server already has");
             file.Seek(offset, SeekOrigin.Begin);
             var buffer = new byte[ChunkBytes];
+            var furthest = offset;
+            var stalls = 0;
 
             while (offset < total)
             {
@@ -276,6 +281,13 @@ public sealed class JobTransfer(
                                 recoverable: true);
                         }
 
+                        // Every other conflict is about the job and not about how much has arrived, so asking
+                        // where to carry on would only send the same part again.
+                        if (response.StatusCode == HttpStatusCode.Conflict && !await SidecarClient.UploadMovedAsync(response, cancellationToken))
+                        {
+                            throw new SidecarException("Delivering the candidate failed (HTTP 409).", recoverable: false);
+                        }
+
                         return response.StatusCode;
                     },
                     cancellationToken);
@@ -289,6 +301,19 @@ public sealed class JobTransfer(
                     offset = await RetryingAsync("Sending",
                         () => HeldBytesAsync(pairing, leaseId, () => ++resumeStorageFailures, () => resumeStorageFailures = 0, cancellationToken),
                         cancellationToken);
+                    if (offset > furthest)
+                    {
+                        (furthest, stalls) = (offset, 0);
+                    }
+                    else if (++stalls >= MaximumStalls)
+                    {
+                        throw new SidecarException(
+                            $"The server holds {LogText.Size(offset)} of the candidate and keeps refusing the next part (HTTP 409).", recoverable: false);
+                    }
+                    else
+                    {
+                        await Task.Delay(_retryPause, cancellationToken);
+                    }
                     file.Seek(offset, SeekOrigin.Begin);
                     continue;
                 }

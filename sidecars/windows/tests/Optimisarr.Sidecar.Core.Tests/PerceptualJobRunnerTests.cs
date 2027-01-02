@@ -223,8 +223,12 @@ public sealed class PerceptualJobRunnerTests : IDisposable
         var assignment = PerceptualJobFixture.Assignment(); using var server = new Server(assignment) { InterruptionStatus = HttpStatusCode.ServiceUnavailable };
         using var cancellation = new CancellationTokenSource();
         var tools = new NativeTools(Tool) { Measuring = _ => cancellation.Cancel() };
-        await Assert.ThrowsAsync<HttpRequestException>(() => Runner(server, tools, new()).RunAsync(
-            new("https://server.example", "secret", 1), assignment, cancellation.Token));
+        var outcome = await Runner(server, tools, new()).RunAsync(
+            new("https://server.example", "secret", 1), assignment, cancellation.Token);
+        Assert.False(outcome.Delivered);
+        Assert.False(outcome.CapacityBlocked);
+        Assert.DoesNotContain("acknowledged", outcome.Detail, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("lease ends", outcome.Detail, StringComparison.OrdinalIgnoreCase);
         Assert.Equal("interrupted", server.ReturnedVia);
         Assert.False(server.ReturnTokenWasCancelled);
         Assert.DoesNotContain(Directory.GetDirectories(_root), path => Path.GetFileName(path) != NativeScratchWorkspace.ControlDirectoryName);

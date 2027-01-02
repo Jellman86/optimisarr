@@ -144,7 +144,7 @@ Remove the now-unused top-level `sidecar-work:` volume too. Match `uid` and `gid
 `PUID` and `PGID`. The 8 GiB limit is an example capacity, not a recommended size for all media.
 Leave RAM for the host, FFmpeg, verification and every concurrent source/candidate pair.
 
-The worker requires at least twice the source size free before downloading. When it runs more than
+The worker requires at least one and a half times the source size free before downloading. When it runs more than
 one job at a time, each job also holds its estimate in free space and free memory until it ends, and
 one that does not fit beside the others is handed back. If the container's free memory cannot be read,
 those jobs are all handed back and the worker's log says so: run one job at a time, or put `/work` on
