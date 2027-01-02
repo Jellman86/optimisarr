@@ -8,7 +8,7 @@ import { codecName, encodesVideo, optionalChecks, presetChanges, presetName, sum
 const balanced: RuleProfileSpec = {
   profile: 'ConservativeHevc', codec: 'hevc', container: 'mp4', crf: 24, hdrHandling: 'Exclude',
   videoAudioCodec: 'aac', videoAudioBitrateKbps: 160, audioTargetCodec: 'aac', audioBitrateKbps: 128, downmixToStereo: false,
-  minFileSizeBytes: 200 * 1024 * 1024,
+  minFileSizeBytes: 200 * 1024 * 1024, skipsEfficientSources: true,
 }
 const context: SummaryContext = { m: en, locale: 'en', preset: balanced, retentionDays: 30, dryRun: false }
 
@@ -51,6 +51,12 @@ test('the files line names every skip rule that is on', () => {
   assert.match(text, /hardlinked files/)
   assert.match(text, /vp9 and av1 files/)
   assert.match(text, /This library is switched off, so nothing is scanned or queued\.$/)
+})
+
+test('a preset that tries files that are already small does not claim to skip them', () => {
+  const files = (preset: RuleProfileSpec) => summariseLibrary(library({ skipEfficientSources: true }), { ...context, preset }).find((entry) => entry.topic === 'files')!.text
+  assert.match(files(balanced), /already small for their picture/)
+  assert.doesNotMatch(files({ ...balanced, skipsEfficientSources: false }), /already small for their picture/)
 })
 
 test('the size the server goes by is named, for the files it applies to', () => {
@@ -134,7 +140,7 @@ test('no-encode modes say nothing is re-encoded and never claim a quality target
   assert.doesNotMatch(line('checks', { ruleProfile: 'RemuxCleanup' }).text, /picture quality/)
 })
 
-const remuxPreset: RuleProfileSpec = { ...balanced, profile: 'RemuxCleanup', codec: null, container: 'mkv', crf: null, hdrHandling: 'Preserve', videoAudioCodec: null, minFileSizeBytes: 0 }
+const remuxPreset: RuleProfileSpec = { ...balanced, profile: 'RemuxCleanup', codec: null, container: 'mkv', crf: null, hdrHandling: 'Preserve', videoAudioCodec: null, minFileSizeBytes: 0, skipsEfficientSources: false }
 
 test('a clean-up library still says the files it skips by HDR and by height', () => {
   const remux = { ruleProfile: 'RemuxCleanup' }

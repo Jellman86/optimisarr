@@ -7,7 +7,7 @@ Do this once manually before enabling automation.
 Dashboard -> Libraries -> Inventory -> Preview -> Queue -> Quarantine -> Automation
 ```
 
-Keep **Dry-run mode** on for the first pass. Dry-run lets Optimisarr scan,
+Keep **Lock replacing (dry-run)** on for the first pass. Dry-run lets Optimisarr scan,
 transcode, and verify, but it refuses actions that would move or purge originals.
 
 Screenshots in this guide use fabricated dummy media created for documentation.
@@ -268,7 +268,7 @@ side-by-side **Compare files** panel when the saved output still exists in its t
 ![Side-by-side Compare files panel on Job details for a completed save-elsewhere job](../images/optimisarr-job-compare-dark.png)
 
 Failed outputs remain under `/work` long enough to inspect. **Settings → Files & safety →
-Replacement and cleanup → Cleanup retention** controls when the timed sweep removes
+Replacement and cleanup → Keep replaced originals** controls when the timed sweep removes
 their scratch files; the failure report and FFmpeg log remain in Optimisarr. The
 same panel shows the space currently eligible for cleanup. Use **Clean up now** to
 run the saved policy immediately after reviewing the failed-work/quarantine

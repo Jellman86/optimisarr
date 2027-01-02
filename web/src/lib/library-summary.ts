@@ -193,7 +193,7 @@ function filesLine(library: SaveLibrary, { m, locale, preset, counts }: SummaryC
         ? fill(s.skip_same_codec_under, { codec, size: formatSize(library.reencodeSameCodecAboveBytes) })
         : fill(s.skip_same_codec, { codec }))
     }
-    if (library.skipEfficientSources) skips.push(s.skip_efficient)
+    if (library.skipEfficientSources && preset?.skipsEfficientSources !== false) skips.push(s.skip_efficient)
   }
   // The HDR choice applies to a clean-up as well as a re-encode; only track clean-up ignores it.
   if (video && library.ruleProfile !== 'TrackCleanup' && effectiveHdr(library, preset) === 'Exclude') skips.push(s.skip_hdr)

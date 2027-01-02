@@ -1,6 +1,6 @@
 <script lang="ts">
   import { tick, untrack } from 'svelte'
-  import { api, newLibraryDefaults, type Candidate, type Exclusion, type Library, type LibraryAccess, type LibraryOptions, type RuleProfileSpec, type SaveLibrary, type TargetFolderCheck, type WorkPlacement } from '../api'
+  import { api, newLibraryDefaults, type Candidate, type Exclusion, type Library, type LibraryAccess, type LibraryOptions, type RuleProfileSpec, type SaveLibrary, type SuperResolutionQualityCheck, type TargetFolderCheck, type WorkPlacement } from '../api'
   import { i18n, mediaTypeLabel, plural, t } from '../i18n/i18n.svelte'
   import { formatAbsoluteDateTime, formatDateTime } from '../format'
   import { router } from '../stores/ui.svelte'
@@ -38,6 +38,7 @@
   import { codecName, presetChanges, presetName, summariseLibrary, trackSavingApplies, vmafLevelName, vmafLevels, type SummaryTopic } from '../library-summary'
   import { SUGGESTED_IMAGE_SCORE, isUnderUsualQuality, ssimCanRefuseResizing, usualImageQuality, usualImageQualityForSsim } from '../image-limits'
   import { AUDIBLE_SOUND_DIFFERENCE, SUGGESTED_SOUND_LIMIT } from '../sound-limits'
+  import { scaleName } from '../upscale-choices'
   import { encoderFamily, encoderIgnores, encoderName, type EncoderSetting } from '../encoder-support'
 
   let libraries = $state<Library[]>([])
@@ -1505,6 +1506,18 @@
     return form.soundtrackQualityGateEnabled || limit == null || (limit >= 0 && limit <= 1) ? limit : null
   }
 
+  const upscaleModels = $derived<ChoiceCard<string>[]>([
+    { value: 'realesrgan-x4plus', label: 'Real-ESRGAN x4plus', description: i18n.m.libraries.super_resolution_model_live },
+    { value: 'realesr-animevideov3', label: 'Real-ESRGAN animevideov3', description: i18n.m.libraries.super_resolution_model_video },
+    { value: 'realesrgan-x4plus-anime', label: 'Real-ESRGAN x4plus anime', description: i18n.m.libraries.super_resolution_model_drawn },
+    { value: '', label: 'Real-CUGAN', description: i18n.m.libraries.super_resolution_model_cugan },
+  ])
+  const upscaleChecks = $derived<ChoiceCard<SuperResolutionQualityCheck>[]>([
+    { value: 'BrokenFramesOnly', label: i18n.m.libraries.super_resolution_quality_broken, description: i18n.m.libraries.super_resolution_quality_broken_desc },
+    { value: 'FullGate', label: i18n.m.libraries.super_resolution_quality_full, description: i18n.m.libraries.super_resolution_quality_full_desc },
+    { value: 'Off', label: i18n.m.libraries.super_resolution_quality_off, description: i18n.m.libraries.super_resolution_quality_off_desc },
+  ])
+
   /** Only animevideov3 offers a choice of scale; the other Real-ESRGAN models are fixed 4x networks. */
   function chooseSuperResolutionModel(model: string) {
     form.superResolutionModel = model || null
@@ -1797,8 +1810,9 @@
     {#if showVideoOptions && !isNoEncodeProfile}
       <!-- Skip sources already so efficiently encoded that re-encoding won't shrink them. On by
            default; the size-saving check still protects the original either way. -->
-      <SettingRow label={i18n.m.libraries.skip_efficient_label} sentence={i18n.m.libraries.skip_efficient_hint} more={i18n.m.libraries.skip_efficient_tip}>
-        <Toggle bare bind:checked={form.skipEfficientSources} label={i18n.m.libraries.skip_efficient_label} />
+      <SettingRow label={i18n.m.libraries.skip_efficient_label} sentence={i18n.m.libraries.skip_efficient_hint} more={i18n.m.libraries.skip_efficient_tip}
+        disabledReason={presetRaw?.skipsEfficientSources === false ? i18n.m.libraries.skip_efficient_av1 : null}>
+        <Toggle bare bind:checked={form.skipEfficientSources} disabled={presetRaw?.skipsEfficientSources === false} label={i18n.m.libraries.skip_efficient_label} />
       </SettingRow>
       <!-- Capture oversized files that already match the target codec (e.g. huge HEVC remuxes
            under an HEVC target). Off by default; the size-saving check still protects the original. -->
@@ -1973,6 +1987,7 @@
             <option value="fixed-checked">{i18n.m.libraryEditor.quality_how_fixed_checked}</option>
             <option value="fixed-unchecked">{i18n.m.libraryEditor.quality_how_fixed_unchecked}</option>
           </select>
+          {#if qualityMode === 'fixed-unchecked'}<p class="mt-2 text-sm text-ink-3" data-quality-unchecked>{i18n.m.libraryEditor.quality_unchecked_note}</p>{/if}
         </SettingRow>
 
         <SettingRow label={i18n.m.libraryEditor.target_label} sentence={i18n.m.libraryEditor.target_sentence} more={i18n.m.settings.vmaf_hint} controlId="lib-vmaf-policy"
@@ -2158,35 +2173,25 @@
            disabled, with where to turn it on; a saved choice is kept unchanged. -->
       <ConfigSection id="library-super-resolution" title={i18n.m.libraries.super_resolution_section} description={i18n.m.libraries.super_resolution_section_desc}>
         <SettingRow label={i18n.m.libraries.super_resolution_label} sentence={i18n.m.libraryEditor.upscale_sentence}
-          more={`${i18n.m.libraries.super_resolution_tip} ${i18n.m.libraries.super_resolution_hint}`}
+          more={i18n.m.libraries.super_resolution_tip}
           tags={form.superResolutionEnabled && superResolutionOn ? pictureChanged : []}
           disabledReason={superResolutionOn ? null : i18n.m.libraryEditor.upscale_off_reason}
           reasonLink={superResolutionOn ? null : settingsLink('super-resolution', i18n.m.settings.room_super_resolution)}>
           <Toggle bare bind:checked={form.superResolutionEnabled} label={i18n.m.libraries.super_resolution_label} disabled={!superResolutionOn} />
         </SettingRow>
         {#if superResolutionOn && form.superResolutionEnabled}
-          <SettingRow label={i18n.m.libraries.super_resolution_model} sentence={i18n.m.libraries.super_resolution_model_tip} controlId="library-sr-model">
-            <select id="library-sr-model" class="input" value={form.superResolutionModel ?? ''} onchange={event => chooseSuperResolutionModel(event.currentTarget.value)}>
-              <option value="">{i18n.m.libraries.super_resolution_model_cugan}</option>
-              <option value="realesrgan-x4plus">{i18n.m.libraries.super_resolution_model_live}</option>
-              <option value="realesrgan-x4plus-anime">{i18n.m.libraries.super_resolution_model_drawn}</option>
-              <option value="realesr-animevideov3">{i18n.m.libraries.super_resolution_model_video}</option>
-            </select>
-            {#if form.superResolutionModel === 'realesr-animevideov3'}
-              <label class="label mt-3" for="library-sr-scale">{i18n.m.libraries.super_resolution_scale}</label>
-              <select id="library-sr-scale" class="input" bind:value={form.superResolutionScale}>
-                <option value={2}>{i18n.m.settings.sr_scale_2}</option>
-                <option value={3}>{i18n.m.settings.sr_scale_3}</option>
-                <option value={4}>{i18n.m.settings.sr_scale_4}</option>
-              </select>
-            {/if}
+          <SettingRow label={i18n.m.libraries.super_resolution_model} sentence={i18n.m.libraries.super_resolution_model_tip} stacked>
+            <ChoiceCards name="library-sr-model" label={i18n.m.libraries.super_resolution_model} choices={upscaleModels} value={form.superResolutionModel ?? ''} onselect={chooseSuperResolutionModel} />
           </SettingRow>
-          <SettingRow label={i18n.m.libraries.super_resolution_quality} sentence={i18n.m.libraries.super_resolution_review_note} more={i18n.m.libraries.super_resolution_quality_tip} controlId="library-sr-quality">
-            <select id="library-sr-quality" class="input" bind:value={form.superResolutionQualityCheck}>
-              <option value="BrokenFramesOnly">{i18n.m.libraries.super_resolution_quality_broken}</option>
-              <option value="FullGate">{i18n.m.libraries.super_resolution_quality_full}</option>
-              <option value="Off">{i18n.m.libraries.super_resolution_quality_off}</option>
-            </select>
+          {#if form.superResolutionModel === 'realesr-animevideov3'}
+            <SettingRow label={i18n.m.libraries.super_resolution_scale} sentence={i18n.m.settings.sr_scale_hint} controlId="library-sr-scale">
+              <select id="library-sr-scale" class="input" bind:value={form.superResolutionScale}>
+                {#each [2, 3, 4] as scale (scale)}<option value={scale}>{scaleName(scale)}</option>{/each}
+              </select>
+            </SettingRow>
+          {/if}
+          <SettingRow label={i18n.m.libraries.super_resolution_quality} sentence={i18n.m.libraries.super_resolution_review_note} more={i18n.m.libraries.super_resolution_quality_tip} stacked>
+            <ChoiceCards name="library-sr-quality" label={i18n.m.libraries.super_resolution_quality} choices={upscaleChecks} value={form.superResolutionQualityCheck ?? 'BrokenFramesOnly'} onselect={(check) => (form.superResolutionQualityCheck = check)} />
           </SettingRow>
         {/if}
       </ConfigSection>
@@ -2566,7 +2571,7 @@
 {/snippet}
 
 {#snippet schedulePage()}
-  <ConfigSection id="library-automation" title={i18n.m.libraryEditor.schedule_title} description={i18n.m.libraryEditor.schedule_intro}>
+  <ConfigSection id="library-automation" title={i18n.m.libraryEditor.schedule_title} description={t(i18n.m.libraryEditor.schedule_intro, { setting: i18n.m.libraries.auto_optimise_label })}>
     <SettingRow label={i18n.m.libraries.auto_optimise_label} sentence={i18n.m.libraryEditor.auto_sentence} more={i18n.m.libraries.auto_optimise_hint}>
       <Toggle bare bind:checked={form.autoEnqueueEnabled} label={i18n.m.libraries.auto_optimise_label} />
     </SettingRow>

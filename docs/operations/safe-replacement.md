@@ -102,14 +102,16 @@ list and the trade-offs.
 **Quarantine is a recovery window, not another check.** It keeps the original so that you can put it
 back. Nothing in Quarantine inspects the replacement again, and a file that has sat there for a month
 is no more proven than it was on the first day. The window closes when you approve the entry or when
-**Cleanup retention** expires. After that Optimisarr cannot restore the original.
+the number of days in **Keep replaced originals** has passed. After that Optimisarr cannot restore the
+original.
 
 If you use workers you do not fully control:
 
 - Set the [admin token](../setup/configuration.md#admin-token) first. Without it, a worker can call
   the server's own controls, including replacement, whatever else you choose below.
 - Leave automatic replacement off, and compare the two files before you approve anything.
-- Leave **Cleanup retention** at `0`, its default, so that originals are not removed on a timer.
+- Leave **Keep replaced originals** at **Until I approve each one**, its default, so that originals are
+  not removed on a timer.
 - Use **Only on this server** for libraries where you want every measurement taken here.
 - Keep an independent backup.
 
@@ -120,7 +122,7 @@ existing retention checks. Sampled evidence does not guarantee unassessed sectio
 See [soundtrack controls and limits](../setup/configuration.md#assess-re-encoded-video-soundtracks).
 Strict soundtrack assessment requires protocol 14 and full-verification contract 3 and stays on the worker.
 
-Dry-run mode is global. When enabled in **Settings → Files & safety → Replacement and cleanup**, Optimisarr
+**Lock replacing (dry-run)** is global. When it is on in **Settings → Files & safety → Replacement and cleanup**, Optimisarr
 still scans, queues, transcodes, and verifies, but replacement and quarantine
 purge actions are refused. Verified outputs stop at **Ready to replace** so you
 can review the exact work that would have been applied. The timed cleanup may
@@ -153,10 +155,11 @@ replacement remains available for another rollback attempt.
 - **Approve** permanently deletes a quarantined original. Do this only after
   reviewing the replacement.
 
-The **Cleanup retention** setting applies to both quarantined originals and failed
-outputs under `/work`. Every six hours, and once at startup, expired files are
-removed. Failed-job reports and FFmpeg logs remain after their scratch output is
-deleted. A value of `0` disables timed deletion for both. **Clean up now** previews
+The **Keep replaced originals** setting applies to both quarantined originals and failed
+outputs under `/work`. With **For a number of days**, expired files are removed every six
+hours, and once at startup. Failed-job reports and FFmpeg logs remain after their scratch
+output is deleted. With **Until I approve each one** nothing is deleted on a timer: a failed
+output stays until you remove its job. **Clean up now** previews
 the eligible files and bytes, then runs the same policy after confirmation. It does
 not purge quarantined originals in dry-run mode or remove files inside the retention
 window.

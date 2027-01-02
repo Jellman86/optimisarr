@@ -66,7 +66,7 @@ subtitle conversion to Matroska requires protocol 4. MP4 timing corrections and 
 VideoToolbox encodes, which always set one; an older Mac worker keeps receiving work for its other
 encoders. AMD AMF encodes require
 protocol 16; an older worker that proved AMF keeps receiving work for its other encoders.
-Software AV1 encodes with **Stronger adaptive quantisation** on require protocol 19.
+Software AV1 encodes with **Extra care for dark and flat areas** on require protocol 19.
 [AI super-resolution](super-resolution.md#on-a-remote-worker) requires protocol 18 on Windows or Linux. Unsupported commands are
 held before a lease is issued, rather than sent to the worker to fail.
 
@@ -138,14 +138,14 @@ still-image quality-first jobs.
 | **Here or on a worker** | Either the container or a compatible worker can claim the job. |
 | **Only on this server** | Encode on the container. |
 | **Prefer a worker** | Give an online, non-draining worker first opportunity, then allow the container after up to ten minutes. The waiting window starts when the job becomes eligible to run, not when it was queued. |
-| **Only on workers** | Wait for a compatible worker; do not fall back to a local encode. |
+| **Only on workers** | Wait for a compatible worker; do not fall back to a local encode. Music converted to AAC, deinterlacing and noise reduction still run on the container. Clean-ups without a re-encode, and images whose quality Optimisarr does not choose, cannot go to a worker, so they wait until you choose another setting. |
 
 ![Schedule & replace page showing all four work-placement choices](../images/optimisarr-library-automation-dark.png)
 
 Turning **Remote workers** off makes placement fall back to the container, including libraries
 saved as **Only on workers**. Keep remote workers enabled to enforce worker-only placement.
 Automation windows, pause rules, capability requirements, and disk checks still apply. Remuxes and
-disposable audio/image comparisons remain local. Eligible video previews and Personal quality check
+disposable audio/image comparisons are never sent to a worker. Eligible video previews and Personal quality check
 samples can run on workers; compatible workers can also run audio/image quality-first jobs.
 
 Queue shows separate capacity for video work, audio/images, sidecar evidence checks, safe

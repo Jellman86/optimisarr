@@ -36,7 +36,7 @@ Built for **Plex**, **Jellyfin**, **Emby**, **Sonarr**, **Radarr**, and **Immich
 ## Why Optimisarr?
 
 - **No blind replacements.** Every output must pass configured decode, frame-count, timing, stream-retention, size-saving, and perceptual quality checks (VMAF for video, Zimtohrli for audio and soundtracks, SSIM and SSIMULACRA2 for still images) before the original is touched.
-- **Quarantine and rollback by default.** Fresh installations start in **Dry-run mode**. When replacement runs, Optimisarr moves the original into Quarantine first so you can compare and roll back, or optionally write optimised copies to a separate folder without touching the library at all.
+- **Quarantine and rollback by default.** Fresh installations start with **Lock replacing (dry-run)** on. When replacement runs, Optimisarr moves the original into Quarantine first so you can compare and roll back, or optionally write optimised copies to a separate folder without touching the library at all.
 - **Automatic per-title quality tuning.** Adaptive VMAF tests bounded early, middle, and late samples before the full encode to pick the smallest encoder setting that still meets your visual target, rather than guessing one fixed CRF or CQ for every title.
 - **Playback-aware and import-aware.** Processing pauses automatically while Plex, Jellyfin, or Emby has active streams (showing who is watching what), and respects active Sonarr and Radarr imports.
 - **One coordinator, optional multi-OS workers.** Run everything inside one Docker or Unraid container, or pair native macOS, Windows, and Linux sidecars to offload encoding and strict verification to idle desktops and GPUs without sharing your media folders.
@@ -122,7 +122,7 @@ Wait for readiness, then open `http://localhost:8787`:
 curl -fsS http://localhost:8787/api/ready
 ```
 
-A fresh installation opens a resumable five-step setup that verifies mounted paths, free space, filesystem boundaries, permissions, and media tools, starts in **Dry-run mode**, and finishes with **Try one file** so you can inspect a result before anything enters the queue. Completing setup never starts a job.
+A fresh installation opens a resumable five-step setup that verifies mounted paths, free space, filesystem boundaries, permissions, and media tools, starts with **Lock replacing (dry-run)** on, and finishes with **Try one file** so you can inspect a result before anything enters the queue. Completing setup never starts a job.
 
 Ready-to-edit Compose files are included for every runtime:
 
@@ -137,7 +137,7 @@ Do not expose port `8787` directly to the internet; place Optimisarr behind an a
 
 ## Hardware acceleration (GPU)
 
-The container ships with bundled **jellyfin-ffmpeg** (NVENC, VA-API, and Intel iHD/oneVPL userspace drivers) plus a pinned static FFmpeg with **libvmaf** for perceptual video verification. Choose your policy under **Settings → Encoding → Queue → Encoder mode** (**Auto** by default). **Settings → System → Tools** confirms every GPU encoder with a real test encode rather than guessing from device files, and hardware decoding (**NVDEC**, **QSV**, **VA-API**) is enabled by default with automatic CPU-decode fallback. Live GPU usage in the Queue detail view uses unprivileged reads (`nvidia-smi` or per-process DRM `fdinfo`), so no extra container capabilities are required.
+The container ships with bundled **jellyfin-ffmpeg** (NVENC, VA-API, and Intel iHD/oneVPL userspace drivers) plus a pinned static FFmpeg with **libvmaf** for perceptual video verification. Choose your policy under **Settings → Encoding → Queue → What does the encoding** (**Automatic** by default). **Settings → System → Tools** confirms every GPU encoder with a real test encode rather than guessing from device files, and hardware decoding (**NVDEC**, **QSV**, **VA-API**) is enabled by default with automatic CPU-decode fallback. Live GPU usage in the Queue detail view uses unprivileged reads (`nvidia-smi` or per-process DRM `fdinfo`), so no extra container capabilities are required.
 
 - **NVIDIA (NVENC / NVDEC):** install the [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/install-guide.html), pass `--gpus all`, and set `NVIDIA_DRIVER_CAPABILITIES=compute,video,utility` (`video` exposes NVENC/NVDEC; without it FFmpeg fails to load `libnvidia-encode.so.1`).
 - **Intel (QSV / VA-API) and AMD (VA-API):** map `/dev/dri` and add the container to the host `render` group:
@@ -154,7 +154,7 @@ See the [hardware acceleration guide](docs/setup/hardware-acceleration.md) and t
 ## Frequently asked questions
 
 **Does Optimisarr delete my original files?**
-No. Fresh installs start in **Dry-run mode**. Even after you enable replacement, Optimisarr verifies the new file first and moves the original into Quarantine so you can compare and roll back until you approve purge or your configured retention window expires. You can also save optimised files to a separate folder and leave your library untouched.
+No. Fresh installs start with **Lock replacing (dry-run)** on. Even after you unlock replacing, Optimisarr verifies the new file first and moves the original into Quarantine so you can compare and roll back until you approve purge or your configured retention window expires. You can also save optimised files to a separate folder and leave your library untouched.
 
 **How is Optimisarr different from a typical FFmpeg batch transcoder?**
 Optimisarr treats verification and rollback as the default path, not an optional plugin. It probes real encoder support before advertising GPUs, runs adaptive per-title VMAF search so complex titles are not crushed by a blind fixed CRF, checks audio loudness/clipping/Zimtohrli and image SSIM/SSIMULACRA2, pauses when someone is watching Plex/Jellyfin/Emby, and lets you pair Mac, Windows, and Linux sidecars without mounting your media share on worker machines.
