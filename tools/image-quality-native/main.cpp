@@ -129,12 +129,41 @@ void ApplyOrientation(jxl::extras::PackedPixelFile& ppf, uint16_t orientation) {
     ppf.info.orientation = JXL_ORIENT_IDENTITY;
 }
 
-// libjxl names a tone curve only when it matches one of its own exactly. Ordinary curves miss:
+// libjxl names a tone curve only when it matches one of its own closely. Ordinary curves miss:
 // the Display P3 profile in years of iPhone photos rounds its sRGB curve, and monitor profiles
 // carry measured gamma tables. Half the signal is at least an eighth of the light on any of them
 // (gamma 3 or less), against a twelfth for HLG and a hundredth for PQ, which stay refused.
-bool HasUnnamedSdrCurve(const std::vector<uint8_t>& icc) {
+bool IsSdrCurve(const cmsToneCurve* curve) {
     constexpr cmsFloat32Number kLeastSdrLightAtHalfSignal = 0.125f;
+    constexpr cmsFloat32Number kEndTolerance = 0.02f;
+    if (curve == nullptr) return false;
+    const auto light = [curve](cmsFloat32Number signal) { return cmsEvalToneCurveFloat(curve, signal); };
+    // A flat, clipped or upside-down curve gives different pixels the same colour, so a ruined
+    // candidate could score as a perfect one.
+    return std::abs(light(0.0f)) <= kEndTolerance && std::abs(light(1.0f) - 1.0f) <= kEndTolerance
+        && light(0.25f) > light(0.0f) && light(0.5f) > light(0.25f)
+        && light(0.75f) > light(0.5f) && light(1.0f) > light(0.75f)
+        && light(0.5f) >= kLeastSdrLightAtHalfSignal;
+}
+
+// The three primaries must add up to the white of the profile connection space. When they do
+// not, every colour is dimmed or inverted and the score would hide the damage.
+bool PrimariesAddUpToWhite(cmsHPROFILE profile) {
+    constexpr double kTolerance = 0.05;
+    cmsCIEXYZ white{0, 0, 0};
+    for (const auto tag : {cmsSigRedColorantTag, cmsSigGreenColorantTag, cmsSigBlueColorantTag}) {
+        const auto* primary = static_cast<const cmsCIEXYZ*>(cmsReadTag(profile, tag));
+        if (primary == nullptr) return false;
+        white.X += primary->X;
+        white.Y += primary->Y;
+        white.Z += primary->Z;
+    }
+    const auto* expected = cmsD50_XYZ();
+    return std::abs(white.X - expected->X) <= kTolerance && std::abs(white.Y - expected->Y) <= kTolerance
+        && std::abs(white.Z - expected->Z) <= kTolerance;
+}
+
+bool HasUnnamedSdrCurve(const std::vector<uint8_t>& icc) {
     const std::unique_ptr<void, decltype(&cmsCloseProfile)> profile(
         cmsOpenProfileFromMem(icc.data(), static_cast<cmsUInt32Number>(icc.size())), cmsCloseProfile);
     if (!profile) return false;
@@ -143,13 +172,14 @@ bool HasUnnamedSdrCurve(const std::vector<uint8_t>& icc) {
     for (const auto tag : {cmsSigAToB0Tag, cmsSigAToB1Tag, cmsSigAToB2Tag, cmsSigDToB0Tag, cmsSigDToB1Tag,
                            cmsSigDToB2Tag, cmsSigDToB3Tag, kCicpTag})
         if (cmsIsTag(profile.get(), tag)) return false;
-    const std::vector<cmsTagSignature> curves = cmsGetColorSpace(profile.get()) == cmsSigGrayData
-        ? std::vector<cmsTagSignature>{cmsSigGrayTRCTag}
-        : std::vector<cmsTagSignature>{cmsSigRedTRCTag, cmsSigGreenTRCTag, cmsSigBlueTRCTag};
-    return std::all_of(curves.begin(), curves.end(), [&](cmsTagSignature tag) {
-        const auto* curve = static_cast<const cmsToneCurve*>(cmsReadTag(profile.get(), tag));
-        return curve != nullptr && cmsEvalToneCurveFloat(curve, 0.5f) >= kLeastSdrLightAtHalfSignal;
-    });
+    const auto has_sdr_curve = [&](cmsTagSignature tag) {
+        return IsSdrCurve(static_cast<const cmsToneCurve*>(cmsReadTag(profile.get(), tag)));
+    };
+    // A grey curve gives lightness, not light, when the profile connects through Lab.
+    if (cmsGetColorSpace(profile.get()) == cmsSigGrayData)
+        return cmsGetPCS(profile.get()) == cmsSigXYZData && has_sdr_curve(cmsSigGrayTRCTag);
+    return PrimariesAddUpToWhite(profile.get()) && has_sdr_curve(cmsSigRedTRCTag)
+        && has_sdr_curve(cmsSigGreenTRCTag) && has_sdr_curve(cmsSigBlueTRCTag);
 }
 
 bool IsQualifiedSdrProfile(const jxl::ColorEncoding& color, const std::vector<uint8_t>& icc) {
