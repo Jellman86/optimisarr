@@ -1,4 +1,4 @@
-import { expect, test, type Page, type Route } from '@playwright/test'
+import { expect, test, type Locator, type Page, type Route } from '@playwright/test'
 import AxeBuilder from '@axe-core/playwright'
 
 const library = {
@@ -1595,6 +1595,45 @@ for (const width of [375, 1440]) {
       await test.info().attach('Audio encoding presets', { body: await control.screenshot(), contentType: 'image/png' })
     })
   }
+}
+
+/** Where a slider's handle is drawn. The browser places it itself, so only its pixels say where it is. */
+async function handleCentre(page: Page, slider: Locator): Promise<number> {
+  await slider.scrollIntoViewIfNeeded()
+  const box = (await slider.boundingBox())!
+  const clip = { x: Math.floor(box.x), y: Math.floor(box.y), width: Math.ceil(box.width) + 1, height: Math.ceil(box.height) }
+  const picture = (await page.screenshot({ clip, animations: 'disabled' })).toString('base64')
+  return clip.x + await slider.evaluate(async (input, base64) => {
+    const bitmap = await createImageBitmap(new Blob([Uint8Array.from(atob(base64), c => c.charCodeAt(0))], { type: 'image/png' }))
+    const canvas = new OffscreenCanvas(bitmap.width, bitmap.height).getContext('2d')!
+    const fill = (colour: string) => { canvas.fillStyle = colour; canvas.fillRect(0, 0, 1, 1); return canvas.getImageData(0, 0, 1, 1).data }
+    const accent = fill(getComputedStyle(input).getPropertyValue('--accent-fill'))
+    canvas.drawImage(bitmap, 0, 0)
+    const { data, width, height } = canvas.getImageData(0, 0, bitmap.width, bitmap.height)
+    const row = Math.floor(height / 2)
+    const coloured = Array.from({ length: width }, (_, x) => x)
+      .filter(x => [0, 1, 2].every(c => Math.abs(data[(row * width + x) * 4 + c] - accent[c]) < 12))
+    return (coloured[0] + coloured.at(-1)! + 1) / 2
+  }, picture)
+}
+
+for (const width of [375, 1440]) {
+  test(`the audio bitrate handle sits over the dot of every stop at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 1100 })
+    await page.addInitScript(() => localStorage.setItem('optimisarr.theme', 'dark'))
+    await mockLibraries(page, { ...library, mediaType: 'Music' })
+    await page.goto('/#/libraries/1/configure/audio')
+    const control = page.locator('[data-audio-encoding-preset]')
+    const slider = control.getByRole('slider', { name: 'Audio encoding quality', exact: true })
+    for (const stop of ['Default', 'Space saver', 'Balanced', 'High', 'Very high', 'Custom']) {
+      const button = control.getByRole('button', { name: stop, exact: true })
+      await button.click()
+      await expect(button).toHaveAttribute('aria-pressed', 'true')
+      const dot = (await button.locator('span').first().boundingBox())!
+      const handle = await handleCentre(page, slider)
+      expect(Math.abs(handle - (dot.x + dot.width / 2)), `${stop}: how far the handle is from its dot`).toBeLessThanOrEqual(1)
+    }
+  })
 }
 
 for (const width of [375, 1440]) {
