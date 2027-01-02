@@ -58,33 +58,37 @@
     if (wrapper.matches(':hover, :focus-within')) place()
   }
 
-  // Listens on the window, because help opened by pointing at it does not have the focus.
+  // Listens on the window, because help opened by pointing at it does not have the focus. This press
+  // is used up here, so it doesn't also close the dialog below or clear the search box in use.
   function dismissOnEscape(event: KeyboardEvent) {
-    if (event.key === 'Escape' && wrapper.matches(':hover')) dismissed = true
+    if (event.key !== 'Escape' || dismissed || !wrapper.matches(':hover')) return
+    event.preventDefault()
+    event.stopPropagation()
+    dismissed = true
+    if (document.activeElement instanceof HTMLElement && wrapper.contains(document.activeElement)) document.activeElement.blur()
   }
 
   $effect(() => {
     const options = { capture: true, passive: true }
     window.addEventListener('scroll', placeWhileOpen, options)
     window.addEventListener('resize', placeWhileOpen, options)
-    window.addEventListener('keydown', dismissOnEscape, options)
+    window.addEventListener('keydown', dismissOnEscape, { capture: true })
     return () => {
       window.removeEventListener('scroll', placeWhileOpen, options)
       window.removeEventListener('resize', placeWhileOpen, options)
-      window.removeEventListener('keydown', dismissOnEscape, options)
+      window.removeEventListener('keydown', dismissOnEscape, { capture: true })
     }
   })
 </script>
 
 <!-- Negative margin preserves the compact visual rhythm while the real button supplies a
      44 × 44 px pointer target around the deliberately small information glyph. -->
-<span bind:this={wrapper} class="group relative -m-[15px] inline-flex align-middle {cls}">
+<span bind:this={wrapper} role="presentation" onpointerenter={show} onpointerleave={() => (dismissed = false)} class="group relative -m-[15px] inline-flex align-middle {cls}">
   <button
     type="button"
     class="inline-flex h-11 w-11 items-center justify-center rounded-full text-ink-4 transition-colors hover:text-ink-2 focus-visible:text-accent focus-ring-inset"
     aria-label={accessibleLabel}
     aria-describedby={tooltipId}
-    onpointerenter={show}
     onfocus={show}
     onpointerdown={(e) => {
       openAtPress = e.pointerType !== 'mouse' && document.activeElement === e.currentTarget

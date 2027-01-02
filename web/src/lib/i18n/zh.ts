@@ -1377,7 +1377,7 @@ export const zh: Messages = {
     subtitle: "适用于每个媒体库的全局选项。",
     remote_workers: "远程工作节点",
     worker_verification: "工作节点检查自己编码的文件",
-    worker_verification_hint: "本服务器会审核它们的结果并作出决定。缺少结果时，作业失败。关闭后由本服务器自行检查，但仍会使用工作节点发来的画面评分（VMAF）。",
+    worker_verification_hint: "本服务器会审核它们的结果并作出决定。缺少结果时，作业失败。关闭后由本服务器自行检查视频，但仍会使用工作节点发来的画面评分（VMAF）。由工作节点选择质量的音乐和照片始终由工作节点检查。",
     remote_workers_hint: "让您已配对的其他电脑进行编码。只有本服务器会替换文件。",
     name: "名称",
     type: "类型",

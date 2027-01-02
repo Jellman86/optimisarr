@@ -1478,7 +1478,7 @@ export const pl: Messages = {
     subtitle: 'Globalne opcje obowiązujące we wszystkich bibliotekach.',
     remote_workers: 'Zdalne węzły robocze',
     worker_verification: "Węzły sprawdzają to, co kodują",
-    worker_verification_hint: "Ten serwer przegląda ich wyniki i decyduje. Jeśli brakuje wyniku, zadanie się nie powiedzie. Wyłącz, aby ten serwer sam wykonywał kontrole. Nadal korzysta z ocen obrazu (VMAF) przesłanych przez węzeł.",
+    worker_verification_hint: "Ten serwer przegląda ich wyniki i decyduje. Jeśli brakuje wyniku, zadanie się nie powiedzie. Wyłącz, aby ten serwer sam sprawdzał filmy. Nadal korzysta z ocen obrazu (VMAF) przesłanych przez węzeł. Muzykę i zdjęcia, których jakość wybrał węzeł, zawsze sprawdza węzeł.",
     remote_workers_hint: "Pozwala kodować innym sparowanym komputerom. Pliki zastępuje zawsze tylko ten serwer.",
     name: 'Nazwa',
     type: 'Typ',

@@ -1401,7 +1401,7 @@ settings: {
 subtitle: 'Opciones globales que se aplican en todas las bibliotecas.',
 remote_workers: 'Workers remotos',
     worker_verification: "Los workers comprueban lo que codifican",
-    worker_verification_hint: "Este servidor revisa sus resultados y decide. Si falta un resultado, el trabajo falla. Desactívalo para que este servidor haga las comprobaciones. Seguirá usando las puntuaciones de imagen (VMAF) que envíe un worker.",
+    worker_verification_hint: "Este servidor revisa sus resultados y decide. Si falta un resultado, el trabajo falla. Desactívalo para que este servidor compruebe los vídeos. Seguirá usando las puntuaciones de imagen (VMAF) que envíe un worker. La música y las fotos cuya calidad haya elegido un worker las comprueba siempre el worker.",
 remote_workers_hint: "Permite que otros ordenadores que hayas emparejado hagan la codificación. Solo este servidor reemplaza archivos.",
 name: 'Nombre',
 type: 'Tipo',

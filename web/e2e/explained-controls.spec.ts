@@ -41,6 +41,42 @@ test('help opened by pointing at it closes with Escape, and opens again the next
   await expect(tip).toBeVisible()
 })
 
+test('Escape closes the help first, and only then reaches what is under it', async ({ page }) => {
+  await mockApp(page)
+  await page.goto('/#/queue')
+  const search = page.getByRole('searchbox').first()
+  await search.fill('lumen')
+  const strip = page.getByRole('region', { name: 'State', exact: true })
+  await strip.getByRole('button', { name: 'More information' }).hover()
+  await expect(strip.getByRole('tooltip')).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(strip.getByRole('tooltip')).toBeHidden()
+  await expect(search).toHaveValue('lumen')
+  await page.keyboard.press('Escape')
+  await expect(search).toHaveValue('')
+})
+
+test('help stays closed when the pointer rests where the text overlapped its icon', async ({ page }) => {
+  await mockApp(page)
+  await page.goto('/#/queue')
+  const strip = page.getByRole('region', { name: 'State', exact: true })
+  const tip = strip.getByRole('tooltip')
+  await strip.getByRole('button', { name: 'More information' }).hover()
+  await expect(tip).toBeVisible()
+  const button = (await strip.getByRole('button', { name: 'More information' }).boundingBox())!
+  const text = (await tip.boundingBox())!
+  const top = Math.max(button.y, text.y), bottom = Math.min(button.y + button.height, text.y + text.height)
+  expect(bottom - top, 'the text overlaps the icon').toBeGreaterThan(2)
+  const x = Math.max(button.x, text.x) + 10
+  await page.mouse.move(x, (top + bottom) / 2, { steps: 4 })
+  await expect(tip).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(tip).toBeHidden()
+  await page.mouse.move(x + 1, (top + bottom) / 2)
+  await page.waitForTimeout(300)
+  await expect(tip).toBeHidden()
+})
+
 test('queue housekeeping explains each clear, and a disabled retry says why', async ({ page }) => {
   await mockApp(page)
   await page.goto('/#/queue')

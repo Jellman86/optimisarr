@@ -2139,10 +2139,64 @@ test('leaving audio untouched after asking for a chosen bitrate says what to cha
 })
 
 test('a clean-up library is not held back by a soundtrack choice it does not show', async ({ page }) => {
-  await mockLibraries(page, { ...library, videoAudioCodec: 'aac', soundtrackQualityGateEnabled: true, adaptiveSoundtrackQuality: true, maximumSoundtrackQualityDistance: 0.002 })
+  // Following the preset, audio is converted by an encoding profile and left untouched by a clean-up.
+  await mockLibraries(page, { ...library, videoAudioCodec: null, soundtrackQualityGateEnabled: true, adaptiveSoundtrackQuality: true, maximumSoundtrackQualityDistance: 0.002 })
   await page.goto('/#/libraries/1/configure/video')
   await remuxMode(page).check()
   await expect(page.getByRole('button', { name: 'Save', exact: true })).toBeEnabled()
+})
+
+test('a soundtrack limit typed wrong does not stop a library that no longer converts anything', async ({ page }) => {
+  await mockLibraries(page, { ...library, videoAudioCodec: 'aac', soundtrackQualityGateEnabled: true, maximumSoundtrackQualityDistance: 0.002 })
+  await page.goto('/#/libraries/1/configure/audio')
+  const check = page.locator('#library-soundtrack-quality')
+  await check.getByRole('button', { name: 'Custom', exact: true }).click()
+  await check.getByRole('spinbutton', { name: 'Custom', exact: true }).fill('2')
+  await expect(page.locator('#lib-verification-error')).toBeVisible()
+  await pageTab(page, 'Video').click()
+  await remuxMode(page).check()
+  const saved = savedRequest(page)
+  await page.getByRole('button', { name: 'Save', exact: true }).click()
+  // The check and its last possible limit are kept for the day the library converts again.
+  expect((await saved).postDataJSON()).toMatchObject({ ruleProfile: 'RemuxCleanup', soundtrackQualityGateEnabled: true, maximumSoundtrackQualityDistance: 0.002 })
+})
+
+for (const [name, stored, type, kept] of [
+  ['image quality', { imageQuality: 85 }, async (page: Page) => page.locator('#lib-image-quality').fill('0'), { imageQuality: 85 }],
+  ['a picture score', { imagePerceptualGateEnabled: true, minimumImagePerceptualScore: 85 }, async (page: Page) => {
+    await photoPage(page).check.getByRole('button', { name: 'Custom', exact: true }).click()
+    await photoPage(page).check.getByRole('spinbutton', { name: 'Custom', exact: true }).fill('150')
+  }, { imagePerceptualGateEnabled: true, minimumImagePerceptualScore: 85 }],
+  ['the older picture check', { imageQualityGateEnabled: true, minimumImageSsim: 0.9 }, async (page: Page) => {
+    await pageTab(page, 'Checks').click()
+    await page.locator('#lib-image-ssim').fill('2')
+  }, { imageQualityGateEnabled: true, minimumImageSsim: 0.9 }],
+] as const) {
+  test(`${name} typed wrong does not stop a mixed library that changes to cleaning up tracks`, async ({ page }) => {
+    await mockLibraries(page, { ...library, mediaType: 'Other', reencodeLossyImages: true, keepAudioLanguages: 'eng', ...stored })
+    await page.goto('/#/libraries/1/configure/images')
+    await type(page)
+    await expect(page.locator('#lib-verification-error')).toBeVisible()
+    await pageTab(page, 'Video').click()
+    await page.getByRole('radio', { name: /Only remove unwanted audio/ }).check()
+    const saved = savedRequest(page)
+    await page.getByRole('button', { name: 'Save', exact: true }).click()
+    expect((await saved).postDataJSON()).toMatchObject({ ruleProfile: 'TrackCleanup', ...kept })
+  })
+}
+
+test('a number typed wrong before its check is switched off does not stop the save, and an empty box is not a zero', async ({ page }) => {
+  await mockLibraries(page, { ...library, audioLoudnessGateEnabled: true, maxLoudnessDriftLufs: 1, audioClippingGateEnabled: true, maxTruePeakDbtp: -1 })
+  await page.goto('/#/libraries/1/configure/checks')
+  await page.locator('#lib-true-peak').fill('')
+  await expect(page.locator('#lib-verification-error')).toBeVisible()
+  await row(page, 'No new distortion on loud sounds').getByRole('checkbox').uncheck()
+  await page.locator('#lib-loudness-drift').fill('-3')
+  await expect(page.locator('#lib-verification-error')).toBeVisible()
+  await row(page, 'Loudness must stay the same').getByRole('checkbox').uncheck()
+  const saved = savedRequest(page)
+  await page.getByRole('button', { name: 'Save', exact: true }).click()
+  expect((await saved).postDataJSON()).toMatchObject({ audioLoudnessGateEnabled: false, maxLoudnessDriftLufs: 1, audioClippingGateEnabled: false, maxTruePeakDbtp: -1 })
 })
 
 test('choosing a music bitrate for each file keeps its limit across pages, and stepping back keeps the check', async ({ page }) => {
