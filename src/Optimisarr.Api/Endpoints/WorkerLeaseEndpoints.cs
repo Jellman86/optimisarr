@@ -1467,6 +1467,10 @@ internal static class WorkerLeaseEndpoints
             HttpRequest http,
             SettingsStore settings,
             OptimisarrDbContext db,
+            FileOperationClaims claims,
+            IHostEnvironment environment,
+            QueueDispatcher dispatcher,
+            WorkerUploadOptions uploadOptions,
             CancellationToken cancellationToken) =>
         {
             var result = await MutateLeaseAsync(leaseId, http, settings, db, cancellationToken,
@@ -1483,6 +1487,10 @@ internal static class WorkerLeaseEndpoints
             if (result is IStatusCodeHttpResult { StatusCode: StatusCodes.Status204NoContent })
             {
                 WorkerResultEndpoints.ClearStorageRefusals(leaseId);
+                await WorkerResultEndpoints.TryCleanupReleasedStagingAsync(
+                    db, claims, environment, leaseId, cancellationToken,
+                    dispatcher.IsWorkDirectoryReserved,
+                    uploadOptions.ReleaseCleanupLockTimeout);
             }
             return result;
         })

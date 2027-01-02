@@ -1887,6 +1887,88 @@ public sealed partial class WorkerResultUploadTests
         }
     }
 
+    [Fact]
+    public async Task Interrupted_handback_cleans_up_unsealed_partial_staging_and_requeues_job()
+    {
+        await EnableRemoteWorkers();
+        using var worker = await PairWorker("Interrupted cleanup");
+        await QueueAJob();
+        var (leaseId, _) = await ClaimAndFetch(worker);
+        var (final, staging) = await DeliveryPathsAsync(leaseId);
+
+        (await worker.SendAsync(Chunk(leaseId, CandidateBytes[..512], 0))).EnsureSuccessStatusCode();
+        Assert.True(File.Exists(staging));
+        Assert.Equal(512, new FileInfo(staging).Length);
+
+        using var handback = await worker.PostAsync($"/api/workers/leases/{leaseId}/interrupted", null);
+        Assert.Equal(HttpStatusCode.NoContent, handback.StatusCode);
+        Assert.False(File.Exists(staging));
+        Assert.False(File.Exists(final));
+
+        using var scope = _api.Services.CreateScope();
+        var lease = await scope.ServiceProvider.GetRequiredService<OptimisarrDbContext>()
+            .JobLeases.AsNoTracking().Include(l => l.Job).SingleAsync(l => l.Id == Guid.Parse(leaseId));
+        Assert.Equal(LeaseState.Released, lease.State);
+        Assert.Equal(LeaseEndReason.WorkerInterrupted, lease.EndReason);
+        Assert.Equal(JobStatus.Queued, lease.Job!.Status);
+        Assert.Null(lease.ResultUploadPath);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Interrupted_handback_never_removes_sealed_or_reserved_staging(bool sealedUpload)
+    {
+        await EnableRemoteWorkers();
+        using var worker = await PairWorker(sealedUpload ? "Interrupted sealed" : "Interrupted reserved");
+        await QueueAJob();
+        var (leaseId, _) = await ClaimAndFetch(worker);
+        var (_, staging) = await DeliveryPathsAsync(leaseId);
+        var stagedBytes = sealedUpload ? CandidateBytes : CandidateBytes[..512];
+
+        (await worker.SendAsync(Chunk(leaseId, stagedBytes, 0))).EnsureSuccessStatusCode();
+        Assert.True(File.Exists(staging));
+
+        IDisposable? reservation = null;
+        try
+        {
+            if (sealedUpload)
+            {
+                using var sealScope = _api.Services.CreateScope();
+                var db = sealScope.ServiceProvider.GetRequiredService<OptimisarrDbContext>();
+                var lease = await db.JobLeases.SingleAsync(l => l.Id == Guid.Parse(leaseId));
+                lease.ResultUploadSealedBytes = stagedBytes.Length;
+                await db.SaveChangesAsync();
+            }
+            else
+            {
+                var claims = _api.Services.GetRequiredService<FileOperationClaims>();
+                reservation = claims.TryAcquire(FileOperationClaims.Keys(int.MaxValue, staging));
+                Assert.NotNull(reservation);
+            }
+
+            using var handback = await worker.PostAsync($"/api/workers/leases/{leaseId}/interrupted", null);
+            Assert.Equal(HttpStatusCode.NoContent, handback.StatusCode);
+            Assert.True(File.Exists(staging));
+            Assert.Equal(stagedBytes, await File.ReadAllBytesAsync(staging));
+
+            using var checkScope = _api.Services.CreateScope();
+            var checkedLease = await checkScope.ServiceProvider.GetRequiredService<OptimisarrDbContext>()
+                .JobLeases.AsNoTracking().SingleAsync(l => l.Id == Guid.Parse(leaseId));
+            Assert.Equal(LeaseState.Released, checkedLease.State);
+            Assert.Equal(LeaseEndReason.WorkerInterrupted, checkedLease.EndReason);
+            Assert.Equal(staging, checkedLease.ResultUploadPath);
+            if (sealedUpload)
+            {
+                Assert.Equal(stagedBytes.Length, checkedLease.ResultUploadSealedBytes);
+            }
+        }
+        finally
+        {
+            reservation?.Dispose();
+        }
+    }
+
     private sealed class BlockingStream(TaskCompletionSource entered, Task release) : Stream
     {
         public override bool CanRead => true;
