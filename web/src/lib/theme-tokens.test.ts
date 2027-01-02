@@ -362,3 +362,13 @@ for (const [drift, { budget, count }] of Object.entries(budgets)) {
     )
   })
 }
+
+// Found in Chrome 112, which has no popovers: the explanation floated out of its row, off the screen.
+test('a browser without popovers shows a longer explanation in its place on the page', () => {
+  const css = readFileSync(join(root, 'app.css'), 'utf8')
+  const supported = css.indexOf('@supports selector(:popover-open) {')
+  const unsupported = css.indexOf('@supports not selector(:popover-open) {')
+  const rules = [...css.matchAll(/\.more-popover\b[^{;]*\{/g)].map((rule) => rule.index)
+  assert.ok(supported > 0 && unsupported > supported && rules.length > 1)
+  assert.ok(rules[0] > supported, 'the raised pane is styled outside the popover check')
+})

@@ -1,7 +1,7 @@
 <script lang="ts">
   // A longer explanation, in a raised panel beside its button. It opens over the page, so nothing
-  // on it moves. The browser closes it on Escape or a press outside, and puts
-  // focus back on the button.
+  // on it moves. The browser closes it on Escape, which puts focus back on the button, or on a
+  // press outside, which leaves focus where the press was.
   import type { Snippet } from 'svelte'
   import Icon from './Icon.svelte'
   import { i18n } from '../i18n/i18n.svelte'
