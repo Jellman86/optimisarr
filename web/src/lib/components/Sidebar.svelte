@@ -189,7 +189,7 @@
 
   <!-- One foot: theme, language, shortcuts, about, collapse. Ghost buttons, no strips, no rules. -->
   <div class="flex shrink-0 items-center gap-1 px-2.5 pt-2 pb-3.5 {railCollapsed ? 'flex-col' : 'justify-between'}">
-    <button class="btn btn-ghost px-2" onclick={() => theme.toggle()} title={i18n.m.nav.toggle_theme} aria-label={i18n.m.nav.toggle_theme} aria-describedby="sidebar-theme-mode">
+    <button class="btn btn-ghost btn-icon" onclick={() => theme.toggle()} title={i18n.m.nav.toggle_theme} aria-label={i18n.m.nav.toggle_theme} aria-describedby="sidebar-theme-mode">
       <Icon name={theme.icon} class="h-5 w-5" />
         <span id="sidebar-theme-mode" class="sr-only">{i18n.m.nav[`theme_${theme.mode}`]}</span>
     </button>
@@ -201,7 +201,7 @@
       </button>
     {/if}
     <button
-      class="btn btn-ghost px-2"
+      class="btn btn-ghost btn-icon"
       onclick={() => {
         router.go('/settings/about')
         layout.closeMobile()

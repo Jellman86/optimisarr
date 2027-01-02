@@ -363,7 +363,7 @@ function imagesLine(library: SaveLibrary, { m }: SummaryContext): SummaryLine {
 export function optionalChecks(library: SaveLibrary): { key: string; on: boolean; phrase: (s: Messages['librarySummary']) => string }[] {
   const video = isVideoLibrary(library.mediaType)
   const audio = isAudioLibrary(library.mediaType)
-  const image = isImageLibrary(library.mediaType)
+  const image = isImageLibrary(library.mediaType) && library.ruleProfile !== 'TrackCleanup'
   const checks: ReturnType<typeof optionalChecks> = []
   if (video || audio) checks.push({ key: 'audio', on: library.requireAudioRetained, phrase: (s) => s.check_audio })
   if (video) checks.push({ key: 'subtitles', on: library.requireSubtitlesRetained, phrase: (s) => s.check_subtitles })

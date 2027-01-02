@@ -165,7 +165,7 @@ workers it keeps being tried, and each try uses the GPU for as long as the last.
 attempts keep saying the working space ran out, give the worker more room or remove the job.
 
 **Checks.** The worker only makes the file. The server measures and checks every upscale itself, even when
-**Verify entirely on the sidecar** is on, so allow for that work on the server. The original stays where
+**Workers check what they encode** is on, so allow for that work on the server. The original stays where
 it is until the result passes and you accept it.
 
 **If the worker stops.** Its programs are ended with it, and it clears the leftover pictures when it next
