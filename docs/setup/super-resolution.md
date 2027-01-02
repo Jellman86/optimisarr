@@ -54,20 +54,21 @@ means for one minute of 24 fps video:
 
 | Engine and model | Upscale | Intel Arrow Lake integrated GPU | NVIDIA RTX 4070 |
 |---|---|---|---|
-| Real-CUGAN `mixed` | 1080p, 2× | about 6 s (2.5 hours) | not measured |
+| Real-CUGAN `mixed` | 1080p, 2× | about 6 s (2.5 hours) | about 0.3 s (8 minutes) |
+| Real-ESRGAN `animevideov3` | 1080p, 2× | not measured | about 0.2 s (4 minutes) |
 | Real-ESRGAN `animevideov3` | 720p, 2× | about 2.5 s (1 hour) | about 1.2 s (30 minutes) |
 | Real-ESRGAN `animevideov3` | 720p, 4× | about 3.5 s (1.5 hours) | about 1.3 s (30 minutes) |
 | Real-ESRGAN `x4plus anime` | 720p, 4× | about 21 s (8 hours) | about 2.7 s (1 hour) |
 | Real-ESRGAN `x4plus` | 720p, 4× | about 66 s (26 hours) | about 7 s (3 hours) |
 
-The Real-ESRGAN figures come from short runs on synthetic frames, with the engine started for each
-run, so treat them as a guide. Time grows with the source's size. `x4plus` is impractical on an
+The 1080p figures for the RTX 4070 come from whole 17-second film clips, from reading to encoding, on
+a PC with 16 processor threads. The other Real-ESRGAN figures come from short runs on synthetic
+frames, with the engine started for each run, so they look slower than a real film. Treat them all as a guide. Time grows with the source's size. `x4plus` is impractical on an
 integrated GPU for anything but short files. Plan for long jobs, and try a short file first.
 
-Reading, upscaling and encoding run at the same time, so the GPU does not wait for the other two. The
-engine also saves its pictures on half of the processor threads (at least two, at most eight), because
-compressing a 4K picture takes a processor core about half a second. Results larger than 4K use fewer, to
-limit memory. A queue CPU limit counts here too.
+Compressing a 4K picture takes a processor core about half a second, so the engine saves its pictures on
+half of the processor threads (at least two, at most eight). Results larger than 4K use fewer, to limit
+memory. A queue CPU limit counts here too.
 
 ## Turn it on
 
@@ -152,7 +153,7 @@ that also deinterlaces or reduces noise still does all of its work on the server
 
 **Working space.** An upscaled file is far larger than its source, so the server estimates the source's size
 times the square of the scale, plus 64 MiB. A worker needs room for the source, that estimate (twice
-if the file carries attachments such as fonts) and up to 4 GiB of pictures. The server needs room for
+if the file carries attachments such as fonts) and one batch of pictures. The server needs room for
 the estimate too. A job that does not fit is not offered, or is handed back and tried again later. If the
 space runs out after part of the film is upscaled, it counts as a failed attempt. The same worker then
 waits before it is offered the film again, from ten minutes up to six hours, and after three different
@@ -176,9 +177,9 @@ own; `OPTIMISARR_REALCUGAN` and `OPTIMISARR_REALESRGAN` point it at a different 
 1. Checks the engine, its models and the source before starting. A source the pipeline cannot
    reproduce, or a machine without room for a batch, fails the job with the reason.
 2. Decodes the source and upscales it **in batches**: a batch of frames is written to scratch,
-   the engine upscales it, the upscaled frames are encoded, and the batch is deleted. While the
-   engine works on one batch, the next is read and the last is encoded. Together they stay within
-   4 GiB of scratch, and always above the queue's free-space reserve, however long the video is.
+   the engine upscales it, the upscaled frames are encoded, and the batch is deleted. Scratch
+   therefore stays within one batch (at most 4 GiB, and always above the queue's free-space
+   reserve) however long the video is.
 3. Encodes the upscaled frames with the selected software or NVIDIA NVENC encoder and quality, and copies the
    source's audio, subtitles, chapters and metadata. For Matroska it also keeps attachments such
    as subtitle fonts; a candidate missing any of them is not accepted. They are copied in once the

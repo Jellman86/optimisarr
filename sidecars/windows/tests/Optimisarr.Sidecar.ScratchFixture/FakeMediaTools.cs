@@ -8,20 +8,20 @@ namespace Optimisarr.Sidecar.ScratchFixture;
 /// <summary>
 /// Stands in for FFmpeg and an upscaling engine as real processes on every platform. FFmpeg's part reads
 /// the picture count and size from the "source" file, and the encoder writes how many pictures it was
-/// given, or takes none at all if the source says <c>hold-encoder</c>. A <c>behaviour</c> file beside the engine's models makes the engine misbehave.
+/// given. A <c>behaviour</c> file beside the engine's models makes the engine misbehave.
 /// </summary>
 internal static class FakeMediaTools
 {
     public static async Task<int> RunAsync(string[] args, CancellationToken token)
     {
         string? After(string option) => Array.IndexOf(args, option) is >= 0 and var at && at + 1 < args.Length ? args[at + 1] : null;
-        if (After("-o") is { } output) return await UpscaleAsync(After("-i")!, output, After("-m")!, int.Parse(After("-s")!, CultureInfo.InvariantCulture), After("-g"), token);
+        if (After("-o") is { } output) return await UpscaleAsync(After("-i")!, output, After("-m")!, int.Parse(After("-s")!, CultureInfo.InvariantCulture), After("-g"), After("-j"), token);
         if (args.Contains("1:t?"))
         {
             await File.WriteAllTextAsync(args[^1], await File.ReadAllTextAsync(After("-i")!, token) + "+attachments", token);
             return 0;
         }
-        return args[^1] == "-" ? await DecodeAsync(After("-i")!, token) : await EncodeAsync(args[Array.LastIndexOf(args, "-i") + 1], args[^1], token);
+        return args[^1] == "-" ? await DecodeAsync(After("-i")!, token) : await EncodeAsync(args[^1], token);
     }
 
     private static async Task<int> DecodeAsync(string source, CancellationToken token)
@@ -34,9 +34,8 @@ internal static class FakeMediaTools
         return 0;
     }
 
-    private static async Task<int> EncodeAsync(string source, string candidate, CancellationToken token)
+    private static async Task<int> EncodeAsync(string candidate, CancellationToken token)
     {
-        if (source != "-" && (await File.ReadAllTextAsync(source, token)).Contains("hold-encoder")) await Task.Delay(Timeout.InfiniteTimeSpan, token);
         await using var stdin = Console.OpenStandardInput();
         var pictures = 0;
         PictureSize? size = null;
@@ -45,12 +44,13 @@ internal static class FakeMediaTools
         return 0;
     }
 
-    private static async Task<int> UpscaleAsync(string input, string output, string models, int scale, string? gpu, CancellationToken token)
+    private static async Task<int> UpscaleAsync(string input, string output, string models, int scale, string? gpu, string? threads, CancellationToken token)
     {
         await Console.Error.WriteLineAsync("[0 Fixture GPU]  queueC=0[1]  queueG=0[1]");
         var note = Path.Combine(models, "behaviour");
         var behaviour = File.Exists(note) ? await File.ReadAllTextAsync(note, token) : "";
         if (behaviour == "crash") { await Console.Error.WriteLineAsync("vkQueueSubmit failed -4"); return 255; }
+        if (behaviour == "tell-threads") { await Console.Error.WriteLineAsync($"started with threads {threads ?? "of its own choice"}"); return 255; }
         if (behaviour == "hang")
         {
             // Renamed into place, because Windows refuses to share a file that is still being written.

@@ -44,12 +44,9 @@ public sealed class SuperResolutionJobRunnerTests : IDisposable
         return (await runner.RunAsync(Pairing(), change?.Invoke(assignment) ?? assignment, token), server);
     }
 
-    private static Assignment EightPicturesAtATime(Assignment assignment) => PicturesAtATime(assignment, 8);
-
-    private static Assignment PicturesAtATime(Assignment assignment, int pictures)
+    private static Assignment EightPicturesAtATime(Assignment assignment)
     {
-        var work = assignment.SuperResolution!;
-        work = work with { FramesPerBatch = pictures, WorstCaseBatchBytes = pictures * SuperResolutionBatchPlan.WorstCaseBytesPerFrame(work.SourcePicture, work.Scale) };
+        var work = assignment.SuperResolution! with { FramesPerBatch = 8, WorstCaseBatchBytes = 8 * SuperResolutionBatchPlan.WorstCaseBytesPerFrame(new(64, 48), 2) };
         work = work with { RequiredScratchBytes = WorkerScratchBudget.RequiredSuperResolutionBytes(assignment.SourceBytes, 2, work.WorstCaseBatchBytes, false)!.Value };
         return assignment with { SuperResolution = work, RequiredScratchBytes = work.RequiredScratchBytes };
     }
@@ -113,6 +110,14 @@ public sealed class SuperResolutionJobRunnerTests : IDisposable
     }
 
     [Fact]
+    public async Task The_engine_is_told_to_save_pictures_on_half_of_this_machines_processors()
+    {
+        var (_, server) = await RunAsync(engine: "tell-threads");
+
+        Assert.Contains($"started with threads 1:2:{Math.Clamp(Environment.ProcessorCount / 2, 2, 8)}", Failure(server));
+    }
+
+    [Fact]
     public async Task Running_out_of_working_space_is_reported_as_capacity_and_not_as_a_bad_file()
     {
         var (outcome, server) = await RunAsync(free: () => WorkerScratchBudget.WorkerSuperResolutionReserveBytes + 1);
@@ -133,25 +138,6 @@ public sealed class SuperResolutionJobRunnerTests : IDisposable
 
         Assert.False(outcome.Delivered);
         Assert.False(outcome.CapacityBlocked);
-        Assert.StartsWith("The working space ran out after 8 upscaled pictures. ", Failure(server));
-        Assert.DoesNotContain(server.Calls, call => call.EndsWith("/capacity-unavailable", StringComparison.Ordinal));
-        AssertNothingLeft();
-    }
-
-    [Fact]
-    public async Task Pictures_the_engine_finished_count_even_while_the_encoder_is_still_busy_with_them()
-    {
-        // Sixteen pictures at a time run as two halves side by side. The encoder never takes a picture, and
-        // one batch of these is more than its pipe holds. So the room for the third batch runs out with
-        // eight pictures upscaled and none of them encoded.
-        var (outcome, server) = await RunAsync(source: "20 640 480 hold-encoder",
-            change: assignment => PicturesAtATime(SuperResolutionWork.Assignment(SuperResolutionWork.Plan(
-                sourceBytes: assignment.SourceBytes, frames: 20, picture: new(640, 480)), sourceBytes: assignment.SourceBytes), 16),
-            free: () => Directory.GetDirectories(_scratch, "in-000001", SearchOption.AllDirectories).Length > 0
-                ? WorkerScratchBudget.WorkerSuperResolutionReserveBytes + 1 : long.MaxValue / 2);
-
-        Assert.False(outcome.Delivered);
-        Assert.False(outcome.CapacityBlocked, outcome.Detail);
         Assert.StartsWith("The working space ran out after 8 upscaled pictures. ", Failure(server));
         Assert.DoesNotContain(server.Calls, call => call.EndsWith("/capacity-unavailable", StringComparison.Ordinal));
         AssertNothingLeft();
